@@ -30,6 +30,13 @@ const RENDERER_DIR = path.join(__dirname, '..', 'renderer');
 
 let server = null;
 
+// 上游连接复用：HLS 一个视频几十段，每段省一次 TCP+TLS 握手（约 100-300ms/段）
+const upstreamAgents = {
+  http: new http.Agent({ keepAlive: true, maxSockets: 32, maxFreeSockets: 8 }),
+  https: new https.Agent({ keepAlive: true, maxSockets: 32, maxFreeSockets: 8 })
+};
+const UPSTREAM_TIMEOUT = 15000;   // 上游挂起兜底：超时让播放器快速走 fail 换线
+
 // 后端前缀（原样转发，不剥离）
 const BACKEND_PREFIXES = [
   '/health',
@@ -59,6 +66,8 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
 
   const proxyReq = clientLib.request(targetUrl, {
     method: 'GET',
+    agent: upstreamAgents[parsedUrl.protocol.replace(':', '')],
+    timeout: UPSTREAM_TIMEOUT,
     headers: { ...headers, host: parsedUrl.host }
   }, (proxyRes) => {
     if ([301, 302, 303, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {
@@ -88,8 +97,25 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
 
     if (isM3u8) {
       const chunks = [];
-      proxyRes.on('data', c => chunks.push(c));
+      let size = 0;
+      let overLimit = false;
+      proxyRes.on('data', c => {
+        if (overLimit) return;
+        size += c.length;
+        if (size > 2 * 1024 * 1024) {   // 病态响应保护：正常 playlist 都是 KB 级
+          overLimit = true;
+          chunks.length = 0;
+          proxyRes.destroy();
+          if (!res.headersSent) {
+            res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+            res.end('Proxy Error: m3u8 response exceeds 2MB limit');
+          }
+          return;
+        }
+        chunks.push(c);
+      });
       proxyRes.on('end', () => {
+        if (overLimit) return;
         const body = Buffer.concat(chunks).toString('utf-8');
         const baseUrl = targetUrl.substring(0, targetUrl.lastIndexOf('/') + 1);
         const rewritten = body.split('\n').map(line => {
@@ -153,61 +179,104 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
       let initialChunks = [];
       let totalBytes = 0;
       let intercepted = false;
+      let passthrough = false;        // moov 在文件尾：放弃拦截，已缓冲块透传
       let targetScanBytes = 8 * 1024 * 1024;
       let detectedHeader = false;
 
+      const flushBuffered = () => {
+        // 顺序写回已缓冲块（分片 + 背压，避免单次大块 write 卡事件循环）
+        let i = 0;
+        const writeNext = () => {
+          while (i < initialChunks.length) {
+            if (res.destroyed || res.writableEnded) { initialChunks = null; return; }
+            if (!res.write(initialChunks[i++])) { res.once('drain', writeNext); return; }
+          }
+          initialChunks = null;
+        };
+        writeNext();
+      };
+
       proxyRes.on('data', (chunk) => {
-        if (!intercepted) {
-          initialChunks.push(chunk);
-          totalBytes += chunk.length;
-          if (!detectedHeader && totalBytes >= 64) {
-            const probe = Buffer.concat(initialChunks);
-            if (probe[0] === 0x1a && probe[1] === 0x45 && probe[2] === 0xdf && probe[3] === 0xa3) {
-              detectedHeader = true;
-              targetScanBytes = 256 * 1024;
-            } else {
-              const prefix = (probe.toString('hex', 0, 4) === '89504e47') ? 8 : 0;
-              let p = prefix;
-              while (p + 8 <= probe.length) {
-                let sz = probe.readUInt32BE(p);
-                const ty = probe.toString('latin1', p + 4, p + 8);
-                if (sz === 1 && p + 16 <= probe.length) {
-                  sz = Number(probe.readBigUInt64BE(p + 8));
-                  if (sz < 16) break;
-                }
-                if (ty === 'moov') {
-                  detectedHeader = true;
-                  targetScanBytes = Math.min(p + sz + 64, 16 * 1024 * 1024);
-                  break;
-                }
-                if (sz < 8 || p + sz > probe.length) break;
-                p += sz;
-              }
+        if (intercepted && passthrough) {
+          if (!res.destroyed && !res.writableEnded) {
+            if (!res.write(chunk)) {
+              proxyRes.pause();
+              res.once('drain', () => { if (!proxyRes.destroyed) proxyRes.resume(); });
             }
           }
-          if (totalBytes >= targetScanBytes) {
-            intercepted = true;
-            const fullBuf = Buffer.concat(initialChunks);
-            let modified;
-            if (fullBuf[0] === 0x1a && fullBuf[1] === 0x45 && fullBuf[2] === 0xdf && fullBuf[3] === 0xa3) {
-              modified = swapMkvAudioTrack(fullBuf, targetAudioTrack);
-            } else {
-              modified = swapMp4AudioTrack(fullBuf, targetAudioTrack);
-            }
-            initialChunks = null;
-            if (!res.destroyed && !res.writableEnded) {
-              const ok = res.write(modified);
-              if (!ok) {
-                proxyRes.pause();
-                res.once('drain', () => { if (!proxyRes.destroyed) proxyRes.resume(); });
-              }
+          return;
+        }
+        if (intercepted) {
+          if (!res.destroyed && !res.writableEnded) {
+            if (!res.write(chunk)) {
+              proxyRes.pause();
+              res.once('drain', () => { if (!proxyRes.destroyed) proxyRes.resume(); });
             }
           }
-        } else if (!res.destroyed && !res.writableEnded) {
-          const ok = res.write(chunk);
-          if (!ok) {
-            proxyRes.pause();
-            res.once('drain', () => { if (!proxyRes.destroyed) proxyRes.resume(); });
+          return;
+        }
+
+        initialChunks.push(chunk);
+        totalBytes += chunk.length;
+        if (!detectedHeader && totalBytes >= 64) {
+          const probe = Buffer.concat(initialChunks);
+          if (probe[0] === 0x1a && probe[1] === 0x45 && probe[2] === 0xdf && probe[3] === 0xa3) {
+            detectedHeader = true;
+            targetScanBytes = 256 * 1024;
+          } else {
+            const prefix = (probe.toString('hex', 0, 4) === '89504e47') ? 8 : 0;
+            let p = prefix;
+            while (p + 8 <= probe.length) {
+              let sz = probe.readUInt32BE(p);
+              const ty = probe.toString('latin1', p + 4, p + 8);
+              if (sz === 1 && p + 16 <= probe.length) {
+                sz = Number(probe.readBigUInt64BE(p + 8));
+                if (sz < 16) break;
+              }
+              if (ty === 'moov') {
+                detectedHeader = true;
+                targetScanBytes = Math.min(p + sz + 64, 8 * 1024 * 1024);
+                break;
+              }
+              // moov 在文件尾（ftyp→mdat 布局）：扫到 mdat 即放弃拦截转透传，
+              // 不再白拉最多 8MB 才失败
+              if (ty === 'mdat') {
+                intercepted = true;
+                passthrough = true;
+                flushBuffered();
+                return;
+              }
+              if (sz < 8 || p + sz > probe.length) break;
+              p += sz;
+            }
+          }
+        }
+        if (totalBytes >= targetScanBytes) {
+          intercepted = true;
+          const fullBuf = Buffer.concat(initialChunks);
+          initialChunks = null;
+          let modified;
+          if (fullBuf[0] === 0x1a && fullBuf[1] === 0x45 && fullBuf[2] === 0xdf && fullBuf[3] === 0xa3) {
+            modified = swapMkvAudioTrack(fullBuf, targetAudioTrack);
+          } else {
+            modified = swapMp4AudioTrack(fullBuf, targetAudioTrack);
+          }
+          // 改写结果分片写回（256KB + 背压），多播放器并发内存峰值显著下降
+          if (!res.destroyed && !res.writableEnded) {
+            let off = 0;
+            const writeSlice = () => {
+              while (off < modified.length) {
+                if (res.destroyed || res.writableEnded) return;
+                const end = Math.min(off + 256 * 1024, modified.length);
+                if (!res.write(modified.subarray(off, end))) {
+                  off = end;
+                  res.once('drain', writeSlice);
+                  return;
+                }
+                off = end;
+              }
+            };
+            writeSlice();
           }
         }
       });
@@ -240,6 +309,13 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
       res.end(`Proxy Error: ${err.message}`);
     }
   });
+  proxyReq.on('timeout', () => {
+    proxyReq.destroy();
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+      res.end('Proxy Error: upstream timeout');
+    }
+  });
 
   const cleanup = () => { if (!proxyReq.destroyed) proxyReq.destroy(); };
   res.on('close', () => { if (!res.writableEnded) cleanup(); });
@@ -250,18 +326,28 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
 }
 
 // ===================== 外部 URL 抓取 =====================
-function handleFetchUrl(req, res, targetUrl) {
+function handleFetchUrl(req, res, targetUrl, redirectDepth = 0) {
   try {
     const parsedUrl = new URL(targetUrl);
     const clientLib = parsedUrl.protocol === 'https:' ? https : http;
     const fetchReq = clientLib.get(targetUrl, {
+      agent: upstreamAgents[parsedUrl.protocol.replace(':', '')],
+      timeout: UPSTREAM_TIMEOUT,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
       }
     }, (fetchRes) => {
       if ([301, 302, 303, 307, 308].includes(fetchRes.statusCode) && fetchRes.headers.location) {
+        // 重定向上限：与流代理一致（防重定向环递归）
+        if (redirectDepth >= 5) {
+          if (!res.headersSent) {
+            res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+            res.end(JSON.stringify({ error: 'Too many redirects' }));
+          }
+          return;
+        }
         const redirectUrl = new URL(fetchRes.headers.location, targetUrl).href;
-        return handleFetchUrl(req, res, redirectUrl);
+        return handleFetchUrl(req, res, redirectUrl, redirectDepth + 1);
       }
       res.writeHead(fetchRes.statusCode, {
         'Content-Type': fetchRes.headers['content-type'] || 'application/json; charset=utf-8',
@@ -273,6 +359,13 @@ function handleFetchUrl(req, res, targetUrl) {
     fetchReq.on('error', (err) => {
       res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
       res.end(JSON.stringify({ error: 'Failed to fetch external URL', message: err.message }));
+    });
+    fetchReq.on('timeout', () => {
+      fetchReq.destroy();
+      if (!res.headersSent) {
+        res.writeHead(504, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ error: 'Upstream timeout' }));
+      }
     });
   } catch (err) {
     res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
@@ -297,18 +390,33 @@ function cacheKey(method, urlPathWithQuery, body) {
 
 function readRespCache(key) {
   try {
-    const o = JSON.parse(fs.readFileSync(path.join(respCacheDir(), key + '.json'), 'utf8'));
-    if (!o || !o.b64) return null;
-    return { t: o.t, ct: o.ct, buf: Buffer.from(o.b64, 'base64') };
-  } catch (e) { return null; }
+    // 新格式：<key>.bin（原始字节）+ <key>.meta.json（时间/类型）；不再 base64 膨胀 33%
+    const meta = JSON.parse(fs.readFileSync(path.join(respCacheDir(), key + '.meta.json'), 'utf8'));
+    if (!meta) return null;
+    return { t: meta.t, ct: meta.ct, buf: fs.readFileSync(path.join(respCacheDir(), key + '.bin')) };
+  } catch (e) {
+    try {
+      // 旧格式（base64 JSON）兼容读取，命中后自然被新写覆盖
+      const o = JSON.parse(fs.readFileSync(path.join(respCacheDir(), key + '.json'), 'utf8'));
+      if (!o || !o.b64) return null;
+      return { t: o.t, ct: o.ct, buf: Buffer.from(o.b64, 'base64') };
+    } catch (e2) { return null; }
+  }
 }
 
 function writeRespCache(key, ct, buf) {
   try {
     if (!buf || buf.length === 0 || buf.length > RESP_CACHE_MAX_BYTES) return;
     fs.mkdirSync(respCacheDir(), { recursive: true });
-    fs.writeFileSync(path.join(respCacheDir(), key + '.json'),
-      JSON.stringify({ t: Date.now(), ct, b64: buf.toString('base64') }));
+    // 异步落盘：缓存写不在请求关键路径上，失败静默（本就有读兜底）
+    const metaFile = path.join(respCacheDir(), key + '.meta.json');
+    const binFile = path.join(respCacheDir(), key + '.bin');
+    const oldJson = path.join(respCacheDir(), key + '.json');
+    fs.promises.writeFile(binFile, buf).then(() =>
+      fs.promises.writeFile(metaFile, JSON.stringify({ t: Date.now(), ct }))
+    ).then(() => {
+      fs.promises.unlink(oldJson).catch(() => {});   // 清掉可能的旧格式文件
+    }).catch(() => {});
   } catch (e) { /* 缓存失败不影响主流程 */ }
 }
 
@@ -317,20 +425,32 @@ function pruneRespCache() {
     const dir = respCacheDir();
     if (!fs.existsSync(dir)) return;
     const cutoff = Date.now() - 7 * 86400e3;
-    let files = fs.readdirSync(dir).filter(f => f.endsWith('.json'));
-    for (const f of files) {
+    const all = fs.readdirSync(dir).filter(f => f.endsWith('.json') || f.endsWith('.bin'));
+    for (const f of all) {
       try {
         const p = path.join(dir, f);
         if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
       } catch (e) {}
     }
-    files = fs.readdirSync(dir).filter(f => f.endsWith('.json'));
-    if (files.length > 3000) {
-      const sorted = files.map(f => {
+    // 同名孤儿清理：.bin 与 .meta.json 必须成对
+    const bins = new Set(all.filter(f => f.endsWith('.bin')));
+    for (const j of all.filter(f => f.endsWith('.meta.json'))) {
+      const k = j.replace(/\.meta\.json$/, '');
+      if (!bins.has(k + '.bin')) { try { fs.unlinkSync(path.join(dir, j)); } catch (e) {} }
+      bins.delete(k + '.bin');
+    }
+    for (const orphan of bins) { try { fs.unlinkSync(path.join(dir, orphan)); } catch (e) {} }
+    const surviving = all.filter(f => f.endsWith('.meta.json'));
+    if (surviving.length > 3000) {
+      const sorted = surviving.map(f => {
         try { return { f, m: fs.statSync(path.join(dir, f)).mtimeMs }; } catch (e) { return { f, m: 0 }; }
       }).sort((a, b) => a.m - b.m);
       for (let i = 0; i < sorted.length - 3000; i++) {
-        try { fs.unlinkSync(path.join(dir, sorted[i].f)); } catch (e) {}
+        const base = sorted[i].f.replace(/\.meta\.json$/, '');
+        try {
+          fs.unlinkSync(path.join(dir, base + '.meta.json'));
+          fs.unlinkSync(path.join(dir, base + '.bin'));
+        } catch (e) {}
       }
     }
   } catch (e) {}
@@ -483,6 +603,17 @@ function serveStatic(res, filePath) {
 }
 
 // ===================== HTTP 服务 =====================
+/** 本机请求判定：Origin 缺省（同源/Electron file://）或指向回环地址。
+    用于保护代理抓取与后端管理接口，防止用户浏览器里的任意网页借网关探测外网/内网。 */
+function isLocalRequest(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const u = new URL(origin);
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1';
+  } catch (e) { return false; }
+}
+
 function createHandler() {
   return (req, res) => {
     if (req.method === 'OPTIONS') {
@@ -578,6 +709,11 @@ function createHandler() {
         res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
         return res.end(JSON.stringify({ error: 'Missing url parameter' }));
       }
+      // 任意 URL 代理属高敏能力：仅本机来源可用
+      if (!isLocalRequest(req)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'Forbidden' }));
+      }
       return handleFetchUrl(req, res, target);
     }
 
@@ -620,6 +756,11 @@ function createHandler() {
 
     // ---- 后端前缀原样转发 ----
     if (BACKEND_PREFIXES.some(p => pathname.startsWith(p))) {
+      // /website/api/* 是后端管理面（含全库导出等敏感接口）：仅本机来源可用
+      if (pathname.startsWith('/website/api/') && !isLocalRequest(req)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'Forbidden' }));
+      }
       return forwardToBackend(req, res, pathname);
     }
 
@@ -664,6 +805,8 @@ function startServer(opts = {}) {
   DATA_ROOT = (opts && opts.dataRoot) || DATA_ROOT;
   extEngine.init({ backendUrl: BACKEND_URL });
   pruneRespCache();
+  // 常驻场景下缓存目录持续增长：每小时清一次（unref 不阻止退出）
+  setInterval(pruneRespCache, 3600e3).unref();
   return bindWithRetry(PORT, 10);
 }
 

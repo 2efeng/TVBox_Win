@@ -18,10 +18,19 @@ if (!app.isPackaged) {
 }
 
 // ---------- GPU 选择：排除虚拟显卡，强制 Chromium 使用真实硬件（否则无视频硬解，HEVC/4K 不可播） ----------
+const GPU_CACHE_TTL = 30 * 86400e3;   // 显卡很少变：结果缓存 30 天，冷启动免跑 PowerShell（慢机省 1-6s）
 function pickRealGpu() {
   if (process.env.TVBOX_GPU_VENDOR && process.env.TVBOX_GPU_DEVICE) {
     return { vendor: process.env.TVBOX_GPU_VENDOR, device: process.env.TVBOX_GPU_DEVICE };
   }
+  // 命中缓存（未过期）直接用
+  try {
+    const cached = readFlags().gpu;
+    if (cached && cached.vendor && cached.device && Date.now() - (cached.at || 0) < GPU_CACHE_TTL) {
+      console.log(`[GPU] 使用缓存显卡 ${cached.vendor}:${cached.device}（${Math.round((Date.now() - cached.at) / 86400e3)} 天前探测）`);
+      return { vendor: cached.vendor, device: cached.device };
+    }
+  } catch (e) {}
   try {
     const { execFileSync } = require('child_process');
     const out = execFileSync('powershell.exe', [
@@ -31,7 +40,11 @@ function pickRealGpu() {
     const ids = String(out).split(/\r?\n/).map(s => s.trim()).filter(s => s.startsWith('PCI\\VEN_'));
     for (const id of ids) {
       const m = id.match(/VEN_([0-9A-Fa-f]{4})&DEV_([0-9A-Fa-f]{4})/i);
-      if (m) return { vendor: '0x' + m[1].toUpperCase(), device: '0x' + m[2].toUpperCase() };
+      if (m) {
+        const found = { vendor: '0x' + m[1].toUpperCase(), device: '0x' + m[2].toUpperCase() };
+        try { writeFlags({ gpu: { ...found, at: Date.now() } }); } catch (e) {}
+        return found;
+      }
     }
   } catch (e) { /* 探测失败则不干预 */ }
   return null;
@@ -150,8 +163,12 @@ function logLine(msg) {
   } catch (e) {}
 }
 const origLog = console.log, origErr = console.error;
-console.log = (...a) => { const s = a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); origLog(s); logLine(s); };
-console.error = (...a) => { const s = a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); origErr(s); logLine('[ERR] ' + s); };
+const fmtArg = (x) => {
+  if (typeof x === 'string') return x;
+  try { return JSON.stringify(x); } catch (e) { return '[unserializable]'; }
+};
+console.log = (...a) => { const s = a.map(fmtArg).join(' '); origLog(s); logLine(s); };
+console.error = (...a) => { const s = a.map(fmtArg).join(' '); origErr(s); logLine('[ERR] ' + s); };
 
 // ---------- 首运初始化：随包资源落到可写数据目录 ----------
 function firstRunSetup() {
@@ -179,8 +196,86 @@ if (!gotLock) {
   app.on('second-instance', () => showMainWindow('second-instance'));
 }
 
+// ---------- 任务栏/通知身份（缺省时 Windows 通知可能显示为 electron.exe） ----------
+app.setAppUserModelId('com.tvbox.win');
+
+// ---------- 权限收敛：渲染层只放行媒体（画中画/音视频），其余一律拒绝 ----------
+const { session } = require('electron');
+try {
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => {
+    cb(['media', 'audio', 'video', 'clipboard-read'].includes(permission));
+  });
+} catch (e) {}
+
+// ---------- 崩溃兜底：渲染进程崩溃自动重载（限 3 次防死循环），未捕获异常落盘不闪退 ----------
+const rendererReloads = new WeakMap();
+app.on('render-process-gone', (e, wc, details) => {
+  logLine(`[Crash] renderer gone: ${details.reason} exitCode=${details.exitCode}`);
+  try {
+    const win = BrowserWindow.fromWebContents(wc);
+    if (!win || win.isDestroyed()) return;
+    const n = (rendererReloads.get(win) || 0) + 1;
+    rendererReloads.set(win, n);
+    if (n <= 3) {
+      logLine(`[Crash] 重载窗口（第 ${n} 次）`);
+      wc.reload();
+    } else {
+      dialog.showErrorBox('TVBox Win', '界面进程反复崩溃，已停止自动恢复。\n请重启应用；若持续出现请查看日志目录中的 main.log。');
+    }
+  } catch (err) {}
+});
+app.on('child-process-gone', (e, details) => {
+  logLine(`[Crash] child-process gone: ${details.type} reason=${details.reason}`);
+});
+process.on('uncaughtException', (err) => {
+  try { logLine(`[Crash] uncaughtException: ${err && err.stack || err}`); } catch (e) {}
+});
+process.on('unhandledRejection', (reason) => {
+  try { logLine(`[Crash] unhandledRejection: ${reason && reason.stack || reason}`); } catch (e) {}
+});
+
 // ---------- 窗口创建 ----------
 const overlayTheme = { color: '#191613', symbolColor: '#ece7dc', height: 38 };
+
+// ---------- 窗口状态记忆：尺寸/位置/最大化持久化，多显示器拔插后校验可见性 ----------
+const { screen } = require('electron');
+function savedWindowBounds(kind) {
+  try { return (readFlags().windows || {})[kind] || null; } catch (e) { return null; }
+}
+/** 用记忆的 bounds 覆盖默认值；越界（拔掉的显示器）则退回默认 */
+function applySavedBounds(opts, kind) {
+  const saved = savedWindowBounds(kind);
+  if (!saved || !saved.w || !saved.h) return opts;
+  const visible = screen.getAllDisplays().some(d => {
+    const wa = d.workArea;
+    return saved.x >= wa.x - 8 && saved.y >= wa.y - 8 &&
+           saved.x + saved.w <= wa.x + wa.width + 8 && saved.y + saved.h <= wa.y + wa.height + 8;
+  });
+  if (!visible) return opts;
+  return { ...opts, x: saved.x, y: saved.y, width: saved.w, height: saved.h };
+}
+/** 记录窗口状态变化（500ms 防抖落盘，关闭时立即保存最大化状态） */
+function trackWindowBounds(win, kind) {
+  let timer = null;
+  const save = (immediate) => {
+    const write = () => {
+      try {
+        if (win.isDestroyed()) return;
+        const b = win.getNormalBounds ? win.getNormalBounds() : win.getBounds();
+        writeFlags({ windows: { ...(readFlags().windows || {}), [kind]: { x: b.x, y: b.y, w: b.width, h: b.height } } });
+      } catch (e) {}
+    };
+    if (immediate) write();
+    else { clearTimeout(timer); timer = setTimeout(write, 500); }
+  };
+  win.on('resize', () => save(false));
+  win.on('move', () => save(false));
+  win.on('close', () => save(true));
+}
+/** Ctrl+滚轮/Ctrl+加减缩放会破版且无重置入口：三窗口一律锁定 100% */
+function lockZoom(win) {
+  try { win.webContents.setZoomLimit(1, 1); } catch (e) {}
+}
 
 /** 可靠唤回主窗口：托盘点击 / 重复启动 / second-instance 统一走这里 */
 function showMainWindow(reason) {
@@ -202,7 +297,7 @@ function showMainWindow(reason) {
 }
 
 function createMainWindow() {
-  const win = new BrowserWindow({
+  const win = new BrowserWindow(applySavedBounds({
     width: 1360,
     height: 860,
     minWidth: 980,
@@ -220,10 +315,12 @@ function createMainWindow() {
     },
     titleBarStyle: 'hidden',
     titleBarOverlay: overlayTheme
-  });
+  }, 'main'));
 
   win.loadURL(`${BASE_URL()}/?win=main`);
   win.once('ready-to-show', () => win.show());
+  lockZoom(win);
+  trackWindowBounds(win, 'main');
 
   win.webContents.setWindowOpenHandler(({ url, features }) => {
     return handleOpen(url, features, win);
@@ -261,7 +358,7 @@ function createMainWindow() {
 }
 
 function createPlayerWindow(url) {
-  const win = new BrowserWindow({
+  const win = new BrowserWindow(applySavedBounds({
     width: 1280,
     height: 780,
     minWidth: 900,
@@ -279,10 +376,12 @@ function createPlayerWindow(url) {
     },
     titleBarStyle: 'hidden',
     titleBarOverlay: { ...overlayTheme, color: '#191613' }
-  });
+  }, 'player'));
   win.__kind = 'player';
   win.loadURL(url);
   win.once('ready-to-show', () => win.show());
+  lockZoom(win);
+  trackWindowBounds(win, 'player');
   win.webContents.setWindowOpenHandler(({ url: u }) => handleOpen(u, '', win));
   win.webContents.on('will-navigate', (e, u) => {
     if (!u.startsWith(BASE_URL())) { e.preventDefault(); shell.openExternal(u); }
@@ -314,7 +413,7 @@ function createSettingsWindow(anchor) {
     existing.show(); existing.focus();
     return existing;
   }
-  const win = new BrowserWindow({
+  const win = new BrowserWindow(applySavedBounds({
     width: 1180,
     height: 800,
     minWidth: 860,
@@ -332,10 +431,12 @@ function createSettingsWindow(anchor) {
     },
     titleBarStyle: 'hidden',
     titleBarOverlay: overlayTheme
-  });
+  }, 'settings'));
   win.__kind = 'settings';
   win.loadURL(`${BASE_URL()}/settings${anchor ? `#tab=${anchor}` : ''}`);
   win.once('ready-to-show', () => win.show());
+  lockZoom(win);
+  trackWindowBounds(win, 'settings');
   win.webContents.setWindowOpenHandler(({ url: u }) => handleOpen(u, '', win));
   // 与主窗/播放器窗一致：阻止顶层导航到外部站点（防第三方内容劫持设置页）
   win.webContents.on('will-navigate', (e, u) => {
