@@ -207,6 +207,18 @@ try {
   });
 } catch (e) {}
 
+// ---------- WCO 标题栏明暗跟随外观主题（浅色主题下深色标题栏会割裂） ----------
+const TITLEBAR_THEMES = {
+  dark: { color: '#191613', symbolColor: '#ece7dc' },
+  light: { color: '#fafafb', symbolColor: '#1d1d1f' }
+};
+ipcMain.handle('app:set-titlebar-theme', (e, mode) => {
+  const t = TITLEBAR_THEMES[mode === 'light' ? 'light' : 'dark'];
+  for (const w of BrowserWindow.getAllWindows()) {
+    try { w.setTitleBarOverlay({ ...t, height: overlayTheme.height }); } catch (err) {}
+  }
+});
+
 // ---------- 崩溃兜底：渲染进程崩溃自动重载（限 3 次防死循环），未捕获异常落盘不闪退 ----------
 const rendererReloads = new WeakMap();
 app.on('render-process-gone', (e, wc, details) => {

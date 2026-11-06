@@ -12,6 +12,8 @@ export const AP_DEFAULTS = {
 };
 /** 默认强调色 = 无彩度「放映白」（胶片暗房方向：海报与影像是画面里唯一的颜色） */
 export const AP_DEFAULT_ACCENT = '#e8e4da';
+/** 浅色背景下的默认强调色 = Apple 蓝按钮色（放映白在白底上不可见） */
+export const AP_LIGHT_ACCENT = '#0071e3';
 export const AP_ACCENTS = [
   { v: '',        name: '放映白（默认）' },
   { v: '#4f9cff', name: '蓝' },
@@ -22,7 +24,7 @@ export const AP_ACCENTS = [
   { v: '#f87171', name: '红' },
   { v: '#fbbf24', name: '金' }
 ];
-export const AP_BGS = ['black', 'navy', 'graphite', 'pine', 'wine', 'cocoa'];
+export const AP_BGS = ['light', 'black', 'navy', 'graphite', 'pine', 'wine', 'cocoa'];
 
 export function getAppearanceState() {
   return { ...AP_DEFAULTS, ...(store.getAppearance() || {}) };
@@ -41,8 +43,8 @@ export function applyAppearance(apState) {
   r.setProperty('--card-w', `${apState.cardW}px`);
   r.setProperty('--card-gap', `${apState.gap}px`);
   r.setProperty('--card-radius', `${apState.radius}px`);
-  // 强调色一律实色填充；未选色 = 放映白。--grad 为兼容别名（旧渐变引用退化为实色）
-  const acc = apState.accent || AP_DEFAULT_ACCENT;
+  // 强调色一律实色填充；未选色时按背景取默认（深底=放映白 / 浅底=Apple 蓝）
+  const acc = apState.accent || (apState.bg === 'light' ? AP_LIGHT_ACCENT : AP_DEFAULT_ACCENT);
   r.setProperty('--accent', acc);
   r.setProperty('--on-accent', onAccentText(acc));
   r.setProperty('--accent-soft', `color-mix(in srgb, ${acc} 14%, transparent)`);
@@ -53,6 +55,10 @@ export function applyAppearance(apState) {
   b.toggle('hide-sub', !apState.showSub);
   b.toggle('no-lift', !apState.hoverLift);
   b.toggle('no-anim', !apState.anim);
+  // WCO 原生标题栏跟随明暗（Electron IPC；浏览器预览下安全跳过）
+  if (window.tvboxNative && window.tvboxNative.setTitleBarTheme) {
+    try { window.tvboxNative.setTitleBarTheme(apState.bg === 'light' ? 'light' : 'dark'); } catch (e) {}
+  }
 }
 
 /** 保存并广播（主界面编辑路径调用；其他窗口监听后实时跟随） */

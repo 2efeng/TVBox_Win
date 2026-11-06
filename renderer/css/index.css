@@ -312,6 +312,27 @@ body.no-lift .vcard:hover .poster img { transform: none; }
 
 /* 背景风格预设（外观设置）——同一亮度阶梯、不同色偏的家族，
    与 :root 默认「暖黑」构成第 7 个色偏 */
+body.ap-bg-light {
+  /* 浅色 · iOS 风：systemGroupedBackground 体系，白卡片 + 发丝分隔线 */
+  --bg-0: #f2f2f7;            /* 窗口底（iOS 分组背景） */
+  --bg-1: #fafafb;            /* 标题栏 / 侧栏 */
+  --bg-2: #ffffff;            /* 卡片 / 面板 / 输入框 */
+  --bg-3: #e9e9ee;            /* 悬停 */
+  --bg-4: #dcdce2;            /* 强悬停 */
+  --line: rgba(60, 60, 67, 0.12);
+  --line-strong: rgba(60, 60, 67, 0.22);
+  --text-1: #1d1d1f;          /* Apple label */
+  --text-2: #6e6e73;          /* Apple secondaryLabel */
+  --text-3: #aeaeb2;          /* Apple tertiaryLabel */
+  --ok: #248a3d;  --warn: #b25000;  --err: #d70015;
+  --err-soft: rgba(215, 0, 21, 0.10);
+  --gold: #8a6a1f;
+  --link: #0066cc;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-2: 0 8px 28px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+/* 浅色下的本页适配（通用组件的浅色适配在 theme.css，三窗口生效） */
+body.ap-bg-light .share-preview { border-color: rgba(60, 60, 67, 0.14); }
 body.ap-bg-black {
   --bg-0: #000000;
   --bg-1: #0a0a0a;

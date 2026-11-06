@@ -568,6 +568,18 @@ button { font-family: inherit; }
 @keyframes viewIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 /* ============================================================
+   浅色主题（iOS 白）全局适配
+   token 定义在 index.css 的 body.ap-bg-light；此处放三窗口共用
+   组件的浅色材质修正（滚动条/遮罩/toast/骨架屏/spinner）。
+   ============================================================ */
+body.ap-bg-light ::-webkit-scrollbar-thumb { background: rgba(60, 60, 67, 0.22); border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
+body.ap-bg-light ::-webkit-scrollbar-thumb:hover { background: rgba(60, 60, 67, 0.35); border: 2px solid transparent; background-clip: content-box; }
+body.ap-bg-light .overlay { background: rgba(120, 120, 128, 0.32); }
+body.ap-bg-light .toast { background: rgba(255, 255, 255, 0.97); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.08); }
+body.ap-bg-light .skeleton::after { background: linear-gradient(90deg, transparent, rgba(60, 60, 67, 0.08), transparent); }
+body.ap-bg-light .spinner { border-color: rgba(60, 60, 67, 0.2); border-top-color: var(--accent); }
+
+/* ============================================================
    交互反馈体系（2026-11 改版）
    统一「按下沉入表面」物理隐喻：按压快（90ms ease-press）、松开弹
    （190ms ease-spring）；菜单/列表项零延迟背景闪现；键盘焦点统一

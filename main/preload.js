@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('tvboxNative', {
   getAppInfo: () => ipcRenderer.invoke('app:info'),
   setLoginItem: (enable) => ipcRenderer.invoke('app:set-login-item', enable),
   setFlag: (key, value) => ipcRenderer.invoke('app:set-flag', { key, value }),
+  setTitleBarTheme: (mode) => ipcRenderer.invoke('app:set-titlebar-theme', mode),
   readLog: () => ipcRenderer.invoke('app:read-log'),
   openPath: (which) => ipcRenderer.invoke('app:open-path', which),
   quit: () => ipcRenderer.invoke('app:quit'),

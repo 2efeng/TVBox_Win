@@ -408,3 +408,13 @@ body { background: var(--bg-1); }
 @media (max-width: 900px) {
   .side { position: absolute; right: 0; top: var(--tbh); bottom: 0; z-index: 30; box-shadow: var(--shadow-2); }
 }
+
+/* 浅色主题：视频舞台上的控件保持「白字压暗底」——
+   控制条/OSD 永远压在黑色视频画面与暗色 scrim 上，不随页面主题变亮（iOS 播放器同款逻辑） */
+body.ap-bg-light .cbtn { color: #f2f2f7; }
+body.ap-bg-light .cbtn:hover { background: rgba(255, 255, 255, 0.14); }
+body.ap-bg-light .cbtn:not(:disabled):active { background: rgba(255, 255, 255, 0.2); }
+body.ap-bg-light .time-label { color: rgba(255, 255, 255, 0.78); }
+body.ap-bg-light .osd { color: #f2f2f7; }
+body.ap-bg-light .pg-tip { color: #f2f2f7; }
+body.ap-bg-light .center-box .cb-text { color: rgba(255, 255, 255, 0.85); }
