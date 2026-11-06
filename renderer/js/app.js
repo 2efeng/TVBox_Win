@@ -30,7 +30,7 @@ const state = {
 };
 
 const content = $('#content');
-let appVersion = 'TVBox Win v1.5.0';
+let appVersion = 'TVBox Win v1.5.1';
 
 // ===================== 服务状态 =====================
 let svcTimer = 0;
