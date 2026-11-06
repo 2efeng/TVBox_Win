@@ -168,8 +168,23 @@
         <div class="muted" id="aboutVersion">v1.4.3</div>
         <div class="about-desc">跨平台影视聚合播放器的 Windows 桌面版。内嵌双引擎：Node 爬虫宿主（94 个内置站）+ 外部 TVBox 源引擎（CMS / AppYs / drpy-js 沙箱），流代理支持音轨二进制改写与 M3U8 重写，弹幕引擎自动匹配。</div>
         <div class="mono-note" id="aboutInfo"></div>
-        <div class="row" style="justify-content:center;margin-top:14px">
+        <div class="row" style="justify-content:center;margin-top:14px;flex-wrap:wrap">
           <span class="badge gray">服务仅监听本机，不对局域网开放</span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>版本更新</h3></div>
+        <div class="tip">配置更新源地址后可自动检查新版本（JSON 格式：<code>{"version":"1.5.0","url":"下载页或直链","notes":"更新说明"}</code>）。未配置时仅支持手动检查。</div>
+        <div class="setting-row">
+          <span>更新源地址</span>
+          <div class="grow"></div>
+          <input class="input grow" id="updateFeedUrl" placeholder="https://…/latest.json（留空关闭自动检查）" style="max-width:420px">
+        </div>
+        <div class="setting-row">
+          <span id="updateStatus" class="muted"></span>
+          <div class="grow"></div>
+          <button class="btn" id="btnCheckUpdate">检查更新</button>
+          <button class="btn primary hidden" id="btnOpenDownload">前往下载</button>
         </div>
       </div>
     </section>

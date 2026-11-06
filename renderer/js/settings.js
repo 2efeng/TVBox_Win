@@ -401,25 +401,27 @@ function renderSiteRows() {
   const host = $('#siteList');
   host.innerHTML = '';
   sitesCache.forEach((s, i) => {
-    const row = el('div', { class: 'site-row', draggable: 'true', dataset: { idx: i } },
+    const row = el('div', { class: 'site-row', draggable: 'true' },
       el('span', { class: 'drag-handle' }, '⠿'),
-      el('input', { type: 'checkbox', ...(s.enable !== false ? { checked: true } : {}), onchange: (e) => { sitesCache[i].enable = e.target.checked; } }),
+      el('input', { type: 'checkbox', ...(s.enable !== false ? { checked: true } : {}), onchange: (e) => { sitesCache[Number(row.dataset.idx)].enable = e.target.checked; } }),
       el('span', { class: 'type-badge' }, typeName(s.type)),
       el('span', { class: 's-name' }, s.name || s.key),
       el('span', { class: 'muted', style: { fontSize: '11px' } }, s.key),
       el('span', { class: 'prio-btns' },
-        el('button', { class: 'prio-btn', onclick: () => moveSite(i, -1) }, '▲'),
-        el('button', { class: 'prio-btn', onclick: () => moveSite(i, 1) }, '▼'))
+        el('button', { class: 'prio-btn', onclick: () => moveSite(Number(row.dataset.idx), -1) }, '▲'),
+        el('button', { class: 'prio-btn', onclick: () => moveSite(Number(row.dataset.idx), 1) }, '▼'))
     );
-    row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', i); row.classList.add('dragging'); });
+    row.dataset.idx = String(i);   // 动态索引：▲▼换位后不重渲染，闭包仍指向正确行
+    row.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', row.dataset.idx); row.classList.add('dragging'); });
     row.addEventListener('dragend', () => row.classList.remove('dragging'));
     row.addEventListener('dragover', (e) => e.preventDefault());
     row.addEventListener('drop', (e) => {
       e.preventDefault();
       const from = parseInt(e.dataTransfer.getData('text/plain'), 10);
-      if (Number.isInteger(from) && from !== i) {
+      const to = Number(row.dataset.idx);
+      if (Number.isInteger(from) && from !== to) {
         const [moved] = sitesCache.splice(from, 1);
-        sitesCache.splice(i, 0, moved);
+        sitesCache.splice(to, 0, moved);
         renderSiteRows();
       }
     });
@@ -430,7 +432,14 @@ function moveSite(i, d) {
   const j = i + d;
   if (j < 0 || j >= sitesCache.length) return;
   [sitesCache[i], sitesCache[j]] = [sitesCache[j], sitesCache[i]];
-  renderSiteRows();
+  // DOM 局部换位（原全量重渲染且 scrollTop 归零：94 行列表点 ▲ 后跳回顶部）
+  const host = $('#siteList');
+  const a = host.children[i], b = host.children[j];
+  if (!a || !b) { renderSiteRows(); return; }
+  a.dataset.idx = String(j);
+  b.dataset.idx = String(i);
+  if (d === -1) host.insertBefore(a, b);
+  else host.insertBefore(b, a);
 }
 $('#btnSitesSave').addEventListener('click', async () => {
   try {
@@ -614,10 +623,18 @@ function initAppSwitches() {
 }
 $('#swAutostart').addEventListener('click', async (e) => {
   const on = !e.currentTarget.classList.contains('on');
-  e.currentTarget.classList.toggle('on', on);
   if (window.tvboxNative) {
-    const now = await window.tvboxNative.setLoginItem(on);
-    toast(now ? '已开启开机自启' : '已关闭开机自启', 'ok');
+    try {
+      const now = await window.tvboxNative.setLoginItem(on);
+      // 以系统实际状态回写开关（失败时不再显示与事实相反的 UI）
+      e.currentTarget.classList.toggle('on', !!now);
+      toast(now ? '已开启开机自启' : '已关闭开机自启', 'ok');
+    } catch (err) {
+      e.currentTarget.classList.toggle('on', !on);
+      toast(`设置失败：${err.message}`, 'err');
+    }
+  } else {
+    e.currentTarget.classList.toggle('on', on);
   }
 });
 $('#swCloseTray').addEventListener('click', (e) => {
@@ -719,9 +736,11 @@ $('#btnDbExport').addEventListener('click', async () => {
     const r = await api('/db/json');
     const blob = new Blob([JSON.stringify(r.data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `wexfnwconfig-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30e3);   // 释放 blob 引用
     toast('已导出', 'ok');
   } catch (e) { toast(`导出失败：${e.message}`, 'err'); }
 });
@@ -829,6 +848,61 @@ async function renderAbout() {
     $('#aboutVersion').textContent = `v${info.version}`;
     $('#aboutInfo').textContent = `Electron ${info.electron}\nChromium ${info.chrome}\nNode.js ${info.node}\n运行模式：${info.isPackaged ? '打包版' : '开发版'}\n服务仅监听本机（127.0.0.1），不对局域网开放`;
   }
+}
+
+// ===================== 版本更新检查 =====================
+function cmpVersion(a, b) {
+  const pa = String(a || '').split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b || '').split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+let _updateDownloadUrl = '';
+async function checkUpdate(silent) {
+  const feed = $('#updateFeedUrl').value.trim();
+  const st = $('#updateStatus');
+  $('#btnOpenDownload').classList.add('hidden');
+  if (!feed) {
+    if (!silent) toast('请先填写更新源地址', 'warn');
+    return;
+  }
+  store.saveSettings({ updateFeedUrl: feed, lastUpdateCheck: Date.now() });
+  st.textContent = '正在检查…';
+  try {
+    // 经网关代理抓取（任意跨域 feed 都可读）
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 10000);
+    const r = await fetch('/api/fetch_source?url=' + encodeURIComponent(feed), { signal: ctl.signal, cache: 'no-store' });
+    clearTimeout(t);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    let cur = '';
+    try { if (window.tvboxNative) cur = (await window.tvboxNative.getAppInfo()).version; } catch (e) {}
+    if (j && j.version && cur && cmpVersion(j.version, cur) > 0) {
+      st.textContent = `发现新版本 v${j.version}${j.notes ? '：' + String(j.notes).slice(0, 60) : ''}`;
+      _updateDownloadUrl = j.url || '';
+      if (_updateDownloadUrl) $('#btnOpenDownload').classList.remove('hidden');
+      if (!silent) toast(`发现新版本 v${j.version}`, 'ok', 5000);
+    } else {
+      st.textContent = cur ? `已是最新版本（v${cur}）` : `远端版本 v${(j && j.version) || '未知'}`;
+      if (!silent) toast('已是最新版本', 'ok');
+    }
+  } catch (e) {
+    st.textContent = `检查失败：${e.message}`;
+    if (!silent) toast(`检查更新失败：${e.message}`, 'err');
+  }
+}
+const _updateSettings = store.getSettings();
+$('#updateFeedUrl').value = _updateSettings.updateFeedUrl || '';
+$('#updateFeedUrl').addEventListener('change', () => store.saveSettings({ updateFeedUrl: $('#updateFeedUrl').value.trim() }));
+$('#btnCheckUpdate').addEventListener('click', () => checkUpdate(false));
+$('#btnOpenDownload').addEventListener('click', () => { if (_updateDownloadUrl) window.open(_updateDownloadUrl, '_blank'); });
+// 已配置更新源时每天自动静默检查一次
+if (_updateSettings.updateFeedUrl && Date.now() - (_updateSettings.lastUpdateCheck || 0) > 86400e3) {
+  checkUpdate(true);
 }
 
 // 外观（主题色/背景/动效开关）与主界面保持一致并实时跟随
