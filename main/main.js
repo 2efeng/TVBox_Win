@@ -1,0 +1,509 @@
+/**
+ * TVBox Win — Electron 主进程入口
+ * 职责：应用生命周期 / 主窗口·播放器窗口·设置窗口 / 托盘 / 单实例
+ * 服务端（内嵌网关 + 后端引擎）由 ./server 与 ./backend-bridge 承担
+ */
+const { app, BrowserWindow, Tray, Menu, shell, ipcMain, nativeImage } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { getServerInfo } = require('./server');
+
+const APP_NAME = 'TVBox Win';
+const BASE_URL = () => `http://127.0.0.1:${getServerInfo().port}`;
+
+// 开发实例与打包实例隔离：app.getName() 在 dev 态同样返回 productName，
+// 若不隔离，打包版驻留托盘时会持有单实例锁导致开发实例静默退出
+if (!app.isPackaged) {
+  app.setPath('userData', path.join(app.getPath('appData'), 'tvbox-win-dev'));
+}
+
+// ---------- GPU 选择：排除虚拟显卡，强制 Chromium 使用真实硬件（否则无视频硬解，HEVC/4K 不可播） ----------
+function pickRealGpu() {
+  if (process.env.TVBOX_GPU_VENDOR && process.env.TVBOX_GPU_DEVICE) {
+    return { vendor: process.env.TVBOX_GPU_VENDOR, device: process.env.TVBOX_GPU_DEVICE };
+  }
+  try {
+    const { execFileSync } = require('child_process');
+    const out = execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      'Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPClass -eq "Display" } | ForEach-Object { $_.PNPDeviceID }'
+    ], { timeout: 6000, encoding: 'utf8', windowsHide: true });
+    const ids = String(out).split(/\r?\n/).map(s => s.trim()).filter(s => s.startsWith('PCI\\VEN_'));
+    for (const id of ids) {
+      const m = id.match(/VEN_([0-9A-Fa-f]{4})&DEV_([0-9A-Fa-f]{4})/i);
+      if (m) return { vendor: '0x' + m[1].toUpperCase(), device: '0x' + m[2].toUpperCase() };
+    }
+  } catch (e) { /* 探测失败则不干预 */ }
+  return null;
+}
+const realGpu = pickRealGpu();
+if (realGpu) {
+  app.commandLine.appendSwitch('gpu-vendor-id', realGpu.vendor);
+  app.commandLine.appendSwitch('gpu-device-id', realGpu.device);
+  console.log(`[GPU] 使用真实显卡 ${realGpu.vendor}:${realGpu.device}（虚拟显卡已排除，视频硬解可用）`);
+}
+let mainWindow = null;
+let tray = null;
+let quitting = false;
+
+// ---------- 数据目录（全部收敛到 exe 同目录 data/；dev = 项目根） ----------
+// 打包后目标：exe 目录之外不落任何数据 ——
+//   data/wexfnwconfig.json  后端配置（源站点启停/网盘 Cookie 等）
+//   data/logs | resp_cache | vod_cache | data/   日志与缓存
+//   data/profile/           Chromium userData（localStorage 源列表/收藏/历史、缓存、Cookie）
+let _dataRootCache = null;
+function exeBaseDir() {
+  // 便携版 exe 解压运行：PORTABLE_EXECUTABLE_DIR 才是用户可见的 exe 所在目录
+  return process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(app.getPath('exe'));
+}
+
+function dirWritable(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const probe = path.join(dir, `.write-probe-${Date.now()}`);
+    fs.writeFileSync(probe, 'ok');
+    fs.unlinkSync(probe);
+    return true;
+  } catch (e) { return false; }
+}
+
+/** 旧版 userData（%APPDATA%）里的 localStorage/Cookie 等搬到 exe 目录 profile */
+function migrateOldProfile(newDataRoot) {
+  const NAMES = ['Local Storage', 'Session Storage', 'IndexedDB', 'Network'];
+  try {
+    const oldUD = app.getPath('userData');   // 重定向前 = %APPDATA%\TVBox Win
+    if (!fs.existsSync(oldUD)) return;
+    const newProfile = path.join(newDataRoot, 'profile');
+    if (fs.existsSync(path.join(newProfile, 'Local Storage'))) return;   // 已迁移过
+    for (const name of NAMES) {
+      const src = path.join(oldUD, name);
+      if (!fs.existsSync(src)) continue;
+      try { fs.cpSync(src, path.join(newProfile, name), { recursive: true, force: false }); } catch (e) {}
+    }
+    logLine(`[Migrate] userData(localStorage 等) -> ${newProfile}`);
+  } catch (e) { logLine('[Migrate] profile failed: ' + e.message); }
+}
+
+// 打包版：把 userData 重定向进 exe 目录（必须在 ready 前设置）。
+// exe 目录不可写时保持默认 %APPDATA%（保底可用优先）。
+if (app.isPackaged) {
+  const portableData = path.join(exeBaseDir(), 'data');
+  if (dirWritable(portableData)) {
+    migrateOldProfile(portableData);
+    app.setPath('userData', path.join(portableData, 'profile'));
+  }
+}
+
+function dataRoot() {
+  if (!app.isPackaged) return path.join(__dirname, '..');
+  if (_dataRootCache) return _dataRootCache;
+  const preferred = path.join(exeBaseDir(), 'data');
+  if (dirWritable(preferred)) {
+    _dataRootCache = preferred;
+  } else {
+    // exe 在 Program Files 等无写权限位置 → 回退 userData（保持可用优先）
+    _dataRootCache = path.join(app.getPath('userData'), 'appdata');
+    logLine(`[DataDir] ${preferred} 不可写，回退 ${_dataRootCache}`);
+  }
+  try { fs.mkdirSync(_dataRootCache, { recursive: true }); } catch (e) {}
+  migrateLegacyData(_dataRootCache);
+  return _dataRootCache;
+}
+
+/** 旧版数据在 userData/appdata，升级后自动搬迁核心数据（跳过可再生缓存） */
+function migrateLegacyData(newRoot) {
+  try {
+    const oldRoot = path.join(app.getPath('userData'), 'appdata');
+    if (!fs.existsSync(oldRoot) || oldRoot === newRoot) return;
+    if (fs.existsSync(path.join(newRoot, 'wexfnwconfig.json'))) return;   // 已迁移过
+    for (const name of ['wexfnwconfig.json', 'appFlags.json']) {
+      const src = path.join(oldRoot, name);
+      if (fs.existsSync(src) && !fs.existsSync(path.join(newRoot, name))) {
+        fs.copyFileSync(src, path.join(newRoot, name));
+        logLine(`[Migrate] ${name} -> ${newRoot}`);
+      }
+    }
+    const oldData = path.join(oldRoot, 'data');
+    if (fs.existsSync(oldData)) {
+      const dst = path.join(newRoot, 'data');
+      fs.mkdirSync(dst, { recursive: true });
+      for (const f of fs.readdirSync(oldData)) {
+        const target = path.join(dst, f);
+        if (!fs.existsSync(target)) {
+          try { fs.copyFileSync(path.join(oldData, f), target); } catch (e) {}
+        }
+      }
+    }
+  } catch (e) { logLine('[Migrate] failed:', e.message); }
+}
+
+// ---------- 文件日志（打包后无控制台，日志落盘便于诊断） ----------
+const logFile = () => path.join(dataRoot(), 'logs', 'main.log');
+function logLine(msg) {
+  try {
+    const dir = path.dirname(logFile());
+    fs.mkdirSync(dir, { recursive: true });
+    let stat = null;
+    try { stat = fs.statSync(logFile()); } catch (e) {}
+    if (stat && stat.size > 300 * 1024) fs.writeFileSync(logFile(), '');   // 轻量轮转
+    fs.appendFileSync(logFile(), `[${new Date().toISOString()}] ${msg}\n`);
+  } catch (e) {}
+}
+const origLog = console.log, origErr = console.error;
+console.log = (...a) => { const s = a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); origLog(s); logLine(s); };
+console.error = (...a) => { const s = a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); origErr(s); logLine('[ERR] ' + s); };
+
+// ---------- 首运初始化：随包资源落到可写数据目录 ----------
+function firstRunSetup() {
+  if (!app.isPackaged) return;
+  try {
+    const bundledData = path.join(process.resourcesPath, 'app', 'data');
+    const dst = path.join(dataRoot(), 'data');
+    fs.mkdirSync(dst, { recursive: true });
+    if (fs.existsSync(bundledData)) {
+      for (const f of fs.readdirSync(bundledData)) {
+        const target = path.join(dst, f);
+        if (!fs.existsSync(target)) {
+          try { fs.copyFileSync(path.join(bundledData, f), target); logLine(`[Init] 预置 ${f} -> 数据目录`); } catch (e) {}
+        }
+      }
+    }
+  } catch (e) {}
+}
+
+// ---------- 单实例 ----------
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => showMainWindow('second-instance'));
+}
+
+// ---------- 窗口创建 ----------
+const overlayTheme = { color: '#101319', symbolColor: '#dfe3ee', height: 38 };
+
+/** 可靠唤回主窗口：托盘点击 / 重复启动 / second-instance 统一走这里 */
+function showMainWindow(reason) {
+  console.log(`[SecondInstance] showMainWindow reason=${reason} hasWin=${!!mainWindow}`);
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = createMainWindow();
+    return;
+  }
+  try {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.setSkipTaskbar(false);
+    mainWindow.show();
+    mainWindow.focus();
+    // 兜底：某些 Windows 状态下 show 后仍不在前台，再 restore 一次
+    if (mainWindow.isMinimized()) mainWindow.restore();
+  } catch (e) {
+    console.error('[SecondInstance] show failed:', e.message);
+  }
+}
+
+function createMainWindow() {
+  const win = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 980,
+    minHeight: 620,
+    show: false,
+    backgroundColor: '#0b0d12',
+    autoHideMenuBar: true,
+    title: APP_NAME,
+    icon: path.join(__dirname, '..', 'renderer', 'assets', 'icon-512.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false
+    },
+    titleBarStyle: 'hidden',
+    titleBarOverlay: overlayTheme
+  });
+
+  win.loadURL(`${BASE_URL()}/?win=main`);
+  win.once('ready-to-show', () => win.show());
+
+  win.webContents.setWindowOpenHandler(({ url, features }) => {
+    return handleOpen(url, features, win);
+  });
+
+  // 外部链接一律走系统浏览器；阻止顶层导航到外部站点
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith(BASE_URL())) {
+      e.preventDefault();
+      shell.openExternal(url);
+    }
+  });
+
+  win.on('close', (e) => {
+    console.log(`[Close] close 事件触发 quitting=${quitting} toTray=${shouldCloseToTray()}`);
+    if (!quitting && shouldCloseToTray()) {
+      e.preventDefault();
+      win.hide();
+      // 首次进托盘给一次气泡提示，避免用户以为没退出去
+      if (!readFlags().closeHintShown) {
+        writeFlags({ closeHintShown: true });
+        try {
+          if (tray) tray.displayBalloon({
+            iconType: 'info',
+            title: 'TVBox Win 仍在运行',
+            content: '应用已最小化到系统托盘（右下角图标）。点击托盘图标或再次启动程序即可回到窗口。'
+          });
+        } catch (err) {}
+      }
+    }
+  });
+
+  win.on('closed', () => { mainWindow = null; });
+  return win;
+}
+
+function createPlayerWindow(url) {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 780,
+    minWidth: 900,
+    minHeight: 560,
+    show: false,
+    backgroundColor: '#08090d',
+    autoHideMenuBar: true,
+    title: 'TVBox 播放器',
+    icon: path.join(__dirname, '..', 'renderer', 'assets', 'icon-512.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false
+    },
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { ...overlayTheme, color: '#0d0f15' }
+  });
+  win.__kind = 'player';
+  win.loadURL(url);
+  win.once('ready-to-show', () => win.show());
+  win.webContents.setWindowOpenHandler(({ url: u }) => handleOpen(u, '', win));
+  win.webContents.on('will-navigate', (e, u) => {
+    if (!u.startsWith(BASE_URL())) { e.preventDefault(); shell.openExternal(u); }
+  });
+  win.on('closed', () => notifyPlayerCount());
+  notifyPlayerCount();
+  return win;
+}
+
+// ---------- 播放器窗口管理（主页一键唤回） ----------
+function playerWindows() {
+  return BrowserWindow.getAllWindows().filter(w => w.__kind === 'player' && !w.isDestroyed());
+}
+
+/** 播放器窗口数量变化 → 通知主页（按钮显隐） */
+function notifyPlayerCount() {
+  try {
+    const n = playerWindows().length;
+    const mw = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    if (mw) mw.webContents.send('player-windows', n);
+  } catch (e) {}
+}
+
+function createSettingsWindow(anchor) {
+  const existing = BrowserWindow.getAllWindows().find(w => w.__kind === 'settings');
+  if (existing) {
+    if (anchor) existing.webContents.executeJavaScript(
+      `window.__gotoTab && window.__gotoTab(${JSON.stringify(anchor)})`).catch(() => {});
+    existing.show(); existing.focus();
+    return existing;
+  }
+  const win = new BrowserWindow({
+    width: 1180,
+    height: 800,
+    minWidth: 860,
+    minHeight: 580,
+    show: false,
+    backgroundColor: '#0b0d12',
+    autoHideMenuBar: true,
+    title: `${APP_NAME} · 设置中心`,
+    icon: path.join(__dirname, '..', 'renderer', 'assets', 'icon-512.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false
+    },
+    titleBarStyle: 'hidden',
+    titleBarOverlay: overlayTheme
+  });
+  win.__kind = 'settings';
+  win.loadURL(`${BASE_URL()}/settings${anchor ? `#tab=${anchor}` : ''}`);
+  win.once('ready-to-show', () => win.show());
+  win.webContents.setWindowOpenHandler(({ url: u }) => handleOpen(u, '', win));
+  return win;
+}
+
+// ---------- window.open 分流：播放器页 → 播放器窗口；外链 → 系统浏览器 ----------
+function handleOpen(url, features, parent) {
+  try {
+    const u = new URL(url, BASE_URL());
+    if (u.origin === BASE_URL() && u.pathname.startsWith('/player')) {
+      createPlayerWindow(u.href);
+      return { action: 'deny' };
+    }
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      shell.openExternal(u.href);
+    }
+  } catch (e) { /* ignore */ }
+  return { action: 'deny' };
+}
+
+// ---------- 托盘 ----------
+function flagsPath() { return path.join(dataRoot(), 'appFlags.json'); }
+
+function readFlags() {
+  try {
+    const p = flagsPath();
+    if (fs.existsSync(p)) return JSON.parse(fs.readFileSync(p, 'utf8')) || {};
+  } catch (e) {}
+  return {};
+}
+
+function writeFlags(patch) {
+  try {
+    const flags = { ...readFlags(), ...patch };
+    fs.writeFileSync(flagsPath(), JSON.stringify(flags, null, 2), 'utf8');
+  } catch (e) {}
+}
+
+// 默认：点 ✕ 最小化到托盘（引擎保持可用、下次打开秒开）；设置里可改回直接退出
+function shouldCloseToTray() {
+  return readFlags().closeToTray !== false;
+}
+
+function createTray() {
+  try {
+    const img = nativeImage.createFromPath(path.join(__dirname, '..', 'renderer', 'assets', 'icon-192.png'));
+    tray = new Tray(img);
+    tray.setToolTip(APP_NAME);
+    const menu = Menu.buildFromTemplate([
+      { label: '显示主窗口', click: () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } } },
+      { label: '设置中心', click: () => createSettingsWindow() },
+      { type: 'separator' },
+      { label: '打开数据目录', click: () => {
+        try { shell.openPath(dataRoot()); } catch (e) {}
+      } },
+      { label: '打开日志目录', click: () => {
+        try { fs.mkdirSync(path.join(dataRoot(), 'logs'), { recursive: true }); } catch (e) {}
+        shell.openPath(path.join(dataRoot(), 'logs'));
+      } },
+      { type: 'separator' },
+      { label: '退出', click: () => { quitting = true; app.quit(); } }
+    ]);
+    tray.setContextMenu(menu);
+    tray.on('click', () => showMainWindow('tray-click'));
+    tray.on('double-click', () => showMainWindow('tray-double-click'));
+  } catch (e) {
+    console.error('[Main] tray failed:', e.message);
+  }
+}
+
+// ---------- IPC ----------
+ipcMain.handle('app:info', () => ({
+  name: APP_NAME,
+  version: app.getVersion(),
+  electron: process.versions.electron,
+  chrome: process.versions.chrome,
+  node: process.versions.node,
+  isPackaged: app.isPackaged,
+  baseUrl: BASE_URL(),
+  dataDir: dataRoot(),
+  loginItemEnabled: app.getLoginItemSettings().openAtLogin
+}));
+
+// ---------- 日志 / 数据目录（后台可视化） ----------
+ipcMain.handle('app:read-log', () => {
+  const dir = path.join(dataRoot(), 'logs');
+  const read = (f) => {
+    try {
+      const p = path.join(dir, f);
+      if (!fs.existsSync(p)) return '';
+      const buf = fs.readFileSync(p);
+      return buf.length > 200 * 1024
+        ? '…（已截断，仅显示最后 200KB，完整内容请打开日志目录）\n' + buf.slice(-200 * 1024).toString('utf8')
+        : buf.toString('utf8');
+    } catch (e) { return '读取失败：' + e.message; }
+  };
+  return { main: read('main.log'), backend: read('backend.log') };
+});
+
+ipcMain.handle('app:open-path', (e, which) => {
+  const dir = which === 'logs' ? path.join(dataRoot(), 'logs') : dataRoot();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (err) {}
+  return shell.openPath(dir);
+});
+
+ipcMain.handle('app:open-external', (e, url) => {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
+});
+
+ipcMain.handle('app:set-login-item', (e, enable) => {
+  try {
+    app.setLoginItemSettings({ openAtLogin: !!enable, path: process.execPath });
+    return app.getLoginItemSettings().openAtLogin;
+  } catch (err) { return false; }
+});
+
+ipcMain.handle('app:set-flag', (e, { key, value }) => {
+  try {
+    const flags = readFlags();
+    flags[key] = value;
+    fs.writeFileSync(flagsPath(), JSON.stringify(flags, null, 2), 'utf8');
+    return true;
+  } catch (err) { return false; }
+});
+
+ipcMain.handle('app:open-settings', (e, anchor) => { createSettingsWindow(anchor); });
+ipcMain.handle('app:quit', () => { quitting = true; app.quit(); });
+
+// 播放器窗口：唤回 / 计数（主页按钮显隐）
+ipcMain.handle('app:focus-player', () => {
+  const wins = playerWindows();
+  for (const w of wins) {
+    try {
+      if (w.isMinimized()) w.restore();
+      w.show();
+      w.focus();
+    } catch (e) {}
+  }
+  return wins.length;
+});
+ipcMain.handle('app:player-count', () => playerWindows().length);
+
+// ---------- 生命周期 ----------
+app.whenReady().then(async () => {
+  if (!gotLock) return;   // 抢锁失败的实例：app.quit() 是异步的，这里必须守住，防止抢先起服务/窗口
+  firstRunSetup();
+  logLine(`[Boot] TVBox Win 启动: gpu=${realGpu ? realGpu.vendor + ':' + realGpu.device : '默认'} packaged=${app.isPackaged} version=${app.getVersion()} userData=${app.getPath('userData')}`);
+  const { startServer } = require('./server');
+  const backendBridge = require('./backend-bridge');
+  backendBridge.init({ dataRoot: dataRoot() });
+  await startServer({ dataRoot: dataRoot() });   // 端口绑定完成后再开窗口
+  backendBridge.start();
+
+  mainWindow = createMainWindow();
+  createTray();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow();
+    else showMainWindow('activate');
+  });
+});
+
+app.on('before-quit', () => { quitting = true; });
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('quit', () => {
+  try { require('./backend-bridge').stop(); } catch (e) {}
+  try { require('./server').stopServer(); } catch (e) {}
+});

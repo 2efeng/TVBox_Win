@@ -1,0 +1,2374 @@
+{
+ "readers": [
+  {
+   "key": "ui-main",
+   "summary": "主界面为无框架原生 ES Module：index.html 静态骨架 + app.js（1521行）单文件状态机，el() 辅助函数声明式建 DOM；渲染以 innerHTML 清空重建为主，卡片用 DocumentFragment 增量追加。视图切换靠 hidden class；无限滚动监听 content 的 scroll。状态存 localStorage（tvbox_*/tvboxw_* 前缀，源缓存整表读写、配额降级），BroadcastChannel + storage 事件跨窗口联动；搜索用 AbortController 取消旧请求、并发池10路、350ms 节流渲染，siteLoadGen 代际号防竞态。外观设置为 CSS 变量 + body class 实时预览（卡片宽/间距/圆角/主题色/背景预设/开关）。整体工程素质不错：骨架屏、空态、错误态、离线兜底、缓存秒开、重试逻辑齐全。短板集中在：键盘可达性几乎为零、按压反馈只有 .btn 一处、IME Enter 误触发搜索、流式搜索周期性重建 chips、卡片事件监听无委托、主题色多处硬编码残留。",
+   "inventory": "交互元素清单（hover/active/focus 现状）：①侧栏 nav-item×5：hover bg-2；选中 accent-soft+#cfc9ff+左侧3px渐变条+徽章变色；无:active、无自定义focus。②源/站点 pill-btn：hover bg-3，disabled 半透明；caret 不旋转；无:active。③dropdown-item（div）：hover bg-3，选中 accent-soft；内嵌↻刷新/✕删除 span（无hover态仅cursor:pointer）。④搜索框：focus-within 紫描边+光晕（硬编码色）；Enter 搜索（无IME判断）；/ 与 Ctrl+K 全局聚焦。⑤搜索历史 sp-item（div）：hover bg-3，删除×hover变红；无键盘导航、不随输入过滤。⑥icon-btn×6（播放窗口/外观/分享/刷新/加源）：hover bg-3；无:active。⑦vcard：hover 上浮3px+img scale1.05+阴影加深+底部渐变提示条（右键/长按520ms全网搜，pointermove取消）；无:active；图懒加载+淡入+失败SVG占位。⑧chip（分类/源筛选）：hover bg-3，选中紫渐变白字；无:active。⑨fval（span）：hover提亮，选中渐变。⑩模态×3：popIn 0.2s过冲弹入，遮罩mousedown关闭；Esc仅添加源模态；无焦点陷阱，打开时input延迟60ms聚焦。⑪外观抽屉：ap-chip hover bg-4/选中accent描边；ap-swatch hover scale1.12，自定义色板conic-gradient+隐藏color input；range拖动实时预览。⑫toast：ok/err描边、0.25s弹入，不可点击关闭，无aria-live。⑬收藏卡：底部「取消收藏」按钮；历史行hover bg-3+左移2px，含续播/删除按钮与渐变进度条。⑭.btn体系：hover bg-4、:active scale0.97（全站唯一按压反馈）、primary hover提亮、danger hover红底。状态：localStorage键见store.js K表（源/源缓存/历史200条上限/收藏500/搜索历史12/外观/设置）；搜索内存缓存20条60s TTL；AbortController取消旧搜索；siteLoadGen代际号防竞态；BroadcastChannel+storage双通道跨窗口联动。",
+   "findings": [
+    {
+     "category": "ux",
+     "detail": "搜索框 keydown 只判 e.key==='Enter'（1237-1242），无 e.isComposing/keyCode 229 判断。中文用户用拼音输入法组词、按 Enter 上屏时会立即发起搜索并跳到搜索视图，打字流程被打断。",
+     "file": "renderer/js/app.js",
+     "line": 1238,
+     "severity": "high",
+     "suggestion": "先 `if (e.isComposing || e.keyCode === 229) return;` 再执行搜索；player.html/settings.html 内所有输入框一并排查同类问题。",
+     "title": "中文输入法按 Enter 上屏会误触发全网搜索"
+    },
+    {
+     "category": "ux",
+     "detail": "theme.css:226（.btn:active scale 0.97）是全站唯一按压态。.nav-item(136)、.icon-btn(239)、.chip(268)、.vcard(369)、.dropdown-item(index.css:38)、.ap-chip(index.css:253)、.sp-item(index.css:86)、.fval(index.css:121) 都只有 hover/选中态，点击无任何视觉确认；跨进程加载慢时尤其显得无响应。",
+     "file": "renderer/css/theme.css",
+     "line": 226,
+     "severity": "high",
+     "suggestion": "统一加 :active{transform:scale(.96);filter:brightness(.9)} 并配 80ms 快速 transition；vcard 加按压缩放、dropdown-item 加 active 背景色，形成一致的物理按压语言。",
+     "title": "全应用只有 .btn 有 :active 按压反馈，其余可点元素均无按压态"
+    },
+    {
+     "category": "design",
+     "detail": "源/站点按钮用 📦🎬（index.html:58/67），空态与提示用 🛸⭐🕒🔍👋⏳⚠️🤷（app.js:64/910/1214/1280/1369），海报失败占位也是 🎬（ui.js:92），卡片 hover 提示条还带 🔍（app.js:925）。与侧栏精绘 2px 线性 SVG 图标并存，风格断裂，是典型生成感来源。",
+     "file": "renderer/index.html",
+     "line": 58,
+     "severity": "medium",
+     "suggestion": "全部替换为与侧栏同一套 24×24 线性 SVG 图标；空态改灰度 SVG 插画或纯排版（细字+分隔线），提示条去 emoji 用文字。",
+     "title": "emoji 当图标与手绘 SVG 混用，是最直接的「AI 生成感」来源"
+    },
+    {
+     "category": "a11y",
+     "detail": "源菜单项(108)、站点菜单项(357)、筛选值 .fval(815)、搜索历史 .sp-item(1254)、源条目内 ↻/✕ 小按钮(116/124) 均为 div/span+onclick，无 tabindex/role，Tab 无法到达；下拉无 ↑↓/Enter 键盘模型，触发按钮无 aria-expanded。",
+     "file": "renderer/js/app.js",
+     "line": 357,
+     "severity": "medium",
+     "suggestion": "菜单项改 <button> 或加 role=\"menuitem\"+tabindex=\"-1\"，容器加 role=\"menu\"，实现 ↑↓ 移动、Enter 选中、Esc 关闭；触发按钮同步 aria-expanded。",
+     "title": "下拉菜单/筛选/搜索历史项为 div+onclick，键盘完全不可达"
+    },
+    {
+     "category": "a11y",
+     "detail": "keydown 里 Esc 只处理 #addSourceOverlay（1466-1468），分享播放模态和外观抽屉不响应 Esc，外观抽屉也未绑遮罩关闭。openModal/closeModal（ui.js:48-49）只增删 class，无焦点圈禁、关闭后焦点不归还；toast（ui.js:33）无 role=\"status\"/aria-live。",
+     "file": "renderer/js/app.js",
+     "line": 1467,
+     "severity": "medium",
+     "suggestion": "维护打开弹层栈，Esc 逐层关闭；openModal 记录 document.activeElement、closeModal 恢复焦点并用 Tab 循环陷阱；toastHost 加 aria-live=\"polite\"。",
+     "title": "Esc 只关一个模态，弹层无焦点陷阱与焦点归还"
+    },
+    {
+     "category": "ux",
+     "detail": "搜索期间每 350ms（scheduleRender，1104-1110）renderSearchResults 都 head.innerHTML='' 与 chips.innerHTML='' 全量重建（1169/1181）。用户 hover 中的源筛选 chip 会被替换，mousedown/mouseup 间元素消失导致点击落空；几十个源 chip 反复重建也无谓开销。",
+     "file": "renderer/js/app.js",
+     "line": 1181,
+     "severity": "medium",
+     "suggestion": "chips 只构建一次，onclick 闭包读取实时 groups/计数；周期刷新仅更新文本节点（如完成数、各源计数 span），或做 keyed diff。",
+     "title": "流式搜索每 350ms 全量重建结果头与源筛选 chips，hover/点击会被打断"
+    },
+    {
+     "category": "ux",
+     "detail": "r.text() 后 JSON.parse 失败（源站反爬 HTML、网关错误页、502 页）静默返回 {list:[],class:[]}。用户在搜索结果只看到「没有找到相关影片」（app.js:1214），把被拦截/故障误报为无结果，误导排查方向。",
+     "file": "renderer/js/spider.js",
+     "line": 20,
+     "severity": "medium",
+     "suggestion": "parse 失败时 throw 并附 HTTP 状态与响应前 80 字符；searchOne 的 catch 计入 failCount，结果头明示「N 个源被拦截」。",
+     "title": "safeFetchJson 把非 JSON 响应吞成空列表，无法区分「无结果」与「源被拦」"
+    },
+    {
+     "category": "design",
+     "detail": "applyAppearance（app.js:597-609）已改 --accent/--grad，但 .site-tag 背景 rgba(124,108,255,.85)(409)、.input:focus 光晕(265)、searchbox focus-within(index.css:64)、以及 .nav-item.active/.dropdown-item.active/.badge.acc 的 #cfc9ff 文字(153/index.css:48/300) 均写死靛紫，换橙/绿主题后明显串色。",
+     "file": "renderer/css/theme.css",
+     "line": 409,
+     "severity": "medium",
+     "suggestion": "统一改 var(--accent) 与 color-mix(in srgb,var(--accent) N%,white/transparent) 派生；新增色值必须走变量，可加 stylelint 规则禁裸色。",
+     "title": "外观设置换主题色后，多处硬编码紫色残留，配色不纯"
+    },
+    {
+     "category": "performance",
+     "detail": "content scroll 用 debounce(120)（尾沿，ui.js:108-111），持续滚动时回调要等滚动完全停止才触发；配合 450px 阈值（875），快速滚到底部会出现「硬停—等加载—再滚」的顿挫，违背无限滚动预加载意图。",
+     "file": "renderer/js/app.js",
+     "line": 872,
+     "severity": "medium",
+     "suggestion": "改节流（前沿 100ms）或直接用 IntersectionObserver 观察现有 #infiniteSentinel；阈值取 max(450, 视口高×0.6)。",
+     "title": "无限滚动用尾沿 debounce，滚动停止后才触发加载"
+    },
+    {
+     "category": "performance",
+     "detail": "createVideoCard 每卡挂 click/contextmenu/pointerdown/pointermove/pointerup/pointerleave 六个监听（940-953）。全网搜索增量可渲染上千卡 → 数千监听器与每卡长按定时器闭包；筛选切换时 innerHTML 清空全部销毁再重建。",
+     "file": "renderer/js/app.js",
+     "line": 940,
+     "severity": "medium",
+     "suggestion": "在 grid 容器上做事件委托，data-idx 指向条目数组；长按计时器集中一个 Map 按指针 id 管理，pointermove 只查 Map。",
+     "title": "每张视频卡挂 6 个事件监听器，无事件委托，上千卡时数千监听器"
+    },
+    {
+     "category": "performance",
+     "detail": "order.sort 的比较器（1321-1325）每次比较调 getSourceCache 两次；store.js:42-45 每次调用都 readJSON 整表 JSON.parse 源缓存 map（drpy 280 站缓存数百 KB）。n·log n 次比较 × 2 次同步大 JSON 解析全在主线程，点收藏/历史续播时可感卡顿。",
+     "file": "renderer/js/app.js",
+     "line": 1322,
+     "severity": "medium",
+     "suggestion": "排序前循环一次读出各源 hasCache 布尔数组再排序；store 层对 SRC_CACHE 做模块级内存缓存，写入时同步更新。",
+     "title": "locateSiteAcrossSources 在 sort 比较器里反复全量 JSON.parse 源缓存"
+    },
+    {
+     "category": "performance",
+     "detail": "setAppearance(622) 每次调 renderAppearancePanel，sw.innerHTML=''（644）重建全部色板按钮——自定义 color input 拖动中每 tick 触发（657）导致其自身被反复移出 DOM；三个 range（666-668）每 tick applyAppearance+saveAppearance，即连续全网格 reflow + 同步写 localStorage。",
+     "file": "renderer/js/app.js",
+     "line": 644,
+     "severity": "low",
+     "suggestion": "面板刷新只改 active class 与数值文本，不重建节点；CSS 变量更新走 requestAnimationFrame 合帧；saveAppearance 用 300ms debounce。",
+     "title": "外观面板每次改动全量重建色板，range/color 拖动每 tick 同步写 localStorage"
+    },
+    {
+     "category": "design",
+     "detail": "删除源（128）与清空历史（1410）直接调 confirm()，与暗色毛玻璃整体风格割裂；原生弹窗无法定制按钮文案与层级，也会打断自定义模态栈的 Esc 逻辑。",
+     "file": "renderer/js/app.js",
+     "line": 128,
+     "severity": "low",
+     "suggestion": "用现有 overlay/modal 封装 confirmDialog(text, {danger:true})，danger 主按钮+取消，纳入统一 Esc/焦点管理。",
+     "title": "删除源/清空历史用原生 confirm()，与自绘 UI 风格割裂"
+    },
+    {
+     "category": "ux",
+     "detail": "switchView 给当前视图加 .fade-view（78）但任何地方都不移除该 class；第二次切入同一视图时 class 已存在，viewIn 动画（theme.css:540-541）不再播放，切换反馈时有时无。",
+     "file": "renderer/js/app.js",
+     "line": 78,
+     "severity": "low",
+     "suggestion": "切换时先 remove('fade-view')，读 offsetWidth 强制 reflow 后再 add；或用 element.animate() 一次性播放后自动清理。",
+     "title": "视图切换入场动画每个视图只播一次"
+    },
+    {
+     "category": "ux",
+     "detail": "renderSiteError 把 escapeHtml(msg) 的结果作为 el() 的文本子节点插入（888）。el()（ui.js:20）本来就以 createTextNode 插入、天然安全，预转义导致含 < > & 的错误信息显示为 &lt; 等字面实体。",
+     "file": "renderer/js/app.js",
+     "line": 888,
+     "severity": "low",
+     "suggestion": "去掉 escapeHtml 直接传 msg；只有走 el('div',{html:...}) 的路径才需要转义（当前 app.js 未使用 html 属性）。",
+     "title": "错误信息双重转义，含 HTML 字符时显示成 &lt; 字面实体"
+    },
+    {
+     "category": "code-quality",
+     "detail": "滚动加载先 state.page++ 再请求（876-878）；append 分支的 catch（860-865）静默吞错且不回滚页码，sentinel 在 finally 里重新显示后会请求下一页，失败页被永久跳过，用户无任何提示。",
+     "file": "renderer/js/app.js",
+     "line": 877,
+     "severity": "low",
+     "suggestion": "append 失败时 state.page-- 恢复，并把 sentinel 换成「加载失败，点击重试」可点击态。",
+     "title": "无限滚动先加页码，append 失败不回滚导致静默跳页"
+    },
+    {
+     "category": "ux",
+     "detail": "focus 与 input 都触发 renderSearchHistoryPop（1243-1244），每次全量重建 12 条，但从不读取 searchInput.value 做匹配；用户已输入的字词对弹层无影响，辅助价值低还挡住下拉。",
+     "file": "renderer/js/app.js",
+     "line": 1244,
+     "severity": "low",
+     "suggestion": "渲染前按已输入文本做包含匹配过滤，无匹配时隐藏弹层；再补充 ↑↓ 选择+Enter 填入。",
+     "title": "搜索历史弹层不随输入内容过滤"
+    },
+    {
+     "category": "code-quality",
+     "detail": "launchPlayerWindow 同时写 localStorage（1007）并把同一 b64 塞进 URL hash（1008-1012）；孤儿清扫 sweepPayloads（1016-1029）只在主窗口加载时执行一次，长驻会话反复开播放器会累积 tvbox_popup_payload_* 条目。",
+     "file": "renderer/js/app.js",
+     "line": 1007,
+     "severity": "low",
+     "suggestion": "只保留 localStorage+key 通道（URL 只传 k）；清扫改为 60s 定时任务或写入时顺手清理过期项。",
+     "title": "播放器 payload 走 localStorage+URL 双通道冗余，孤儿清扫只在启动时跑一次"
+    }
+   ]
+  },
+  {
+   "key": "design-system",
+   "summary": "该项目有一套手写设计系统（theme.css 541行），完成度不低：色板/圆角/阴影token齐全，控件类（btn/icon-btn/input/chip/badge/switch/kbd/spinner/skeleton/vcard/modal/toast/empty）覆盖面广，且有运行时外观系统（app.js:580-672，卡宽/间距/圆角/accent 8色板+自定义/7套背景/列表视图/3个动效开关）。但视觉语言上是典型\"AI暗色模板\"：靛紫→蓝135°渐变复用在11个表面，emoji当图标与SVG混用，所有面板同一\"bg-2+描边+圆角\"配方无层级。交互上按压反馈全系统仅一处，无:focus-visible、无prefers-reduced-motion，外观设置不跨窗口生效。真正功力在WCO原生标题栏、Segoe UI Variable字体栈、进度条hover变粗+knob淡入等播放器细节。",
+   "inventory": "【Token清单】颜色: bg-0~4(#0b0d12/#10131a/#151923/#1c212e/#262d3f)、line 7%/12%、text-1/2/3(#eaecf4/#a7aec3/#69718a)、accent#7c6cff、accent-soft16%、accent-2#4f9cff、ok#warn#err、6套背景预设(index.css:299-342)。圆角: 16/12/8(硬编码另10种)。阴影: shadow-1(死)/shadow-2。字号: 10.5/11/11.5/12/12.5/13/13.5/14/14.5/15/16/17px无token。动效: 12种时长无token；曲线=默认ease+linear+cubic-bezier(0.2,0.9,0.3,1.2)×3。运行时token: --card-w/gap/radius(app.js:599-601)。\n【控件×状态矩阵】hover全齐✓；按压:active仅.btn✓其余✗；选中.active全齐✓；:focus-visible全项目0✗；:disabled仅.btn/.pill-btn/.cbtn✓。死件: .switch。\n【@keyframes×8】spin(0.8s)/shimmer(1.4s)/fadeIn(0.18s)/popIn(0.2s弹)/toastIn(0.25s弹)/viewIn(0.22s)/osdIn(0.2s)/epFlash(0.9s)。\n【渐变×11处+遮罩渐变3处】;【backdrop-blur×4】顶栏10px/overlay6px/remarks4px/center-box2px;【emoji图标约30处】主侧栏SVG✓，顶栏📦🎬、播放器⏮⏭🔊💬🎵📷⛶×3、设置☁️🗂️🖥️💾📁📄、空态🛸🔍⭐🕒👋🤷😵。\n【已有真功力】WCO标题栏、Segoe UI Variable、进度条变粗+knob淡入、音量hover展开、海报opacity淡入、h-item横移2px、弹 性popIn曲线、conic自定义色轮、ap-list紧凑视图。",
+   "findings": [
+    {
+     "category": "design",
+     "detail": "theme.css:20-23 定义 --grad: linear-gradient(135deg,#7c6cff,#4f9cff)，用于 logo(97)、导航指示条(161)、btn.primary(228)、chip.active(283)、fval.active(index.css:132)、进度条h-bar(index.css:179)、big-play(player.css:68)、pg-played(121)、ep-chip.playing(354)、about-logo(settings.css:167) 共11处；app.js:606 自定义色仍强制向#4f9cff渐变，选金色也得蓝紫渐变，浑浊且一眼模板。",
+     "file": "renderer/css/theme.css",
+     "line": 23,
+     "severity": "high",
+     "suggestion": "强调色改单色实心+仅2处点睛渐变；自定义accent时用 color-mix 派生深浅而非固定混#4f9cff；播放进度条可用纯accent。",
+     "title": "靛紫→蓝135°渐变全局复用11处，是\"AI味\"最大来源"
+    },
+    {
+     "category": "ux",
+     "detail": "全CSS只有 .btn:active{transform:scale(0.97)}（theme.css:226）一个按压态；icon-btn(239)、chip(268)、cbtn(player.css:151)、nav-item(136)、ep-chip(341)、fval、dropdown-item(index.css:38)、cm-item、ap-chip、prov-card(settings.css:68)、s-tab(20)、sm-fav等十余类可点控件均无:active，点击无任何物理反馈，只有hover。",
+     "file": "renderer/css/theme.css",
+     "line": 226,
+     "severity": "high",
+     "suggestion": "统一按压语言：:active{transform:scale(.97)} 提为通用类或按钮基类；列表/chip类加 :active{background:var(--bg-4)}，播放器cbtn加轻微scale；可加80ms快速回弹。",
+     "title": "按压反馈仅.btn一处，其余十余类可点控件无:active态"
+    },
+    {
+     "category": "a11y",
+     "detail": "四个CSS共0个:focus-visible；.input 显式 outline:none(261)仅以边框补偿；.btn/.icon-btn/.chip/.ap-swatch(实为button, index.css:263)/.cbtn等依赖浏览器默认焦点环，与自定义主题割裂；自定义accent后 focus ring 硬编码 rgba(124,108,255,.18)（theme.css:265、index.css:64）仍是紫色，::selection(60)、site-tag(409)、big-play光晕(player.css:72)、about-logo光晕(settings.css:170)共7处紫色残留不跟随主题。",
+     "file": "renderer/css/theme.css",
+     "line": 265,
+     "severity": "high",
+     "suggestion": "加全局 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}；focus ring 与残留紫全部改 var(--accent)/color-mix 派生。",
+     "title": "全项目无:focus-visible，键盘焦点不可见且紫色硬编码残留"
+    },
+    {
+     "category": "a11y",
+     "detail": "body.no-anim 只写在 index.css:292-296，而 player.html/settings.html 只加载 theme.css+各自样式（不加载index.css），动画开关对播放器osdIn/epFlash/popIn、设置页viewIn完全无效；且选择器不覆盖 spinner(341)、shimmer(357)、toastIn(517)。无 @media (prefers-reduced-motion) 尊重系统设置。",
+     "file": "renderer/css/index.css",
+     "line": 292,
+     "severity": "high",
+     "suggestion": "把 no-anim/ap-bg 类样式移入 theme.css 或新建 shared.css 三个页面都加载；补充 prefers-reduced-motion 媒体查询全局关位移/缩放动画（保留spinner）。",
+     "title": "prefers-reduced-motion零支持，no-anim开关只覆盖主窗口部分元素"
+    },
+    {
+     "category": "ux",
+     "detail": "applyAppearance 仅 app.js:672 执行；store.getAppearance(store.js:38)在 settings.js/player.js 无引用。用户自选橙色accent后，设置中心s-tab.active、播放器vol-slider/epFlash仍是默认紫#7c6cff；选酒红/石墨背景也只改主窗口，跨窗口视觉断裂。",
+     "file": "renderer/js/app.js",
+     "line": 672,
+     "severity": "high",
+     "suggestion": "把 applyAppearance 抽到 store.js/ui.js 导出，settings.js、player.js 启动时同样调用（写documentElement级变量即可）。",
+     "title": "外观设置（accent/背景/动效）不作用于设置中心与播放器窗口"
+    },
+    {
+     "category": "a11y",
+     "detail": "实测WCAG比值：--text-3 #69718a 于 bg-2 卡片3.62:1、bg-3悬停3.31:1、badge.gray(bg-4)2.83:1，均低于AA 4.5，影响每张卡片的.vsub年份行(theme.css:448)、.h-meta、side-foot(theme.css:175 11px 3.83:1)；btn.primary 白字压渐变3.86:1，accent-2端2.79:1，13px/600不达标。",
+     "file": "renderer/css/theme.css",
+     "line": 18,
+     "severity": "medium",
+     "suggestion": "--text-3 提亮至约#8b93ab(≥4.6:1)或副标题升为--text-2；primary按钮改深色文字或加深accent；badge.gray换--text-2。",
+     "title": "次级文字对比度多处低于AA：--text-3系3.3-3.8:1，白字压紫渐变2.8-3.9:1"
+    },
+    {
+     "category": "design",
+     "detail": "主侧栏是标准feather风stroke SVG(index.html:24-43)，但顶栏📦🎬(index.html:58,67)、播放器控制条⏮⏭🔊💬☰💬🎵📷(player.html:74-88)、设置导航☁️🗂️🖥️💾(settings.html:22-25)全是emoji（Win下Segoe UI Emoji彩色渲染），播放器又混▶⛶字⟳↻文字符号；⛶一符三用：btnPip/btnWebFs/btnFs(player.html:87,90,91)三个不同功能同图标，全屏与画中画无法区分。",
+     "file": "renderer/player.html",
+     "line": 87,
+     "severity": "medium",
+     "suggestion": "统一为内联stroke SVG（复用侧栏24x24/2px体系）；⛶三处分别用画中画矩形角标、窗口框、扩张箭头图标；空状态emoji(见下)改单色线条插画。",
+     "title": "三套图标体系混用：SVG描边/emoji/文字符号，且⛶一符三用"
+    },
+    {
+     "category": "code-quality",
+     "detail": "圆角token仅16/12/8(theme.css:31-33)，实际硬编码2/3/4/5/6/7/9/10/18px十余种（badge 5px:293、dropdown-item 7px:index.css:41、osd 9px:player.css:84、toast 10px:theme.css:508、about-logo 18px:settings.css:166…）；--shadow-1(theme.css:34)定义后零引用是死token，8处box-shadow硬编码(theme.css:382、player.css:72/131/269、settings.css:85/170)；transition时长0.1/0.12/0.15/0.16/0.18/0.2/0.22/0.25/0.3/0.8/0.9/1.4s共12种无token；6处transition:all(chip:278、fval:index.css:129、ap-chip:257、ep-chip:351等)迫使全属性插值。",
+     "file": "renderer/css/theme.css",
+     "line": 31,
+     "severity": "medium",
+     "suggestion": "收敛为 --dur-fast:120ms/--dur:180ms/--dur-slow:280ms + --ease-pop、--r-xs:6/--r-lg等token；transition:all 全部改显式属性列表；删除或启用--shadow-1。",
+     "title": "设计token纪律涣散：圆角12种、阴影8处硬编码、--shadow-1死token、时长12档无token"
+    },
+    {
+     "category": "design",
+     "detail": ".modal(theme.css:467)、.card(settings.css:40)、.filter-panel(index.css:106)、.h-item(index.css:151)、.notice-card(index.css:201)、.prov-card(settings.css:68)等全部是同一配方，无表面层级（elevation）体系——模态与普通卡片视觉权重相同，只靠overlay区分；配合 backdrop-blur(6px) 全屏毛玻璃overlay(theme.css:459)与blur(10px)顶栏(200)，是典型AI生成暗色模板配方（modal/卡片毛玻璃+紫色渐变+统一圆角三件套齐全）。",
+     "file": "renderer/css/settings.css",
+     "line": 40,
+     "severity": "medium",
+     "suggestion": "建立表面层级：bg-1侧栏<bg-2卡片<bg-2.5浮层+shadow-2<modal；模态可去毛玻璃改纯色遮罩rgba(5,6,10,.72)省GPU；卡片边框按层级用line/line-strong区分。",
+     "title": "所有面板共用同一\"bg-2+1px描边+--r-md\"配方，无层级差异"
+    },
+    {
+     "category": "ux",
+     "detail": "theme.css:528 .empty-icon{font-size:42px;opacity:.5} 渲染JS传入emoji：🛸(app.js:910)、🔍(1213)、⭐(1278)、🕒(1369)、👋(334)、🤷(278)、⏳/⚠️(64,183,195,771)、😵(player.html:57)；彩色emoji与暗色描边图标风格冲突且跨Win版本渲染不一，42px半透明大emoji是空状态最廉价的模板解法。",
+     "file": "renderer/js/app.js",
+     "line": 910,
+     "severity": "medium",
+     "suggestion": "改为1.5px stroke单色SVG插画（放大侧栏图标体系或做2-3款专属空态线稿），配--text-3描边色，保持克制。",
+     "title": "空状态/错误态用42px彩色emoji当插画，模板感强"
+    },
+    {
+     "category": "code-quality",
+     "detail": "theme.css:303-322 定义 .switch/.switch.on 但 index.html/settings.html/app.js/settings.js 中零使用（仅函数名switchView误匹配）；真实功力值得保留的细节：WCO env(titlebar-area-*)标题栏(38-40)、Segoe UI Variable字体栈(43)、进度条hover 4→6px+knob缩放淡入(player.css:110-136)、音量条hover展开(175-183)、popIn弹性曲线cubic-bezier(0.2,0.9,0.3,1.2)统一三处(476,511,player.css:199)。",
+     "file": "renderer/css/theme.css",
+     "line": 303,
+     "severity": "low",
+     "suggestion": "删除死.switch或改造成真开关组件；保留并放大上述原生细节——它们才是\"去AI味\"应走的方向（Windows原生质感+有意的动效曲线）。",
+     "title": "死代码与冗余：.switch组件无引用、#btnPlayers徽标内联样式"
+    }
+   ]
+  },
+  {
+   "key": "player",
+   "summary": "播放器子系统由四部分组成：player.html（117行骨架：舞台+控制条+选集侧栏+四个中央浮层）、player.js（1192行：三级容灾阶梯[同线重试→换线路→stoken过期刷新详情]、SRT/ASS→VTT字幕+内嵌轨提取+localStorage记忆、断点续播、19组快捷键、截图/旋转/画中画/下载）、danmu.js（266行DOM+rAF弹幕引擎，DandanPlay兼容双格式解析，三模式车道防重叠）、player.css（391行）。纯原生ESM无框架无构建。容灾与字幕体系完成度高；主要短板：一处运行时引用错误导致播放中容灾整体失效（prefetchNext未定义）、弹幕默认关时入口成死角、控制栏emoji图标混排同形、拖拽seek/按压反馈等交互手感粗糙、音量与倍速不持久化、弹幕逐帧写left的性能隐患。",
+   "inventory": "控制栏控件及交互状态：①进度条（hover 增高4→6px、knob放大出现、拖拽实时seek、悬停时间tip无缩略图、缓冲条只取最后一段）②播放/暂停▶⏸ ③上一集/下一集（跨线路回绕）④音量：🔇/🔉/🔊三态、hover展开74px滑条、按钮滚轮±5%、静音恢复固定0.8 ⑤时间标签（无duration时显示\"直播/实时\"）⑥弹幕开关💬（active态；danmuDefaultOn=false时按钮整体隐藏）⑦弹幕设置☰💬：不透明度/滚动速度/字号三滑杆+弹幕库搜索+剧集二级列表 ⑧音轨🎵（≥2轨才显示，切换=audio_track=N整流重载并恢复进度）⑨字幕\"字\"（active=外挂生效；菜单含内嵌轨提取/本地文件/拖入/URL）⑩倍速0.5-3x七档+双击复位 ⑪画中画⛶ ⑫截图📷（PNG下载+OSD）⑬旋转⟳90°步进（rot90/270按舞台宽高比缩放）⑭网页全屏⛶（隐藏标题栏侧栏）⑮全屏⛶（双击视频同效）。视频区：单击播放/双击全屏/拖入字幕。中央层：loading/点击开始/播完(重播·下一集)/致命错误😵。OSD左上1.4s自动隐藏；控制条2.8s无操作淡出+藏光标。侧栏(E)：海报·收藏★·简介点展·线路chips·选集网格（playing态、定位闪烁）。\n快捷键（player.js:1092-1125）：空格/K播放暂停、←→±5s、↑↓音量±10%、N/P上下集、F全屏、A切音轨、M静音、C字幕菜单、T弹幕、S截图、R旋转、W网页全屏、I画中画、D下载直链、E侧栏、Esc关菜单/退网页全屏；输入框聚焦时全部失效（含Esc）；无修饰键过滤、无组合键与长按语义。弹幕引擎：DOM+rAF，滚动/顶部/底部三模式，车道分配防重叠，在屏上限90、约9s穿屏；视频元素已带 playsinline 与 crossorigin=anonymous。",
+   "findings": [
+    {
+     "category": "code-quality",
+     "detail": "L219 `setTimeout(prefetchNext, 3000)` 全项目无定义（grep 仅此一处），canplay 回调内同步抛 ReferenceError，其后 L220-225 的播放中 error 监听永不注册——中途出错既不重试也无提示，静默黑屏。",
+     "file": "renderer/js/player.js",
+     "line": 219,
+     "severity": "high",
+     "suggestion": "删除该行或补上 prefetchNext 实现（预解析下一集 playUrl 缓存）；并把 error 监听注册移到 setTimeout 之前，保证异常不阻断容灾挂载。",
+     "title": "prefetchNext 未定义，播放中出错容灾整体失效"
+    },
+    {
+     "category": "ux",
+     "detail": "loadDanmuForCurrent L550 `if (!danmuCfg.on) return;` 在 L551-552 显示按钮之前返回：设置里关掉 danmuDefaultOn 的用户整个会话看不到弹幕按钮，只能靠快捷键 T 盲开，且 L548 缓存键导致重进同集也不再尝试。",
+     "file": "renderer/js/player.js",
+     "line": 550,
+     "severity": "high",
+     "suggestion": "把两行 remove('hidden') 移到 early return 之前（初始化即显示按钮，弹幕层保持隐藏），保证随时可见可开。",
+     "title": "弹幕默认关闭时播放器内无入口，功能成死角"
+    },
+    {
+     "category": "design",
+     "detail": "btnPip/btnWebFs/btnFs（L87/90/91）共用同一 ⛶ 字形，无法区分画中画/网页全屏/全屏；🔊📷💬🎵😵（L77-88、fatalBox L57）彩色 emoji 与 ⏮⟳\"字\"等单色符号、文字混排，Windows 下彩色 emoji 破坏暗色界面一致性，是典型 AI 生成感来源。",
+     "file": "renderer/player.html",
+     "line": 87,
+     "severity": "medium",
+     "suggestion": "统一换 16-18px 线性 SVG 图标（stroke=currentColor、2px 描边，同标题栏 L15 已有先例），状态用颜色/透明度区分，彻底去掉彩色 emoji。",
+     "title": "控制栏图标三个 ⛶ 同形，彩色 emoji 与单色符号混排"
+    },
+    {
+     "category": "ux",
+     "detail": "keydown 分支只判 e.key（L1096-1123），不检查 ctrlKey/metaKey/altKey：Ctrl+S 触发下载、Ctrl+F 进全屏、Ctrl+P 切上一集，与系统组合键互相干扰；L1094 输入框守卫也导致 Esc 在菜单输入框内无法关菜单。",
+     "file": "renderer/js/player.js",
+     "line": 1092,
+     "severity": "medium",
+     "suggestion": "开头加 `if (e.ctrlKey||e.metaKey||e.altKey) return;`；Esc 单独放行（blur 后 closeMenus）；分支统一用 e.key.toLowerCase()。",
+     "title": "快捷键无修饰键过滤，Ctrl+S/F/P 等组合误触发"
+    },
+    {
+     "category": "ux",
+     "detail": "pointermove 中 `if (dragging) seekFromEvent(e)`（L802）每次移动都写 video.currentTime，HLS 弱网下反复 seek 卡顿掉帧；只监听 pointerup（L805），丢失指针捕获（Alt+Tab/切窗）后 dragging 恒 true，L960 条件使控制条此后永不自动隐藏。",
+     "file": "renderer/js/player.js",
+     "line": 802,
+     "severity": "medium",
+     "suggestion": "拖拽中只更新 UI 与 tip，pointerup 一次性 seek；补 pointercancel/lostpointercapture 复位 dragging；pgTip 在 0%/100% 处 clamp 防溢出。",
+     "title": "进度条拖拽逐 move 真实 seek，且缺 pointercancel 兜底"
+    },
+    {
+     "category": "ux",
+     "detail": "rAF 循环（L70-78）仅判 `if (!this.enabled) return`，未监听 video pause/play；_advance（L200-213）持续推进滚动 x 坐标、静止弹幕照常计时消失——暂停画面上弹幕仍在穿屏，观感不同步。",
+     "file": "renderer/js/danmu.js",
+     "line": 74,
+     "severity": "medium",
+     "suggestion": "循环内加 `if (this.video.paused) { this.lastTick = now; return; }` 暂停推进，或监听 pause/play 事件；ended 时 clearActive。",
+     "title": "视频暂停时弹幕仍继续滚动，与画面失同步"
+    },
+    {
+     "category": "performance",
+     "detail": "_advance 每帧对在屏节点（上限 90，L114）逐个写 style.left（L207）触发 layout+paint；player.css L48 `will-change: transform, left` 又对全部弹幕节点常驻提升层，显存与合成开销双倍浪费。",
+     "file": "renderer/js/danmu.js",
+     "line": 207,
+     "severity": "medium",
+     "suggestion": "spawn 时定 top，每帧只写 `transform: translate3d(x,0,0)` 走合成器；去掉 will-change（transform 本身已提升）；按分辨率把上限降到 ~60。",
+     "title": "弹幕逐帧写 style.left 强制重排，will-change 声明无效浪费"
+    },
+    {
+     "category": "ux",
+     "detail": "bootstrap L1149 硬编码 `setVolume(0.9)`，音量不落盘，重开窗口/新窗口全部重置；倍速 L875 读 `tvbox_player_rate` 但全项目无任何写入（store.js L15 定义后从未使用），是只读死键，两处用户偏好均丢失。",
+     "file": "renderer/js/player.js",
+     "line": 1149,
+     "severity": "medium",
+     "suggestion": "音量/倍速变化时写 localStorage，bootstrap 读取回填；静音恢复改记忆最近非零音量而非固定 0.8（L861）。",
+     "title": "音量每次开窗强制 0.9，倍速键只读不写等于死设置"
+    },
+    {
+     "category": "ux",
+     "detail": ".cbtn 只有 :hover（L162）与 .active 变色，无 :active 按压缩放/亮度反馈，也无 :focus-visible；theme.css 的 .btn（L226）有 `transform: scale(0.97)`，同一应用两种按钮手感割裂，控制条点击缺乏\"按下\"确认感。",
+     "file": "renderer/css/player.css",
+     "line": 162,
+     "severity": "medium",
+     "suggestion": "加 `.cbtn:active { transform: scale(0.9); background: rgba(255,255,255,0.18) }` 与 `.cbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }`。",
+     "title": ".cbtn 无按压与键盘焦点反馈，点击手感缺失"
+    },
+    {
+     "category": "ux",
+     "detail": "全文无 navigator.mediaSession（grep 确认）：键盘/耳机的 Windows 媒体键、任务栏悬停控制、Win11 系统音量浮层（SMTC）都无法控制播放，也看不到正在播放的片名，桌面播放器的基本预期落空。",
+     "file": "renderer/js/player.js",
+     "line": 748,
+     "severity": "medium",
+     "suggestion": "canplay 后设置 mediaSession.metadata（title/artist/artwork 用海报），绑定 play/pause/seekbackward/seekforward/previoustrack/nexttrack action 即可接入系统媒体控制。",
+     "title": "缺少 MediaSession 集成，Windows 媒体键与 SMTC 失效"
+    },
+    {
+     "category": "ux",
+     "detail": "L950 click 直接 togglePlay、L951 dblclick 切全屏：双击会先触发两次 click（暂停又恢复，画面闪烁）再进全屏；且 mousedown 关菜单（L573-575）与 click 播放叠加——点视频关弹层时还会误切换播放状态。",
+     "file": "renderer/js/player.js",
+     "line": 950,
+     "severity": "low",
+     "suggestion": "click 用约 250ms 定时器延迟触发，dblclick 到来即取消；首次点击若菜单开着则只关菜单不改播放态。",
+     "title": "视频单击/双击冲突：双击全屏前有暂停闪烁，关菜单误触播放"
+    },
+    {
+     "category": "ux",
+     "detail": "字幕走原生 <track>（L453-458），player.css 无任何 ::cue 定制，字号/描边/边距不可调；也无 ±延时同步（追番看外挂字幕的刚需），与弹幕已有的字号/透明度配置形成明显落差。",
+     "file": "renderer/js/player.js",
+     "line": 458,
+     "severity": "low",
+     "suggestion": "加 ::cue 兜底样式；字幕菜单提供字号三档与 ±0.5s 延时（整体偏移 cue 时间后重建 VTT blob 即可）。",
+     "title": "字幕无可调样式与延时同步，依赖浏览器默认渲染"
+    },
+    {
+     "category": "a11y",
+     "detail": ".ctrls.away（L102）仅 opacity:0 + pointer-events:none，内部按钮仍可键盘聚焦，Tab 会在不可见控件间跳跃；vol-slider 宽 0 透明（L176-183）同样可聚焦，滑条不可见时方向键却改音量，行为难以理解。",
+     "file": "renderer/css/player.css",
+     "line": 102,
+     "severity": "low",
+     "suggestion": "away 态追加 visibility:hidden（配 transition-delay 0.25s 保留淡出）；vol-slider 未展开时设 tabindex=-1 或 inert。",
+     "title": "隐藏的控制条仍可 Tab 聚焦，形成隐形焦点路径"
+    },
+    {
+     "category": "code-quality",
+     "detail": "loadExternalSubTracks（L497-501）对 slice(0,4) 并发 forEach，每个 applySubtitle 都会 clearSubTracks 再挂自己的轨（L450），完成顺序不定，最终字幕是随机最后完成者，且连续弹多次 OSD。",
+     "file": "renderer/js/player.js",
+     "line": 498,
+     "severity": "low",
+     "suggestion": "串行加载或仅自动应用第一条、其余写入字幕菜单供手动切换；OSD 合并为\"检测到 N 条外挂字幕\"。",
+     "title": "外挂字幕并发加载竞态，最终显示哪条不确定"
+    },
+    {
+     "category": "design",
+     "detail": "#toastHost 固定 bottom:26px 居中（L497-498），播放器窗口里恰好压在 ctrl-row 与进度条上方；收藏提示、\"切换到线路：X\"等容灾 toast 会盖住用户正在拖动的进度条与按钮。",
+     "file": "renderer/css/theme.css",
+     "line": 497,
+     "severity": "low",
+     "suggestion": "在 player.css 覆写 toastHost 至顶部居中（top: calc(var(--tbh) + 12px)），或播放器内提示统一走左上 OSD 通道。",
+     "title": "toast 固定底部居中，与控制条/进度条互相遮挡"
+    },
+    {
+     "category": "code-quality",
+     "detail": "switchAudioTrack L363 变量 sep 声明后未用；toVTT L405 `/，|,/.test(...) !== undefined` 恒为真，分支实义只剩 /-->/；fail() L292 与 L310 两处 epIdx 计算后从未使用，读者易误判换线逻辑。",
+     "file": "renderer/js/player.js",
+     "line": 405,
+     "severity": "low",
+     "suggestion": "删除 sep/epIdx 死变量；L405 简化为 `if (/-->/.test(text))`，让 SRT 分支条件与实义一致。",
+     "title": "死代码与恒真条件残留"
+    }
+   ]
+  },
+  {
+   "key": "settings",
+   "summary": "设置中心是独立页面（settings.html 192行 + settings.js 811行 + settings.css 197行）：左侧190px固定Tab栏+右侧卡片流，5个页签（网盘账号/站源与播放/应用设置/数据备份/关于），复用theme.css的btn/input/switch/modal/toast控件，业务数据全部走后端 /website/api/*，应用层设置走 localStorage + preload IPC。网盘登录覆盖扫码（1.5s轮询）、短信、验证码、账密四种流程；站源支持拖拽/箭头排序+启停（手动保存）；另有Emby多服务器、KV导出导入、WebDAV云备份、双日志查看器。主要短板：两处登录流程实现错误、二维码轮询泄漏、长列表全量重渲染且无落点指示、全文件零响应式断点、emoji图标体系与主界面SVG割裂。",
+   "inventory": "全部交互控件及状态：①Tab栏5个button(.s-tab，active=紫底加粗，hash记忆)②网盘12张div卡片：状态点9px ok绿辉光/bad红/warn黄，hover上浮，点击开600px provOverlay弹窗③弹窗内：扫码按钮组→qr-box(spinner→190px二维码→等待文案，自动轮询1.5s×200次≈5min超时；manual型显示\"我已扫码确认\"按钮)；字段行label110px+input/textarea+保存/清除；蜗牛验证码(获取验证码→图+输入+登录)；pan189账密登录按钮；短信区(手机号+验证码+发送/登录，new139附刷新登录/重建设备/清除会话，thunder附清除登录，new139滑块用iframe嵌入)；清除全部/完成④站源行：⠿拖拽柄+checkbox(accent染色)+类型徽标+名称+key+▲▼；头部重置/保存排序启停；优先级prio-chip+▲▼(direct锁尾)；switch×2(转码/自动弹幕，点选失败回滚)；代理select；livetovod input+保存；Emby行4输入(失焦自动保存)+设默认/测试/删除+添加⑤应用：源更新select(即时存)；源行(badge+使用中/启用/↻更新/删除)+名称地址添加；switch×4(自启IPC/托盘/连播/弹幕默认，无失败回滚)；刷新状态；打开数据/日志目录；日志select+刷新+自动checkbox(5s)+15s兜底定时，pre强制滚底⑥数据：导出JSON/下载/导入file(原生confirm)；WebDAV服务器/用户/密码3输入+保存/测试/备份/恢复/删除(均无loading)；转存日志行(点击查看+清空)⑦全局：toast ok/err/warn默认2.6s；原生confirm×8；provOverlay无Esc/遮罩关闭。",
+   "findings": [
+    {
+     "category": "code-quality",
+     "detail": "192-193行 querySelectorAll('.pv-form-row input')[1]/[2]，但 pan189 表单内 input 只有账号、密码两个（cookie 是 textarea 不匹配该选择器），[1]实为密码框、[2]为 undefined，点\"账号登录\"即抛 TypeError 被 catch 吞成 toast 报错。",
+     "file": "renderer/js/settings.js",
+     "line": 192,
+     "severity": "high",
+     "suggestion": "构造字段行时按 f.key 把 input 引用存入 Map，提交时直接取；或给字段加 data-key 后 querySelector('[data-key=account]')。",
+     "title": "天翼账密登录按钮取错输入框，点击必报错"
+    },
+    {
+     "category": "code-quality",
+     "detail": "pollQrLoop(254-267)自调度最长200次/5分钟；closeModal(ui.js:49)仅移除class，218行\"完成\"与221行关闭按钮都不 clearTimeout——qrTimer 只在 startQr:226 清过。重开其他网盘时 body.innerHTML='' 删掉 #qrBox，pollQr success 分支 box.innerHTML 抛错被 catch 吞掉后轮询照跑。",
+     "file": "renderer/js/settings.js",
+     "line": 254,
+     "severity": "high",
+     "suggestion": "closeModal 时 clearTimeout(qrTimer)；pollQrLoop 每轮先检查 $('#provOverlay').classList.contains('open') 且 $('#qrBox') 存在，否则退出。",
+     "title": "网盘弹窗关闭后二维码轮询不停止，后台空转5分钟"
+    },
+    {
+     "category": "code-quality",
+     "detail": "180-184行 login 请求 password: creds.password || '' 只取打开弹窗时的快照；用户在密码框改值后没先点字段级\"保存\"，点\"登录\"仍提交旧密码/空密码，报错也不指向原因。account 还靠 $(\"#provBody input[placeholder='输入账号']\") DOM 兜底，同样脆弱。",
+     "file": "renderer/js/settings.js",
+     "line": 182,
+     "severity": "medium",
+     "suggestion": "与字段行共用同一 input 引用，提交时读当前输入值，登录成功后再落库。",
+     "title": "蜗牛验证码登录永远提交旧密码而非输入框当前值"
+    },
+    {
+     "category": "design",
+     "detail": "22-26行 Tab 用 ☁️🗂️🖥️💾ℹ️，109-110行 📁📄，网盘图标全 emoji（settings.js:52-76 🌩️🔵🔴🟢🟡🟤🟠🦆⚡🐌📺），主界面侧栏却是 18px SVG（theme.css:149）。emoji 跨 Windows 版本字形不一、无品牌色、无法统一线宽，正是\"AI 生成感\"的典型来源。",
+     "file": "renderer/settings.html",
+     "line": 22,
+     "severity": "high",
+     "suggestion": "统一换 16-18px 线性 SVG（复用主界面 icon 集），网盘用品牌首字母徽标，去 emoji。",
+     "title": "图标语言混杂：设置页全 emoji、主界面全 SVG"
+    },
+    {
+     "category": "ux",
+     "detail": "408行 dragover 只 preventDefault，无插入线/目标行高亮，drop(409-417)按悬停行索引直接插入，长列表里无法预判落点；site-row 未设 user-select:none（settings.css:91-100），按住名称拖动常变成选中文本。",
+     "file": "renderer/js/settings.js",
+     "line": 409,
+     "severity": "medium",
+     "suggestion": "dragover 时给目标行加 .drop-above/.drop-below 类画插入线；行加 user-select:none，仅 ⠿ 柄 setDragImage 触发。",
+     "title": "站源拖拽无落点指示，拖动名称还会选中文字"
+    },
+    {
+     "category": "ux",
+     "detail": "勾选(398)与拖拽(412-415)只改内存 sitesCache，需手动点\"保存排序/启停\"(427)；但 gotoTab:32 每次进 sites 页都 refreshSites() 用服务端数据覆盖缓存，未保存的调整无任何警告丢失，也无 dirty 标记。",
+     "file": "renderer/js/settings.js",
+     "line": 32,
+     "severity": "medium",
+     "suggestion": "维护 dirty 标志，卡片头显示\"未保存\"徽标并高亮保存按钮；切出页签时提示保存或暂存草稿。",
+     "title": "站源排序/启停未保存即切 Tab 静默丢失"
+    },
+    {
+     "category": "performance",
+     "detail": "renderSiteRows 每次 host.innerHTML='' 重建全部行，#siteList 是 max-height:460px 滚动容器（settings.css:90），内容清空后 scrollTop 归零——底部行点 ▼(421-426)后视口跳回顶部；94 内置站+社区源数百行时每次移动都 O(n) 重建。",
+     "file": "renderer/js/settings.js",
+     "line": 392,
+     "severity": "medium",
+     "suggestion": "▲▼ 只用 insertBefore 换两行 DOM，拖拽后恢复 scrollTop；超长列表再加虚拟化。",
+     "title": "每次排序全量重渲染且列表滚动位置重置到顶"
+    },
+    {
+     "category": "ux",
+     "detail": "ui.js:51 提供 bindOverlayClose（app.js:401/548 的弹窗都在用），provOverlay 未绑定，也无 keydown Escape 处理，只能点右上 ✕ 或底部\"完成\"，与主界面弹窗交互模型不一致。",
+     "file": "renderer/js/settings.js",
+     "line": 221,
+     "severity": "medium",
+     "suggestion": "bindOverlayClose($('#provOverlay'), 停止轮询) 并补 Escape 关闭，关闭回调里 clearTimeout(qrTimer)。",
+     "title": "网盘弹窗不支持 Esc 和遮罩点击关闭，与主界面不一致"
+    },
+    {
+     "category": "ux",
+     "detail": "\"发送验证码\"按钮不禁用、无 60s 倒计时，手机号无格式校验（pan189/guangya/thunder/new139 四流程共用），连点会重复触发运营商短信扣费。",
+     "file": "renderer/js/settings.js",
+     "line": 312,
+     "severity": "medium",
+     "suggestion": "点击后禁用并倒计时读秒；手机号做宽松正则校验，为空直接 toast 拦截。",
+     "title": "短信验证码可无限连点，无倒计时无手机号校验"
+    },
+    {
+     "category": "ux",
+     "detail": "测试/备份/恢复(755-771)均为网络请求，按钮无 disabled/spinner，慢网可连点多次；api()(11-24)的 fetch 无超时（仅 /health:45 用了 AbortSignal.timeout），WebDAV 无响应时永久无反馈；refreshWebdav 空 catch(743) 导致后端不可用时表单空白无提示。",
+     "file": "renderer/js/settings.js",
+     "line": 755,
+     "severity": "medium",
+     "suggestion": "请求期间按钮 disabled+文案换\"连接中…\"；fetch 加 AbortSignal.timeout(10s)；refreshWebdav 失败时展示错误条。",
+     "title": "WebDAV 测试/备份/恢复无 loading 态可连点，fetch 无超时"
+    },
+    {
+     "category": "code-quality",
+     "detail": "607-614 await setLoginItem 无 try/catch，reject 时 unhandled rejection、开关 class 已切但实际未生效且照常 toast 成功；同文件 swTranscode(484-488) 失败会回滚 class，标准不一。",
+     "file": "renderer/js/settings.js",
+     "line": 607,
+     "severity": "medium",
+     "suggestion": "包 try/catch，失败时 toggle 回原状态并 toast 错误，与 swTranscode 对齐。",
+     "title": "开机自启开关失败不回滚且必弹成功提示"
+    },
+    {
+     "category": "ux",
+     "detail": "settings.css 全文件无 @media；s-nav 固定 190px(10-19)不可折叠；.pv-form-row(187-188) label 固定110px+input+两按钮单行不换行，600px 弹窗窄窗口下溢出；宽度全靠内联 style（settings.html:59,66,142-146 的 width:200/320px）。",
+     "file": "renderer/css/settings.css",
+     "line": 187,
+     "severity": "medium",
+     "suggestion": "<860px 时 s-nav 收成图标列；.pv-form-row 允许 wrap 或纵向堆叠；内联宽度换成尺寸工具类。",
+     "title": "设置页零响应式断点，窄窗口下弹窗表单溢出"
+    },
+    {
+     "category": "design",
+     "detail": "about-logo(163-171) 渐变方块+0 10px 30px 紫色辉光，prov-card:hover(74-76) translateY(-2px) 上浮，s-tab.active 紫底高亮——\"暗底+紫渐变+辉光+悬浮\"模板脸谱与主界面重复出现，是去 AI 味要拆的核心特征。",
+     "file": "renderer/css/settings.css",
+     "line": 163,
+     "severity": "medium",
+     "suggestion": "logo 改单色字标去 glow；hover 用边框增亮替代位移；active Tab 复用主界面 nav-item::before 的 3px 指示条语言（theme.css:156-162）。",
+     "title": "通用暗色仪表盘套路：渐变 logo 辉光 + 卡片悬浮"
+    },
+    {
+     "category": "ux",
+     "detail": ".prio-btn padding 2px 5px、font-size 11px(118-121)，实际命中约 17×20px 低于 24×24 下限；站源行(402-404)与优先级 chip(456-466)高频使用，长列表连点易误触相邻按钮且无按压反馈。",
+     "file": "renderer/css/settings.css",
+     "line": 118,
+     "severity": "medium",
+     "suggestion": "最小 24×24 命中区（padding 4px 8px 或 ::before 扩展），hover 加底色、active 加 scale 反馈。",
+     "title": "▲▼ 微按钮命中区过小且无按压反馈"
+    },
+    {
+     "category": "design",
+     "detail": "同页\"应用设置\"用自定义 .switch（theme.css:303），日志自动刷新(119-121)与站源启用(settings.js:398)用原生 checkbox 只染 accent-color，Emby 默认又是 primary 按钮切换（522-525 ✓默认/设默认）——三套布尔交互心智并存。",
+     "file": "renderer/settings.html",
+     "line": 120,
+     "severity": "medium",
+     "suggestion": "行级设置统一 .switch；列表行内勾选保留 checkbox 但共用 accent 规范；Emby 默认改单选高亮。",
+     "title": "布尔控件三套并存：switch / 原生 checkbox / 徽标按钮"
+    },
+    {
+     "category": "a11y",
+     "detail": ".switch 是无 role/tabindex 的 div（theme.css:303-322），prov-card 用 div onclick（settings.js:97、settings.css:68-79），Tab 键无法到达任何开关与网盘卡片，无 aria-checked/aria-label；另有 11px 低对比小字（settings.js:401,562）。",
+     "file": "renderer/css/settings.css",
+     "line": 68,
+     "severity": "medium",
+     "suggestion": "switch 加 role=\"switch\"+tabindex=0+空格切换；卡片改 button 或补 tabindex 与 Enter 触发。",
+     "title": "开关与网盘卡片完全不可键盘操作"
+    },
+    {
+     "category": "design",
+     "detail": "8 处原生 confirm（213,356,361,434,569,726,752,768），Windows 系统对话框与毛玻璃 .modal（theme.css:467）视觉断层，按钮无法标危险色；\"导入覆盖\"(726)\"云端恢复\"(768)这类高危操作与普通确认无层级差。",
+     "file": "renderer/js/settings.js",
+     "line": 726,
+     "severity": "low",
+     "suggestion": "复用 openModal 做确认弹窗：danger 主按钮+次按钮+高危红字说明，统一交互。",
+     "title": "8 处危险操作用原生 confirm()，与应用弹窗风格割裂"
+    },
+    {
+     "category": "ux",
+     "detail": "pollSvc IIFE 只在页面加载时 fetch 一次 /health，无重试；backend-bridge utilityProcess 慢启动时红点一直不翻绿，只能刷新页面。",
+     "file": "renderer/js/settings.js",
+     "line": 43,
+     "severity": "low",
+     "suggestion": "失败时以 5-10s 间隔重试、成功后放慢至 60s；dot 加 title 文案说明。",
+     "title": "标题栏服务状态灯只在加载时检测一次"
+    },
+    {
+     "category": "ux",
+     "detail": "refreshEngineLog 无条件 view.scrollTop = view.scrollHeight(678)；697行定时器在 tab-app 激活时每 15s 刷新，用户向上翻阅历史日志会被反复拉回底部。",
+     "file": "renderer/js/settings.js",
+     "line": 678,
+     "severity": "low",
+     "suggestion": "刷新前若 scrollTop+clientHeight ≥ scrollHeight-4 才跟随滚底，否则保持当前位置。",
+     "title": "日志查看器每 15s 强制拽回底部"
+    },
+    {
+     "category": "ux",
+     "detail": "document change 监听(544-548)对 .emby-row 任意 change 全量 PUT /emby/config 且空 catch 无任何反馈；同页站源列表却是\"手动点保存\"模式，用户无从得知 Emby 改动已自动落库。",
+     "file": "renderer/js/settings.js",
+     "line": 544,
+     "severity": "low",
+     "suggestion": "保存后行内淡出\"已保存\"提示；或统一改显式保存按钮，与站源页心智一致。",
+     "title": "Emby 表单静默自动保存，与站源页显式保存心智冲突"
+    },
+    {
+     "category": "code-quality",
+     "detail": "window.__gyTaskId = r.taskId(327) 在 338 行登录时读取；重开弹窗或换手机号后旧 taskId 仍在，可能拿旧任务校验新验证码，失败且报错难懂。同函数里 loginHeadersHolder 就是正确的闭包写法。",
+     "file": "renderer/js/settings.js",
+     "line": 327,
+     "severity": "low",
+     "suggestion": "与 loginHeadersHolder 同法，把 taskId 存进 buildSmsFlow 闭包内的 holder。",
+     "title": "光鸭短信 taskId 挂在 window 上跨弹窗残留"
+    },
+    {
+     "category": "code-quality",
+     "detail": "713-716行导出配置：URL.createObjectURL 后 a.click() 未 revoke，blob 常驻内存直到页面关闭，多次导出会累积。",
+     "file": "renderer/js/settings.js",
+     "line": 716,
+     "severity": "low",
+     "suggestion": "a.click() 后 setTimeout(() => URL.revokeObjectURL(href), 1000) 释放。",
+     "title": "导出 JSON 的 ObjectURL 从不释放"
+    }
+   ]
+  },
+  {
+   "key": "main-process",
+   "summary": "主进程共1358行三层：main.js(509)管主窗/播放器多开窗/设置窗（WCO标题栏、托盘、单实例、closeToTray默认进托盘、旧userData自动迁移）；server.js(718)为8990仅绑回环的网关：流代理(Range透传/302跟随/M3U8重写/音轨改写)、响应磁盘缓存+引擎未就绪stale直出实现秒开、静态文件与9989反代；backend-bridge.js(111)实际用child_process.spawn+ELECTRON_RUN_AS_NODE守护后端（并非utilityProcess），崩溃2秒固定重启。preload为contextBridge最小桥。安全基线尚好：contextIsolation:true、nodeIntegration:false、window.open一律deny+外链走系统浏览器；主要短板：端口重试分支会崩主进程、全端点CORS *、设置窗缺will-navigate、后端无健康感知。",
+   "inventory": "IPC（main.js ipcMain.handle）：app:info(409)、app:read-log(422)、app:open-path(437)、app:open-external(443,校验http/https)、app:set-login-item(447)、app:set-flag(454)、app:open-settings(463)、app:quit(464)、app:focus-player(467)、app:player-count(478)；主→渲染：player-windows(305)。preload 暴露 11 个方法（preload.js:7-20，无裸 ipcRenderer）。\n网关路由（server.js）：OPTIONS→204；/api/stream（Range透传/302跟随≤5/M3U8重写/audio_track改写内存峰值≤16MB）；/api/media_tracks(527)；/api/subtitle/embed(546)；/api/fetch_source(575,重定向无上限)；/api/ext/{config,config_raw,dex_bridge,lives.m3u,spider/<key>/<action>}(585-608)；可缓存路径(/api/config、spider…/home|category|detail|search)→cachedForward 磁盘缓存+stale直出(288-413)；其余/api/*剥前缀反代9989；/health、/website/api/、/siteCookie、/danmu*、/imageProxy、/proxy/、/spider/原样转发(34-43)；/website|/settings→settings.html(627)；/、/player→页面；/assets|/css|/js静态(641,有穿越防护)；GET无点号→SPA回退index.html(653)。\n进程与窗口：网关8990仅绑127.0.0.1，EADDRINUSE+1~+9重试；后端9989由spawn+ELECTRON_RUN_AS_NODE承载(非utilityProcess)；窗口=主窗+player多开+settings单例(__kind标记)；closeToTray默认true，首托盘气泡一次；数据目录exe旁data/不可写回退userData；dist=nsis oneClick+portable双目标；启动.bat为dev端npm启动器(带npmmirror镜像回退)。",
+   "findings": [
+    {
+     "category": "security",
+     "detail": "createSettingsWindow 仅注册 setWindowOpenHandler(main.js:339)，主窗(233)与播放器窗(287)均有 will-navigate 拦截外链并 shell.openExternal，设置窗却没有；一旦发生顶层导航，远程页面将在带 preload 桥的 Electron 窗口内加载。",
+     "file": "main/main.js",
+     "line": 339,
+     "severity": "high",
+     "suggestion": "与主窗一致补 will-navigate：非 BASE_URL 前缀即 preventDefault + openExternal；三窗口抽公共 createWindowOptions/setupGuard 复用。",
+     "title": "设置窗口缺少 will-navigate 外链拦截"
+    },
+    {
+     "category": "architecture",
+     "detail": "server.js:670 给首个 server 挂 error 监听，EADDRINUSE 分支里 678 行新建的 server 从未 .on('error')；若下一端口也被占用，未处理的 error 事件将使 Electron 主进程直接崩溃，注释宣称的\"最多+10\"链根本走不到。",
+     "file": "main/server.js",
+     "line": 678,
+     "severity": "high",
+     "suggestion": "把 error 处理与重建封装成带 attempts 计数的 retryBind(srv, port) 递归复用；或改用 net.createServer 探测空闲端口后再 listen。",
+     "title": "端口重试重建的 server 未挂 error 监听，二次占用即崩主进程"
+    },
+    {
+     "category": "architecture",
+     "detail": "server.js:681-682 仅 console.error 后 return，serverInfo._resolve(689) 永不调用；main.js:488 await startServer 之后才建窗口，用户双击后无窗口无提示静默挂死，只能靠停止.bat 清理。",
+     "file": "main/server.js",
+     "line": 681,
+     "severity": "medium",
+     "suggestion": "失败分支调用 resolve/throw；main.js 捕获后用 dialog.showErrorBox 提示端口占用并指引运行停止.bat，而非永久等待。",
+     "title": "8990~8999 全被占用时 startServer 的 Promise 永不 resolve，主进程卡死无窗口"
+    },
+    {
+     "category": "security",
+     "detail": "所有端点（含 /api/config、/siteCookie、流代理）响应均带 Access-Control-Allow-Origin:*（server.js:429、489 等），页面又无 CSP；任何在用户浏览器里打开的网页都能 fetch 127.0.0.1:8990 读取站点配置/Cookie 或借机代理请求。",
+     "file": "main/server.js",
+     "line": 429,
+     "severity": "medium",
+     "suggestion": "main 经 preload 注入随机 token，网关要求非 /api/stream 请求携带 X-TVBox-Token 头校验；CSP 交由渲染层 reviewer 一并补 meta。",
+     "title": "网关全端点 CORS * 且页面无 CSP，本机任意网页可读取源配置与网盘 Cookie"
+    },
+    {
+     "category": "architecture",
+     "detail": "backend-bridge.js:68-74 崩溃后固定 setTimeout 2s 重启，无上限无退避；9989 端口写死不重试，被残留进程占用即每 2 秒永久 spawn 循环；导出的 healthCheck/waitReady(91-109)全项目无人调用，UI 对引擎状态零感知。",
+     "file": "main/backend-bridge.js",
+     "line": 72,
+     "severity": "medium",
+     "suggestion": "加指数退避(2s→30s)与连续快速崩溃计数；把 waitReady/healthCheck 结果经 IPC 推给设置页显示引擎健康状态；端口复用网关的探测重试。",
+     "title": "后端引擎崩溃自启为固定 2 秒无退避无健康感知，9989 被占即无限循环"
+    },
+    {
+     "category": "performance",
+     "detail": "main.js:26-30 每次冷启动 execFileSync powershell Get-CimInstance 探测 PCI 显卡，timeout 6000ms 同步阻塞 app ready 之前；HDD/慢机首窗时间被拉长 1~6 秒，且结果基本不变。",
+     "file": "main/main.js",
+     "line": 27,
+     "severity": "medium",
+     "suggestion": "首次探测后将 vendor/device 写入 appFlags.json，之后直接读缓存；可用 GPU 厂商串或每 30 天失效重探一次。",
+     "title": "每次冷启动同步拉起 PowerShell 探测 GPU，慢机白损数秒"
+    },
+    {
+     "category": "performance",
+     "detail": "server.js:60-63 clientLib.request 既无 timeout 也未传 agent（默认无 keepAlive），一个 HLS 视频几十个分段每段重建 TCP+TLS；上游挂起时连接无限期悬挂直到播放器放弃，无 proxyReq.setTimeout 兜底。",
+     "file": "main/server.js",
+     "line": 60,
+     "severity": "medium",
+     "suggestion": "模块级 new https.Agent({keepAlive:true,maxSockets:16}) 复用连接；请求加 timeout(如 15s)超时 destroy 并回 502，让播放器快速换线路。",
+     "title": "流代理无上游超时且无 keepAlive 连接池，HLS 分段握手开销大、挂死连接不回收"
+    },
+    {
+     "category": "performance",
+     "detail": "writeRespCache(310) writeFileSync + base64（2MB 响应膨胀 33%），readRespCache(300) 每请求 readFileSync，均跑在主进程事件循环上，与窗口/托盘/IPC 抢占；pruneRespCache(315-337) 启动时同步 stat 最多 3000 文件。",
+     "file": "main/server.js",
+     "line": 310,
+     "severity": "low",
+     "suggestion": "改为二进制 .bin 落盘 + fs.promises 异步写；过期清理移到启动后 setTimeout 空闲执行。",
+     "title": "响应缓存在请求热路径上同步读写文件且 JSON+base64 编码"
+    },
+    {
+     "category": "security",
+     "detail": "server.js:262-265 重定向无条件递归调用自身，不像 handleStreamProxy(65) 有 redirectDepth>=5 保护；A→B→A 的恶意/异常源可让网关请求无限循环。",
+     "file": "main/server.js",
+     "line": 264,
+     "severity": "low",
+     "suggestion": "给 handleFetchUrl 增加 depth 参数（复用 5 次上限），超限返回 502 redirect loop。",
+     "title": "fetch_source 跟随重定向无深度限制"
+    },
+    {
+     "category": "code-quality",
+     "detail": "main.js:153-154 包装器里 JSON.stringify(x) 在 try 外，console.log 传入含循环引用的对象会抛未捕获 TypeError 直接带崩调用处；main.log 的轮转(148)是整段清空而非保留尾部。",
+     "file": "main/main.js",
+     "line": 153,
+     "severity": "low",
+     "suggestion": "map 内包 try{JSON.stringify(x)}catch{return '[unserializable]'}；轮转改为读尾部 200KB 重写，保留近期现场。",
+     "title": "console.log 覆写对循环引用对象会抛异常，可致主进程崩溃"
+    },
+    {
+     "category": "code-quality",
+     "detail": "backend-bridge.js:34 createWriteStream flags:'a' 只增不减；应用默认关窗进托盘常驻(main.js:377-379)，引擎日志长期累积无上界，而 main.log 有 300KB 轻量轮转(main.js:148)，两者策略不一致。",
+     "file": "main/backend-bridge.js",
+     "line": 34,
+     "severity": "low",
+     "suggestion": "写入前 stat 超过阈值(如 5MB)则截断或 rename 轮转保留 1 份历史；app:read-log 已有 200KB 截断展示可沿用。",
+     "title": "backend.log 只追加永不轮转，托盘常驻场景无限增长"
+    },
+    {
+     "category": "performance",
+     "detail": "server.js:156-187 音轨交换路径 initialChunks 累积至 targetScanBytes（moov 场景上限 16MB，180 行），随后 199 行 res.write(modified) 单次写回大 Buffer；多播放器窗口并发时峰值 N×16MB，且 mp4 无 moov 在头部时探测浪费带宽。",
+     "file": "main/server.js",
+     "line": 180,
+     "severity": "low",
+     "suggestion": "大 Buffer 分片写回并复用背压逻辑；探测失败/超限尽早放行透传，避免白拉 8~16MB。",
+     "title": "audio_track 改写路径单请求最多缓冲 16MB 后一次性写回"
+    },
+    {
+     "category": "architecture",
+     "detail": "package.json:24 asar:false 使 backend/index.js(约1.5万行)、lib/、drpy-corpus/(约280个JS源)在 resources/app 全明文：源码裸露、易被篡改、杀软全量扫描拖慢首启；backend-bridge.js:24-27 注释表明 ELECTRON_RUN_AS_NODE 按 asar 路径加载可行。",
+     "file": "package.json",
+     "line": 24,
+     "severity": "low",
+     "suggestion": "试开 asar:true 观察 spawn 与静态服务路径；异常再 asarUnpack:['backend/**','lib/**','drpy-corpus/**']，兼顾体积与启动 IO。",
+     "title": "asar:false 致全部源码明文铺开，体积与扫描开销增大"
+    },
+    {
+     "category": "security",
+     "detail": "全项目无 setPermissionRequestHandler（grep 证实），media/通知等权限请求走默认行为；也未调用 setAppUserModelId，main.js:249 托盘 displayBalloon 在打包后可能不与任务栏图标正确归组，首次托盘提示体验打折。",
+     "file": "main/main.js",
+     "line": 249,
+     "severity": "low",
+     "suggestion": "ready 后 app.setAppUserModelId(app.isPackaged?'com.tvbox.win':process.execPath)；session.defaultSession.setPermissionRequestHandler 默认拒绝、仅放行 media。",
+     "title": "未设 permission 请求处理器与 AppUserModelID"
+    }
+   ]
+  },
+  {
+   "key": "backend-1",
+   "summary": "backend/index.js（15053行/6.49MB）并非手写源码：第1-611行是esbuild打包压缩后的全部后端逻辑与全部npm依赖（fastify/axios/cheerio/ajv/zod/qrcode/redis等内联，14983行起esbuild许可证清单为证），\"零npm依赖\"实为依赖全内联；612行起是内嵌两套管理网页（配置中心、网盘登录页）的CSS/HTML/JS字符串。后端=双引擎：55个站点spider+网盘聚合（夸克/UC/百度/115/天翼/移动/迅雷/光鸭/Emby）+dandanplay兼容弹幕引擎（含AI匹配与合并算法），配JSON文件DB，共79条HTTP路由。主要问题：全局HTTP客户端关闭TLS校验、默认令牌下接口免鉴权+整库导出、imageProxy无SSRF过滤、内嵌页转义损坏致XSS、DB每次写全量重写、Bangumi数据同步IO、串行分页弹幕抓取、jsjiami v7混淆块不可审计、无进程级异常兜底。",
+   "inventory": "backend/index.js（15053行/6.49MB）功能区地图：1-611行=esbuild压缩后的全部后端（5.73MB，单行最长1.3MB@298）：内联依赖（fastify/pino/axios/cheerio/zod/ajv/fast-xml-parser/qrcode/redis/toad-cache/https-proxy-agent/sql.js等，许可证清单14983-15053行）+应用层：55个站点适配器（meta:key：wogg/woniu4k/yiyingshi/guazi/qtfm/豆瓣/直播douyu-huya/sportai系/wex系等）+网盘provider（quark/uc/baidu/115/pan189/new139/thunder/guangya/emby）+弹幕引擎（dandan/bahamut/animeko/renren聚合+合并引擎+AI匹配prompt@393-427行）+JSON文件DB（save@468）+79条fastify路由（/proxy/*、/imageProxy、/lrcproxy、/website/api/*、/api/v2/*（dandanplay兼容）、站点spider /home /category /detail /play /search，注册@13684-13685）；612-5450行=内嵌\"配置中心\"页CSS（8主题+暗色，reduced-motion兜底@966-983）；5450-7500行=该页客户端JS（token处理/日志视图/API测试/弹幕测试/预览，escapeHtml@5995完好，highlightJSON@6793损坏）；7500-13684行=该页余下JS+/website网盘登录管理页HTML+JS（扫码/短信登录1.5s轮询）；13686行起另一份配置中心HTML；14981行jsjiami v7混淆块；鉴权：URL首段作token，默认87654321时白名单前缀免鉴权（13513行），支持IP_BLACKLIST。缓存：searchCache/commentCache上限500条+分钟级TTL+FIFO逐出并记日志；reqRecords裁剪至MAX_RECORDS；扫码登录任务Map按300s TTL清理；站点列表持久化db /config/sites/list；Bangumi-Data磁盘缓存.cache（默认7天，同步IO）；可选Upstash/本地Redis恢复匹配状态；夸克转码探测用Range 0-1023探测（480-481行）。",
+   "findings": [
+    {
+     "category": "architecture",
+     "detail": "第1-611行以5.73MB压缩代码承载全部逻辑（单行最长1.3MB，见298行），fastify/pino/axios/cheerio/ajv/zod/qrcode/redis/sql.js等全部内联，14983行起esbuild许可证清单为证；变量名单字母化，任何修改、审计、二次开发都不可行。",
+     "file": "backend/index.js",
+     "line": 1,
+     "severity": "high",
+     "suggestion": "仓库保留打包前src/源码与sourcemap，bundle作为构建产物输出；依赖改走package.json；站点适配器按文件拆分（现55个适配器混在同一压缩块）。",
+     "title": "整个后端是esbuild压缩产物，无源码不可维护，\"零npm依赖\"实为依赖全内联"
+    },
+    {
+     "category": "security",
+     "detail": "14981行 var ZZ0=\"jsjiami.com.v7\" 后接字符串阵列混淆IIFE（parseInt(T(608,\"eEa&\"))式解码），两处标记。该块在本机运行且可访问网盘凭证与全部请求，用户无法审计其行为。",
+     "file": "backend/index.js",
+     "line": 14981,
+     "severity": "medium",
+     "suggestion": "混淆块要么开源还原、要么隔离为显式可选插件并注明来源；至少在README披露其功能范围。",
+     "title": "内嵌jsjiami.com.v7商业混淆代码块，不可审计"
+    },
+    {
+     "category": "security",
+     "detail": "第479行 wTt=t0.create({httpsAgent:new Agent({keepAlive:!0,rejectUnauthorized:!1})…})，共享客户端F0供全站抓取、网盘API、弹幕源使用；任意中间人可截获/篡改站点响应与网盘cookie。",
+     "file": "backend/index.js",
+     "line": 479,
+     "severity": "high",
+     "suggestion": "删除rejectUnauthorized:!1；确需兼容自签证书的站点按域名白名单单独豁免并打告警日志。",
+     "title": "全局HTTP客户端禁用TLS证书校验"
+    },
+    {
+     "category": "security",
+     "detail": "13513行逻辑：TOKEN为默认值87654321（450行 this.get(\"TOKEN\",\"87654321\")）时，api/v2/search/favorite等前缀免token放行；GET /website/api/db（13685行）将整个JSON DB（含credentials.store中网盘cookie）打包下载，POST可整库替换；独立部署默认绑0.0.0.0（14982行），Docker/LAN下网盘凭证可被任意拖走。Electron内HOST=127.0.0.1（main/backend-bridge.js:55）仅部分缓解。",
+     "file": "backend/index.js",
+     "line": 13685,
+     "severity": "high",
+     "suggestion": "默认TOKEN改为启动时随机生成并打印；db导出对credentials字段脱敏；监听默认改127.0.0.1，外网访问需显式配置。",
+     "title": "默认令牌=87654321时全部接口免鉴权，/website/api/db可整库导出网盘凭证"
+    },
+    {
+     "category": "security",
+     "detail": "handler cY0：await t0.get(decodeURIComponent(url),{headers:{…JSON.parse(customHeaders)}})，无内网IP/协议过滤、customHeaders原样并入请求头；豆瓣封面（485行）等被大量改写为该端点，可探测内网服务并注入Host/Cookie等头。",
+     "file": "backend/index.js",
+     "line": 13684,
+     "severity": "medium",
+     "suggestion": "解析目标IP后拒绝127/8/10/172.16-31/192.168/169.254/::1及非http(s)协议；customHeaders仅放行Referer/User-Agent白名单键。",
+     "title": "/imageProxy 无SSRF防护且允许任意请求头注入"
+    },
+    {
+     "category": "security",
+     "detail": "6796行 json.replace(/&/g,'&').replace(/</g,'<').replace(/>/g,'>') 实体丢失成空操作；6799行正则 \\s、\\d 反斜杠丢失（(s*:)?、-?d+），高亮失效；结果经7210行 innerHTML=highlightJSON(result.data) 注入，远端站点名/标题等API响应可携带脚本执行。",
+     "file": "backend/index.js",
+     "line": 6796,
+     "severity": "high",
+     "suggestion": "改为 '&amp;'/'&lt;'/'&gt;' 并修复正则；或输出前整体escapeHtml再高亮；排查全页其余innerHTML拼接点。",
+     "title": "内嵌配置页highlightJSON转义失效+正则损坏，构成XSS"
+    },
+    {
+     "category": "performance",
+     "detail": "async save(){…writeFile(this.file,JSON.stringify(this.data,null,2))}，任一db.set（收藏、站点开关、凭证保存）都全量序列化重写；无防抖、无tmp+rename原子写，进程崩溃在写入中途会损坏整库。",
+     "file": "backend/index.js",
+     "line": 468,
+     "severity": "medium",
+     "suggestion": "写入防抖合并；临时文件写完再rename保证原子；大对象（收藏/记录）拆分存储，或改用已内联的SQLite。",
+     "title": "JSON DB每次写入全量重写且非原子"
+    },
+    {
+     "category": "performance",
+     "detail": "591行 JSON.parse(readFileSync(n)) 后紧跟 writeFileSync(n,JSON.stringify(Lo)) 整库重写（代码自带内存占用/耗时日志自证其重），多MB同步读写阻塞事件循环，启动与自愈期间所有请求卡顿。",
+     "file": "backend/index.js",
+     "line": 591,
+     "severity": "medium",
+     "suggestion": "改 fs.promises 读写；_flatText只补一次并落盘，避免每次启动判断后立即重写。",
+     "title": "Bangumi-Data用同步IO加载并整库重写，阻塞事件循环"
+    },
+    {
+     "category": "performance",
+     "detail": "607行 for(let l of this.danmuHosts){…for(;g<A8&&v<w;){let T=await R0(…)}}，单集最坏240次串行请求（每次timeout 10s）；多处站点适配器还有 for(let x of arr){…await…} 的详情/目录串行循环。",
+     "file": "backend/index.js",
+     "line": 607,
+     "severity": "medium",
+     "suggestion": "axis窗口分片改为有限并发（4-8）拉取后按序合并；详情循环改Promise.allSettled+并发上限，并加总耗时预算。",
+     "title": "hanjutv弹幕按axis窗口串行分页，单集最多240次请求"
+    },
+    {
+     "category": "code-quality",
+     "detail": "第427行 new RegExp(`^(.*?)(?:${t})(.*?)$`,\"i\")（EPISODE_TITLE_FILTER，两处），用户过滤规则原文进正则：嵌套量词可造成灾难回溯挂起匹配管线；非法正则被catch吞掉静默回退默认。",
+     "file": "backend/index.js",
+     "line": 427,
+     "severity": "medium",
+     "suggestion": "对用户输入做正则元字符转义，或编译前校验+超时保护；编译失败时warn日志并提示用户。",
+     "title": "用户配置原文直拼正则，ReDoS与静默失效风险"
+    },
+    {
+     "category": "code-quality",
+     "detail": "全文grep为0个 process.on(\"unhandledRejection\"/\"uncaughtException\")；另有108处 catch{} + 26处 .catch(()=>{}) 空吞。Node15+下未处理拒绝直接杀死后端进程（靠bridge重启），站点故障无日志难排查。",
+     "file": "backend/index.js",
+     "line": 1,
+     "severity": "medium",
+     "suggestion": "启动时注册rejection兜底并记日志；空catch至少补U(\"warn\",…)；适配器错误统一走notifyProviderError通道。",
+     "title": "无进程级异常兜底，约138处静默吞错"
+    },
+    {
+     "category": "security",
+     "detail": "豆瓣frodo apikey=0ac44ae016490db2204ce0a042db2916（588行两处）、RSA私钥块（518-532行，供privateDecrypt）、夸克/115/guazi app密钥（533行区）硬编码且埋在压缩代码中，密钥失效只能整包发版。",
+     "file": "backend/index.js",
+     "line": 588,
+     "severity": "low",
+     "suggestion": "密钥集中到可配置常量区并注明来源/更新方式，便于失效时热替换而非重新打包。",
+     "title": "硬编码第三方密钥与RSA私钥散落压缩代码"
+    },
+    {
+     "category": "design",
+     "detail": "612-5450行内嵌配置页自成一套（8套动漫主题shinyo/sakura/tianyi/hatsune/sakuragi/violet/amber/lavender+暗色），与渲染层theme.css靛紫渐变风格无关；headerShimmer 4s循环、badge-breathe、弹幕漂浮等常驻动画堆叠（966-983行有reduced-motion兜底），观感偏模板化。",
+     "file": "backend/index.js",
+     "line": 612,
+     "severity": "low",
+     "suggestion": "两套管理页与主界面共用theme.css令牌（色彩/圆角/动效时长）；砍掉常驻shimmer/breathe，仅保留悬停与点击反馈类微动效。",
+     "title": "内嵌管理页与渲染层双设计体系割裂，常驻动画偏\"AI味\""
+    }
+   ]
+  },
+  {
+   "key": "backend-2",
+   "summary": "backend/index.js 后半段（约7500-15053行）揭示它不是单模块，而是 esbuild 打包的\"双引擎单体\"：① LogVar danmu_api（dandanplay 兼容弹幕引擎，内嵌管理页，被进程内 See 客户端直调）；② CatVodSpiderios 网盘聚合服务（Fastify：/config 输出 TVBox 站点、/website 配置中心、各网盘扫码登录/短信登录、WebDAV 备份、混淆的 RemoteWexConfig 与\"每日自动转存\"）。7500-13511 全是内嵌管理页的 HTML/CSS/JS 字符串；13512 起是压缩后的服务端：主路由 iY0（token 解析、IP 黑名单、限流、路径规范化）、local-danmu REST、B站 Cookie；13684 起是图片代理、扫码登录任务管理器；14981 起是混淆远程配置、每日转存与启动装配（默认监听 0.0.0.0，本项目由 backend-bridge 钉在 127.0.0.1:9989，网关 8990 原样转发 /api/* 与 /website/api/*）。风险集中于：无鉴权凭据接口、明文 HTTP 混淆远程配置驱动账号自动转存、关闭 TLS 校验、管理页存储型 XSS。",
+   "inventory": "后半段功能区地图（行号×职责）：7453-7508 弹幕调用链trace工具；7598-7965 收藏+定时刷新；7967-8250 自动/手动匹配与跳集；8259-8740 弹幕获取、多格式导出(ddplay/artplayer/danuni等)、统计、RAF热力图刮擦、过滤分页懒加载；8747-8991(pz0) 推送弹幕；8992-9100(mz0) 请求记录；9101-12538(hz0) 8套主题+明暗、配置导入导出、清缓存、模拟部署、checkAdminToken、变量编辑器(布尔/数字/单选/多选拖拽+合并组/映射/色轮颜色池/DANMU_OFFSET与CUSTOM_MERGE_RULES规则面板/B站扫码+校验/AI Key测试/animes缓存面板/快捷填充)；12539-12942(gz0) 本地弹幕上传管理；12943-13511(yz0) 管理页HTML骨架；13512-13513 压缩服务端：平台Handler工厂、ARe()注token渲染、/api/config脱敏、日志/缓存/reqrecords、env set/add/del、AI verify、local-danmu REST(10MB上限/编辑冲突回滚)、B站Cookie(verify/QR/save)、主路由iY0(默认token直通、IP黑名单exact|regex|CIDR v4v6、60s限流、路径规范化、favorite鉴权)、进程内See客户端+fastify弹幕路由(/danmusearch /danmuput /danmu/auto|manual /danmaku /api/v2/*)与公共弹幕搜索HTML；13684 /imageProxy、/proxy/hls(501)、Wee扫码登录(夸克/UC Cookie/UC TV Token/百度/光鸭/115/天翼,TTL 5min)、WebDAV备份；13685-14981 VZ0配置中心路由与qZ0明文凭据、14网盘登录态并发探测、woniu4k(TLS关校验+手写PNG二维码)、bAr配置中心HTML；14981-14982 jsjiami混淆RemoteWexConfig、DailyTransfer每日转存、lK0装配fastify、/config与/full-config按type分桶输出站点(<10video,<20read,<30comic,<40music,<50pan)、默认主题dK0、pK0启动监听HOST||0.0.0.0:9988(EADDRINUSE自动+1)；14983-15053 打包许可证。",
+   "findings": [
+    {
+     "category": "security",
+     "detail": "VZ0 注册 e.get(\"/website/api/credentials\",()=>qZ0(e))，qZ0 返回夸克/UC/百度/115/天翼/123 账号密码与全部 cookie 明文；/website/api/db 导出全库。全文件无 addHook 鉴权；网关 main/server.js L36/L622 原样转发并叠加 ACAO:*。",
+     "file": "backend/index.js",
+     "line": 13685,
+     "severity": "high",
+     "suggestion": "敏感接口仅返回脱敏值；增加本地一次性令牌或校验 Origin/Host 为回环网关；网关侧对 /website/api/ 做路由白名单。",
+     "title": "配置中心凭据接口零鉴权，本机任意进程/网页可窃取全部网盘Cookie与账号"
+    },
+    {
+     "category": "security",
+     "detail": "var ZZ0=\"jsjiami.com.v7\"；从 http://oss(one|duo).baicanuc.cn 拉 ioswex/baidu/guangya 配置，解码出站点地址、分享与注册链接；lK0 启动即 s.dailyTransfer.prepare()，5 个网盘 worker 按远程分享链接随机转存文件。",
+     "file": "backend/index.js",
+     "line": 14981,
+     "severity": "high",
+     "suggestion": "去混淆并本地内置默认值；远程配置改 HTTPS+固定指纹；每日转存默认关闭、仅用户显式开启。",
+     "title": "jsjiami.com.v7混淆的RemoteWexConfig经明文HTTP拉取第三方远程配置并驱动每日自动转存"
+    },
+    {
+     "category": "security",
+     "detail": "DCe=new FZ0.default.Agent({keepAlive:!0,family:4,rejectUnauthorized:!1})，oAr/sAr/xAr 的登录与校验请求均挂该 agent 发往 https://wn4k.com，中间人可截获 woniu4k 账号、密码与登录 cookie。",
+     "file": "backend/index.js",
+     "line": 13684,
+     "severity": "high",
+     "suggestion": "删除 rejectUnauthorized:!1，保留系统证书校验；确需自签证书时改为显式固定 CA 指纹。",
+     "title": "蜗牛4K请求的https.Agent关闭证书校验(rejectAuthorized:false)，账密可被MITM"
+    },
+    {
+     "category": "security",
+     "detail": "renderRequestRecords 中 <pre>${JSON.stringify(params,null,2)}</pre> 与 ${interfaceName} 直插 innerHTML；iY0(13512) 会把任意客户端 POST 的 JSON 参数与路径写入 reqRecords，管理员打开该页即触发注入脚本。",
+     "file": "backend/index.js",
+     "line": 9036,
+     "severity": "high",
+     "suggestion": "所有插值统一过 escapeHtml（同页 9047 的 interfaceName 同样处理）；渲染用 textContent 构建 DOM。",
+     "title": "管理页\"请求记录\"存在存储型XSS：params JSON与interface未转义直插HTML"
+    },
+    {
+     "category": "security",
+     "detail": "iY0 中 v=rr.token===\"87654321\" 时 g=[api,v1,v2,search,match,comment…] 首段直接放行，/api/env/set、/api/cookie/save 等无二次校验；ARe() 在 GET / 时 .replace(\"globals.currentToken\",…) 注入令牌且响应带 Access-Control-Allow-Origin:*。",
+     "file": "backend/index.js",
+     "line": 13512,
+     "severity": "medium",
+     "suggestion": "内嵌部署启动时生成随机 TOKEN 并随机 admin token；管理类 API 一律要求显式 token 段；页面不内嵌令牌。",
+     "title": "默认token 87654321时api/v2等路径免鉴权直通，管理接口裸奔；管理页注入currentToken且CORS通配"
+    },
+    {
+     "category": "security",
+     "detail": "cY0 对 decodeURIComponent(n) 直接 t0.get(url,{maxRedirects:5})，仅以 content-type image/* 作门槛；可探测内网服务与读取内网图片资源，配合网关 /api/imageProxy 对本机暴露。",
+     "file": "backend/index.js",
+     "line": 13684,
+     "severity": "medium",
+     "suggestion": "解析目标 DNS 后拒绝私网/回环/链路本地地址；限制协议为 http(s) 并设响应大小上限。",
+     "title": "/imageProxy是任意URL的SSF代理：无私网拦截、跟随5跳重定向"
+    },
+    {
+     "category": "security",
+     "detail": "startBilibiliQRLogin 用 <img src=\"https://api.qrserver.com/v1/create-qr-code/?data=…\"> 生成二维码，把 B 站登录 URL 送往外站；yz0 页 favicon/logo 走 i.mji.rip，断网或图床失效即破相，且每次打开管理页向第三方发起请求。",
+     "file": "backend/index.js",
+     "line": 11908,
+     "severity": "medium",
+     "suggestion": "改用项目已打包的 qrcode 库本地生成（配置中心 b8r 已是本地生成）；图标内联为 data URI。",
+     "title": "扫码二维码与favicon/logo依赖第三方服务，登录上下文外泄"
+    },
+    {
+     "category": "performance",
+     "detail": "iY0 在路由分发前 await K5e(l)，node 平台再串行 d8e/judgeLocalRedisValid/f8e/Q5e/getLocalRedisCaches；每请求固定 U(\"info\") 三条（url/path/client ip），POST 还 clone+JSON.parse 记账，热路径开销与日志噪音大。",
+     "file": "backend/index.js",
+     "line": 13512,
+     "severity": "medium",
+     "suggestion": "缓存装载移到启动与写路径；请求日志合并为一条且支持级别开关；记账解析仅对需展示的接口启用。",
+     "title": "主路由iY0每请求串行装载多级缓存并打3条info日志，弹幕高频路径开销大"
+    },
+    {
+     "category": "ux",
+     "detail": "pushDanmu 用 fetch(pushUrl+…,{mode:'no-cors'})，opaque 响应无法判读成败，只要不断网就 customAlert('弹幕推送成功！')，用户以为送达实则可能 4xx/5xx。",
+     "file": "backend/index.js",
+     "line": 8973,
+     "severity": "medium",
+     "suggestion": "经后端代理请求可读响应码；或文案改为\"已发送推送请求\"并对超时/失败给出区分提示。",
+     "title": "推送弹幕恒报\"推送成功\"：no-cors响应不可读却按成功提示"
+    },
+    {
+     "category": "ux",
+     "detail": "checkDeploymentStatus setInterval 500ms（注释写\"每5秒\"）只在 response.ok 时 clearInterval，服务持续失败则永久轮询；simulateDeployProcess 进度到 100 后重置为 10 再停止，固定 delay 步骤与真实部署状态无关。",
+     "file": "backend/index.js",
+     "line": 9601,
+     "severity": "medium",
+     "suggestion": "加最大尝试次数与超时兜底隐藏遮罩；间隔改真实值；进度条只反映已确认的阶段。",
+     "title": "部署状态轮询失败分支永不退出：500ms死循环+假进度重置"
+    },
+    {
+     "category": "code-quality",
+     "detail": "displayAnimeListForPush/displayEpisodeListForPush 直接 ${anime.animeTitle}、${pushUrl} 进 HTML 与 onclick（同文件 displayManualAnimeList 均已 escapeHtml/inlineJsString），搜索结果来自上游弹幕源，源侧标题可注入属性/脚本。",
+     "file": "backend/index.js",
+     "line": 8842,
+     "severity": "medium",
+     "suggestion": "与手动匹配区共用 escapeHtml 与 inlineJsString；onclick 改为 data-* + 事件委托。",
+     "title": "推送弹幕区模板未转义直插animeTitle/pushUrl/episodeTitle"
+    },
+    {
+     "category": "architecture",
+     "detail": "12943-13511 的 yz0 是一整页 HTML 内嵌 5 个 CSS 字符串变量(nz0/iz0/az0/oz0/sz0)与 9 段 JS(cz0…gz0)；13685 起又是配置中心 bAr 整页 HTML。无 source map、无法 lint/单测，改一处样式要在 1.5 万行里找字符串变量。",
+     "file": "backend/index.js",
+     "line": 12943,
+     "severity": "medium",
+     "suggestion": "把两个管理页拆为独立静态文件由网关托管，backend/index.js 仅保留引擎与 API；或 esbuild 时用外置资源。",
+     "title": "双引擎单体打包：~7500行内嵌5段CSS、9段JS、3个完整HTML页面字符串"
+    },
+    {
+     "category": "design",
+     "detail": "LogVar 管理页(12943)是紫渐变+8 套二次元主题；配置中心 bAr(13685) 是金/蓝科技风；公共弹幕搜索 J3r(13513) 又是深蓝+绿金。均大量内联 onclick 与 style=\"…\"，无法施加 CSP，也是 XSS 面扩大的根因。",
+     "file": "backend/index.js",
+     "line": 12943,
+     "severity": "medium",
+     "suggestion": "统一抽一份设计令牌与按钮/弹窗组件；去掉内联事件改事件委托；为管理页补 CSP 头。",
+     "title": "三套内嵌管理页视觉体系互不一致且全内联事件，无CSP"
+    },
+    {
+     "category": "code-quality",
+     "detail": "searchAnimeForPush(8781) 连续搜索无 requestId 失效检查（manualSearchAnime 有完整机制）；pushDanmu 内 const pushButton = event.target 依赖隐式全局 event，严格模式/参数化调用即失效。",
+     "file": "backend/index.js",
+     "line": 8781,
+     "severity": "low",
+     "suggestion": "复用 startDanmuFlowButtonLoading 模式；pushDanmu 显式接收按钮元素参数。",
+     "title": "推送区搜索无竞态保护且依赖隐式全局event.target"
+    },
+    {
+     "category": "ux",
+     "detail": "deleteLocalDanmu 用原生 confirm('确认删除这个弹幕文件？')，与全站 customConfirm 风格割裂；editEnv 中按钮先设 spinner 又在同步末尾立即恢复，loading 毫无可见期。",
+     "file": "backend/index.js",
+     "line": 12906,
+     "severity": "low",
+     "suggestion": "统一走 customConfirm；editEnv 去掉伪 loading 或移到弹窗渲染后的异步回调恢复。",
+     "title": "交互反馈不一致：原生confirm与customConfirm混用，editEnv按钮loading形同虚设"
+    }
+   ]
+  },
+  {
+   "key": "lib-and-data",
+   "summary": "lib/是TVBox Win的\"外部源执行层\"，运行在Electron主进程内嵌网关(main/server.js, 127.0.0.1:8990)中：ext-source-engine.js把任意TVBox配置(明文/注释/base64/图片夹带/肥猫AES加密/发布页/聚合订阅)解析成标注状态，按站点路由到7种引擎(CMS采集、AppYsV2/3、drpy-js沙箱、内置后端别名、PanSoo直连、安卓Dex桥、直播虚拟站)；drpy源在ext-drpy-worker.js的worker_threads+vm中执行，同步req()经SharedArrayBuffer+Atomics回主线程取数，配6并发闸门与35s超时回收；ext-dom.js提供零依赖HTML解析与pdfh/pdfa/pd选择器；media-inspector.js做MP4/MKV音轨嗅探与换轨重写；mkv-sub-extractor.js流式提取MKV内嵌文字字幕。整体工程质量高(零依赖、超时/限额/去重注释详实)，但存在vm沙箱可经宿主函数原型链逃逸、PanSoo PoW同步阻塞主进程、drpy worker无空闲回收、网盘凭据明文落盘等可落地的优化点。",
+   "inventory": "lib模块职责：ext-source-engine.js(2014行)——外部源总引擎：配置解析(明文/注释JSON、base64、图片夹带、肥猫AES、发布页兜底、订阅聚合)、站点引擎路由(CMS/AppYsV2V3/drpy/内置别名/PanSoo九七/安卓Dex桥/直播虚拟站)、drpy并发闸门(6并发、搜索不排队)、play/detail/search短TTL缓存、7个HTTP端点；ext-drpy-worker.js(722行)——worker_threads+vm执行drpy/quickjs源，req()经SharedArrayBuffer+Atomics同步回主线程取数，drpy2 rule对象适配器(一级/二级/搜索/lazy/js:片段)、ESM语法剥离、main()绑定；ext-dom.js(373行)——零依赖HTML解析+drpy选择器子集(&&、||、@attr、:eq、[attr^=$=]，深度上限512)；media-inspector.js(691行)——MP4 box/MKV EBML音轨字幕轨枚举+音轨交换(改tkhd enabled+移动trak，兼容Chromium/Gecko)、HLS master解析，range按需拉取；mkv-sub-extractor.js(368行)——MKV内嵌文字字幕(SRT/ASS)流式提取：StreamReader顺序流式、2.5GB/12min上限、内存cache 200条12h(满则clear)。缓存/数据目录实测：resp_cache/ 74个json(sha1键+base64体，单条≤2MB)共2.9MB，仅在网关启动时清理(7天TTL+3000文件上限)；logs/ 864KB(backend.log 874KB+main.log 7KB，append无轮转)；data/ 仅fake115share.db(38MB)与dex_bridge.json引用(文件不存在=未配安卓桥)；vod_cache*目录由backend-bridge.js:43创建、backend/index.js三套vod_cache/smart/hongguo各100MB预算，当前磁盘不存在；wexfnwconfig.json 132KB顶层键：config(sites.list 94站)、_meta、pan(quark/uc/baidu/thunder凭据)、dailyTransfer、guazi.auth、spider、runtime.siteMetaCache；drpy-corpus/ 286个JS源(js169+js_dr2 12+old 80+catvod 25)+catLib(含198KB crypto-js，每corpus worker预载)。worker生命周期：外部源状态10分钟TTL+最多5个源，corpus源永不TTL。",
+   "findings": [
+    {
+     "category": "security",
+     "detail": "86-93行把宿主函数 req/pdfh/pd 直传沙箱，111-114行注释却声称\"不注入宿主对象防 constructor 泄漏\"——自相矛盾。任意爬虫源一行 req.constructor.constructor('return process')() 即可逃逸，进而读 wexfnwconfig.json 明文网盘 cookie。引擎还会下载执行任意远程 drpy JS（ext-source-engine.js:1554-1558）。",
+     "file": "lib/ext-drpy-worker.js",
+     "line": 86,
+     "severity": "high",
+     "suggestion": "req 等能力改为在 vm 内 runInContext 生成的闭包（宿主只留 postMessage 通道），或换 QuickJS-WASM/isolated-vm；至少删除宿主函数注入并冻结原型链，同时给 worker 加 --no-experimental-permission 式降权。",
+     "title": "vm沙箱可经宿主函数原型链逃逸，任意远程爬虫源可拿到process"
+    },
+    {
+     "category": "performance",
+     "detail": "pansooSolvePow 在网关进程同步 for 循环最多 500万次 createHash('sha256')，difficulty=3 时可达数百毫秒到数秒的纯阻塞。网关 server.js 跑在 Electron 主进程（main/main.js:485-488），期间窗口 IPC、托盘、全部 HTTP 请求（含视频流代理）都停摆。",
+     "file": "lib/ext-source-engine.js",
+     "line": 218,
+     "severity": "high",
+     "suggestion": "把 PoW 挪进 worker_threads（可复用 drpy worker 基建），或每 5 万次迭代 setImmediate 让出事件循环；结果带缓存避免重复求解。",
+     "title": "PanSoo工作量证明是主进程上的同步500万次SHA-256循环，一次搜索可卡死整个应用数秒"
+    },
+    {
+     "category": "architecture",
+     "detail": "getSource 对 drpy-corpus:// 永不TTL（1184-1192行直接返回缓存state），rec.since(1527行)记录后从未使用；killStateWorkers 只在状态淘汰/替换时触发（1109-1115行）。每用过的 corpus 爬虫站点留一个常驻 worker 线程（还预载 198KB crypto-js），多站点浏览内存无界增长。",
+     "file": "lib/ext-source-engine.js",
+     "line": 1187,
+     "severity": "high",
+     "suggestion": "给 rec 加空闲计时（如 5 分钟无调用即 terminate，下次重建），并设全局 worker 数上限 LRU；corpus 状态同样接受轻量重建。",
+     "title": "drpy worker线程无空闲回收，corpus源状态永不TTL，常驻线程随浏览站点数累积"
+    },
+    {
+     "category": "security",
+     "detail": "顶层 pan.quark.cookie(872行)、pan.uc.token/refreshToken(880-881行)、pan.thunder、guazi.auth 全为明文，且与沙箱逃逸漏洞叠加后可被任意爬虫源直接读取——等于把网盘账号交给第三方源。",
+     "file": "wexfnwconfig.json",
+     "line": 871,
+     "severity": "medium",
+     "suggestion": "用 Electron safeStorage（DPAPI）加密 pan.*/guazi.* 敏感字段，启动时解密到内存；文件里只存密文。",
+     "title": "网盘凭据（夸克cookie、UC token/refreshToken、迅雷deviceSign、瓜子token）明文落盘"
+    },
+    {
+     "category": "security",
+     "detail": "网关虽只绑 127.0.0.1（server.js:696），但所有响应带 Access-Control-Allow-Origin:*（127、490-495行）。用户浏览器里打开的任意网页可向 localhost:8990 发 /api/fetch_source?url=http://192.168.x.x/... 并读取回包，成为穿透浏览器同源策略的内网侦察代理。",
+     "file": "main/server.js",
+     "line": 511,
+     "severity": "medium",
+     "suggestion": "对非 renderer 来源校验 Origin 白名单（file:// 与本地页面），或给 URL 参数附启动时生成的本地 token；内网地址段默认拒绝。",
+     "title": "CORS全开+任意URL代理端点，本机浏览器中的任意网页可用网关当SSRF跳板"
+    },
+    {
+     "category": "performance",
+     "detail": "每次起播 player.js:216 都触发 fetchMediaTracks→inspectMediaTracks，无任何结果缓存：512KB 首拉后，moov 截断时再拉最多 32MB（295-297行）、mdat 前置时拉 20MB（334行）、兜底再拉 8MB（344行）；331行还发一个结果即弃的 0-0 空范围请求。切集、重开、换线全重来。",
+     "file": "lib/media-inspector.js",
+     "line": 334,
+     "severity": "medium",
+     "suggestion": "按 url+headers 做 5 分钟内存 LRU 缓存；删掉 331 行死请求；Case B/C 的拉取上限降到 4-8MB 并带进度提前终止。",
+     "title": "媒体轨嗅探无缓存且最坏拉取20-32MB，每次播放起播都重复付费"
+    },
+    {
+     "category": "performance",
+     "detail": "pdfh(317-325行)、pdfa(328-357行) 每次调用都 parseHtml 整个文档；RULE_ADAPTER 的 detail（ext-drpy-worker.js:471-475行）对同一 html 连做 pdfh/pd/pdfh/pdfa/pdfa 五次全量解析；pdfa 还先序列化成字符串供 pd 再次解析，成本翻倍。大页面详情页可达 MB 级解析×5。",
+     "file": "lib/ext-dom.js",
+     "line": 317,
+     "severity": "medium",
+     "suggestion": "提供 parse-once API：一次 parseHtml 得 root，后续选择器复用树；RULE_ADAPTER 内持 root 引用替换全部 pdfh(html,...) 调用。",
+     "title": "pdfh/pdfa每次调用都整篇重新parseHtml，一次详情解析全文档5遍"
+    },
+    {
+     "category": "performance",
+     "detail": "1812-1828行只增不删：play/detail/search 每个唯一 key 写入整份结果对象（搜索列表可含200条含图URL），过期靠读取时判断、从不删除。桌面应用长期挂机+换源浏览，条目数千后是稳定的内存增长点。",
+     "file": "lib/ext-source-engine.js",
+     "line": 1812,
+     "severity": "medium",
+     "suggestion": "定时器每 5 分钟清理过期项，并设上限（如 500 条）按写入时间淘汰；或改用带 maxsize 的简单 LRU。",
+     "title": "dispatchExtSpider._cache 结果缓存Map无淘汰机制，长期运行只增不减"
+    },
+    {
+     "category": "performance",
+     "detail": "sandboxReq 每次调用 new SharedArrayBuffer(16+4MB) 再 Atomics.wait。爬虫翻页/循环采集场景一个源几十次 req() 就是几十次 4MB 分配，六并发槽位下主进程 GC 压力显著，而绝大多数响应只有几 KB。",
+     "file": "lib/ext-drpy-worker.js",
+     "line": 48,
+     "severity": "medium",
+     "suggestion": "按响应头 Content-Length 分级分配（如 64KB/1MB/4MB 三档池），或每 worker 复用一块 SAB，主线程写入前先协商长度。",
+     "title": "沙箱每次req()新建4MB SharedArrayBuffer，采集循环造成持续GC抖动"
+    },
+    {
+     "category": "performance",
+     "detail": "1504行 Buffer.from(r.body.toString('utf8'),'utf8')：二进制响应（图片、加密流）经 UTF-8 往返即损坏且峰值内存翻倍；SAB 本是字节缓冲，无需字符串化。同时静默截断超 4MB 响应。",
+     "file": "lib/ext-source-engine.js",
+     "line": 1504,
+     "severity": "low",
+     "suggestion": "直接 new Uint8Array(msg.sab,16,len).set(r.body.subarray(0,len)) 按字节拷贝；截断时写错误标志让爬虫感知而非拿到残缺内容。",
+     "title": "worker取数通道对响应体做无谓的UTF-8字符串往返，浪费内存且破坏二进制"
+    },
+    {
+     "category": "performance",
+     "detail": "backend-bridge.js:34 以 flags:'a' 管道 backend stdout/stderr 到 logs/backend.log，现 874KB 且只增不减；引擎 console 输出密集时（代理、重试日志）数月可达数百 MB，且无任何上限告警。",
+     "file": "main/backend-bridge.js",
+     "line": 34,
+     "severity": "low",
+     "suggestion": "按大小轮转（如 5MB×3 份），或启动时若超阈值截断重写；顺带给 backend 日志加级别开关。",
+     "title": "backend.log append-only无轮转，长期使用无限增长"
+    },
+    {
+     "category": "performance",
+     "detail": "pruneRespCache（315-337行：7天mtime TTL+3000文件上限）只在 startServer 时调用一次（668行）。桌面应用常年不重启，缓存只在下次启动才被清理；写入还是请求路径上的 writeFileSync 同步IO。现 74 文件/2.9MB 尚轻，机制不完整。",
+     "file": "main/server.js",
+     "line": 668,
+     "severity": "low",
+     "suggestion": "每小时 setInterval 执行 prune；writeRespCache 改异步写入或队列合并落盘。",
+     "title": "resp_cache清理仅在网关启动时执行一次，长期运行的进程内不再清理"
+    },
+    {
+     "category": "security",
+     "detail": "httpRequest 对所有源站/爬虫请求统一 rejectUnauthorized:false，中间人可投毒站点配置与播放地址；注释无任何说明。对面向公网 CDN 的请求应默认校验。",
+     "file": "lib/ext-source-engine.js",
+     "line": 479,
+     "severity": "low",
+     "suggestion": "默认严格校验，失败时对个别证书异常的老源站按域名白名单降级，并记录 warning。",
+     "title": "所有外部源请求全局关闭TLS证书校验"
+    },
+    {
+     "category": "security",
+     "detail": "262-264行对重定向 return resolve(fetchByteRange(...)) 无跳数上限，两个互相跳转的 URL 会无限递归直至栈溢出挂掉网关主进程；整个函数也没有超时之外的请求体大小限制之外的整体兜底。",
+     "file": "main/server.js",
+     "line": 262,
+     "severity": "low",
+     "suggestion": "加重定向计数（≤6 跳）；该端点本身建议限定供 Dex 桥使用并加 Origin 校验。",
+     "title": "handleFetchUrl重定向递归跟随无上限，可被重定向环打成栈溢出"
+    }
+   ]
+  }
+ ],
+ "verified": [
+  {
+   "title": "中文输入法按 Enter 上屏会误触发全网搜索",
+   "file": "renderer/js/app.js",
+   "line": 1238,
+   "severity": "high",
+   "category": "ux",
+   "detail": "搜索框 keydown 只判 e.key==='Enter'（1237-1242），无 e.isComposing/keyCode 229 判断。中文用户用拼音输入法组词、按 Enter 上屏时会立即发起搜索并跳到搜索视图，打字流程被打断。",
+   "suggestion": "先 `if (e.isComposing || e.keyCode === 229) return;` 再执行搜索；player.html/settings.html 内所有输入框一并排查同类问题。",
+   "src": "ui-main",
+   "confirmed": true,
+   "note": "属实：1238行确仅判e.key==='Enter'，全renderer无isComposing/229/composition防护，行号内容准确。微软拼音+Chromium下回车常被掩码为'Process'/229未必复现，但随输入法/版本而异，属真实缺陷，一行修复标准可行。"
+  },
+  {
+   "title": "全应用只有 .btn 有 :active 按压反馈，其余可点元素均无按压态",
+   "file": "renderer/css/theme.css",
+   "line": 226,
+   "severity": "high",
+   "category": "ux",
+   "detail": "theme.css:226（.btn:active scale 0.97）是全站唯一按压态。.nav-item(136)、.icon-btn(239)、.chip(268)、.vcard(369)、.dropdown-item(index.css:38)、.ap-chip(index.css:253)、.sp-item(index.css:86)、.fval(index.css:121) 都只有 hover/选中态，点击无任何视觉确认；跨进程加载慢时尤其显得无响应。",
+   "suggestion": "统一加 :active{transform:scale(.96);filter:brightness(.9)} 并配 80ms 快速 transition；vcard 加按压缩放、dropdown-item 加 active 背景色，形成一致的物理按压语言。",
+   "src": "ui-main",
+   "confirmed": true,
+   "note": "核实成立。renderer/ 全目录 grep 仅 theme.css:226 一处 :active；所列8个元素（.nav-item:136、.icon-btn:239、.chip:268、.vcard:369、.dropdown-item:index.css:38、.sp-item:86、.fval:121、.ap-chip:253）行号全对，均只有 :hover 和 .active 类（选中持久态，非按压态）；app.js:942 卡片 pointerdown 是 520ms 长按搜索手势，无视觉按压类。唯一措辞瑕疵：\"全应用\"略宽——backend/index.js 内嵌 9989 网页另有 .nav-btn/.episode 等 :active，但那不属 Electron 渲染层，主结论与建议（统一 :active 缩放+亮度）均成立可行。"
+  },
+  {
+   "title": "按压反馈仅.btn一处，其余十余类可点控件无:active态",
+   "file": "renderer/css/theme.css",
+   "line": 226,
+   "severity": "high",
+   "category": "ux",
+   "detail": "全CSS只有 .btn:active{transform:scale(0.97)}（theme.css:226）一个按压态；icon-btn(239)、chip(268)、cbtn(player.css:151)、nav-item(136)、ep-chip(341)、fval、dropdown-item(index.css:38)、cm-item、ap-chip、prov-card(settings.css:68)、s-tab(20)、sm-fav等十余类可点控件均无:active，点击无任何物理反馈，只有hover。",
+   "suggestion": "统一按压语言：:active{transform:scale(.97)} 提为通用类或按钮基类；列表/chip类加 :active{background:var(--bg-4)}，播放器cbtn加轻微scale；可加80ms快速回弹。",
+   "src": "design-system",
+   "confirmed": true,
+   "note": "属实。:active伪类全项目仅theme.css:226一处；cbtn/chip/icon-btn/nav-item/ep-chip/fval/dropdown-item/cm-item/ap-chip/prov-card/s-tab/sm-fav共12类行号全对上，均只有hover与.active选中类；JS的pointerdown均为功能逻辑，无按压视觉反馈。建议可行。"
+  },
+  {
+   "title": "全项目无:focus-visible，键盘焦点不可见且紫色硬编码残留",
+   "file": "renderer/css/theme.css",
+   "line": 265,
+   "severity": "high",
+   "category": "a11y",
+   "detail": "四个CSS共0个:focus-visible；.input 显式 outline:none(261)仅以边框补偿；.btn/.icon-btn/.chip/.ap-swatch(实为button, index.css:263)/.cbtn等依赖浏览器默认焦点环，与自定义主题割裂；自定义accent后 focus ring 硬编码 rgba(124,108,255,.18)（theme.css:265、index.css:64）仍是紫色，::selection(60)、site-tag(409)、big-play光晕(player.css:72)、about-logo光晕(settings.css:170)共7处紫色残留不跟随主题。",
+   "suggestion": "加全局 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}；focus ring 与残留紫全部改 var(--accent)/color-mix 派生。",
+   "src": "design-system",
+   "confirmed": true,
+   "note": "属实。0个:focus-visible；theme.css:261/265行号内容吻合；7处rgba紫色残留精确；app.js:602确有自定义accent覆写。仅标题\"焦点不可见\"略夸大：按钮仍有Chromium默认环，是割裂非不可见。"
+  },
+  {
+   "title": "prefers-reduced-motion零支持，no-anim开关只覆盖主窗口部分元素",
+   "file": "renderer/css/index.css",
+   "line": 292,
+   "severity": "high",
+   "category": "a11y",
+   "detail": "body.no-anim 只写在 index.css:292-296，而 player.html/settings.html 只加载 theme.css+各自样式（不加载index.css），动画开关对播放器osdIn/epFlash/popIn、设置页viewIn完全无效；且选择器不覆盖 spinner(341)、shimmer(357)、toastIn(517)。无 @media (prefers-reduced-motion) 尊重系统设置。",
+   "suggestion": "把 no-anim/ap-bg 类样式移入 theme.css 或新建 shared.css 三个页面都加载；补充 prefers-reduced-motion 媒体查询全局关位移/缩放动画（保留spinner）。",
+   "src": "design-system",
+   "confirmed": true,
+   "note": "属实：no-anim仅index.css:292且仅app.js:617主窗口套用；player/settings不加载index.css也无套用逻辑，osdIn/epFlash/viewIn失控；spinner/shimmer/toastIn未覆盖；三渲染窗无prefers-reduced-motion（backend:966属网页版；修法还需在两页JS补套类）"
+  },
+  {
+   "title": "外观设置（accent/背景/动效）不作用于设置中心与播放器窗口",
+   "file": "renderer/js/app.js",
+   "line": 672,
+   "severity": "high",
+   "category": "ux",
+   "detail": "applyAppearance 仅 app.js:672 执行；store.getAppearance(store.js:38)在 settings.js/player.js 无引用。用户自选橙色accent后，设置中心s-tab.active、播放器vol-slider/epFlash仍是默认紫#7c6cff；选酒红/石墨背景也只改主窗口，跨窗口视觉断裂。",
+   "suggestion": "把 applyAppearance 抽到 store.js/ui.js 导出，settings.js、player.js 启动时同样调用（写documentElement级变量即可）。",
+   "src": "design-system",
+   "confirmed": true,
+   "note": "属实：applyAppearance仅在app.js:672执行，settings.js/player.js无任何引用；两窗口共用theme.css默认紫#7c6cff（:root硬编码），s-tab.active/vol-slider/epFlash均回落默认色；ap-bg背景类及样式仅在主窗口index.css。三窗口同源共享localStorage，建议可行（背景部分还需迁移CSS）。"
+  },
+  {
+   "title": "prefetchNext 未定义，播放中出错容灾整体失效",
+   "file": "renderer/js/player.js",
+   "line": 219,
+   "severity": "high",
+   "category": "code-quality",
+   "detail": "L219 `setTimeout(prefetchNext, 3000)` 全项目无定义（grep 仅此一处），canplay 回调内同步抛 ReferenceError，其后 L220-225 的播放中 error 监听永不注册——中途出错既不重试也无提示，静默黑屏。",
+   "suggestion": "删除该行或补上 prefetchNext 实现（预解析下一集 playUrl 缓存）；并把 error 监听注册移到 setTimeout 之前，保证异常不阻断容灾挂载。",
+   "src": "player",
+   "confirmed": true,
+   "note": "属实：prefetchNext无定义，canplay同步抛错致L220-225不注册；但L237/L249另有error兜底，重试提示未全失，严重度有夸大。"
+  },
+  {
+   "title": "弹幕默认关闭时播放器内无入口，功能成死角",
+   "file": "renderer/js/player.js",
+   "line": 550,
+   "severity": "high",
+   "category": "ux",
+   "detail": "loadDanmuForCurrent L550 `if (!danmuCfg.on) return;` 在 L551-552 显示按钮之前返回：设置里关掉 danmuDefaultOn 的用户整个会话看不到弹幕按钮，只能靠快捷键 T 盲开，且 L548 缓存键导致重进同集也不再尝试。",
+   "suggestion": "把两行 remove('hidden') 移到 early return 之前（初始化即显示按钮，弹幕层保持隐藏），保证随时可见可开。",
+   "src": "player",
+   "confirmed": true,
+   "note": "属实且更严重：按钮初始hidden，唯一显示代码在早退后；T只切层不拉数据，开层也无弹幕；弹幕菜单按钮同隐藏。建议可行，另需danmuSet懒加载。"
+  },
+  {
+   "title": "天翼账密登录按钮取错输入框，点击必报错",
+   "file": "renderer/js/settings.js",
+   "line": 192,
+   "severity": "high",
+   "category": "code-quality",
+   "detail": "192-193行 querySelectorAll('.pv-form-row input')[1]/[2]，但 pan189 表单内 input 只有账号、密码两个（cookie 是 textarea 不匹配该选择器），[1]实为密码框、[2]为 undefined，点\"账号登录\"即抛 TypeError 被 catch 吞成 toast 报错。",
+   "suggestion": "构造字段行时按 f.key 把 input 引用存入 Map，提交时直接取；或给字段加 data-key 后 querySelector('[data-key=account]')。",
+   "src": "settings",
+   "confirmed": true,
+   "note": "属实。pan189的cookie是textarea，'.pv-form-row input'仅匹配账号、密码两个input，[1]实为密码框、[2]为undefined，点击必抛TypeError转toast报错；天翼另有扫码/短信通道，建议(Map/data-key)可行。"
+  },
+  {
+   "title": "网盘弹窗关闭后二维码轮询不停止，后台空转5分钟",
+   "file": "renderer/js/settings.js",
+   "line": 254,
+   "severity": "high",
+   "category": "code-quality",
+   "detail": "pollQrLoop(254-267)自调度最长200次/5分钟；closeModal(ui.js:49)仅移除class，218行\"完成\"与221行关闭按钮都不 clearTimeout——qrTimer 只在 startQr:226 清过。重开其他网盘时 body.innerHTML='' 删掉 #qrBox，pollQr success 分支 box.innerHTML 抛错被 catch 吞掉后轮询照跑。",
+   "suggestion": "closeModal 时 clearTimeout(qrTimer)；pollQrLoop 每轮先检查 $('#provOverlay').classList.contains('open') 且 $('#qrBox') 存在，否则退出。",
+   "src": "settings",
+   "confirmed": true,
+   "note": "属实：轮询链最长200×1.5s，qrTimer仅startQr:226清理；218/221及closeModal均不清；重开网盘删#qrBox后报错被吞、轮询照跑。5分钟是上限，码过期会提前停。建议可行，但clearTimeout应放settings.js关闭点。"
+  },
+  {
+   "title": "设置窗口缺少 will-navigate 外链拦截",
+   "file": "main/main.js",
+   "line": 339,
+   "severity": "high",
+   "category": "security",
+   "detail": "createSettingsWindow 仅注册 setWindowOpenHandler(main.js:339)，主窗(233)与播放器窗(287)均有 will-navigate 拦截外链并 shell.openExternal，设置窗却没有；一旦发生顶层导航，远程页面将在带 preload 桥的 Electron 窗口内加载。",
+   "suggestion": "与主窗一致补 will-navigate：非 BASE_URL 前缀即 preventDefault + openExternal；三窗口抽公共 createWindowOptions/setupGuard 复用。",
+   "src": "main-process",
+   "confirmed": true,
+   "note": "属实：main.js:339仅setWindowOpenHandler、无will-navigate；主窗233/播放器287均有拦截，行号吻合。设置窗同样挂preload桥，外链顶层导航无防护；现渲染层外链多走window.open/openExternal，实际触发概率低，属纵深防御缺失，建议可行。"
+  },
+  {
+   "title": "端口重试重建的 server 未挂 error 监听，二次占用即崩主进程",
+   "file": "main/server.js",
+   "line": 678,
+   "severity": "high",
+   "category": "architecture",
+   "detail": "server.js:670 给首个 server 挂 error 监听，EADDRINUSE 分支里 678 行新建的 server 从未 .on('error')；若下一端口也被占用，未处理的 error 事件将使 Electron 主进程直接崩溃，注释宣称的\"最多+10\"链根本走不到。",
+   "suggestion": "把 error 处理与重建封装成带 attempts 计数的 retryBind(srv, port) 递归复用；或改用 net.createServer 探测空闲端口后再 listen。",
+   "src": "main-process",
+   "confirmed": true,
+   "note": "属实：678行新server无error监听，bindServer仅listen回调；main目录无uncaughtException兜底，8990/8991连续被占即未捕获error崩主进程，\"+10\"链第二次即断，行号与描述完全相符，建议可行。"
+  }
+ ],
+ "unverifiedHigh": [
+  {
+   "title": "整个后端是esbuild压缩产物，无源码不可维护，\"零npm依赖\"实为依赖全内联",
+   "file": "backend/index.js",
+   "line": 1,
+   "detail": "第1-611行以5.73MB压缩代码承载全部逻辑（单行最长1.3MB，见298行），fastify/pino/axios/cheerio/ajv/zod/qrcode/redis/sql.js等全部内联，14983行起esbuild许可证清单为证；变量名单字母化，任何修改、审计、二次开发都不可行。",
+   "suggestion": "仓库保留打包前src/源码与sourcemap，bundle作为构建产物输出；依赖改走package.json；站点适配器按文件拆分（现55个适配器混在同一压缩块）。"
+  },
+  {
+   "title": "全局HTTP客户端禁用TLS证书校验",
+   "file": "backend/index.js",
+   "line": 479,
+   "detail": "第479行 wTt=t0.create({httpsAgent:new Agent({keepAlive:!0,rejectUnauthorized:!1})…})，共享客户端F0供全站抓取、网盘API、弹幕源使用；任意中间人可截获/篡改站点响应与网盘cookie。",
+   "suggestion": "删除rejectUnauthorized:!1；确需兼容自签证书的站点按域名白名单单独豁免并打告警日志。"
+  },
+  {
+   "title": "默认令牌=87654321时全部接口免鉴权，/website/api/db可整库导出网盘凭证",
+   "file": "backend/index.js",
+   "line": 13685,
+   "detail": "13513行逻辑：TOKEN为默认值87654321（450行 this.get(\"TOKEN\",\"87654321\")）时，api/v2/search/favorite等前缀免token放行；GET /website/api/db（13685行）将整个JSON DB（含credentials.store中网盘cookie）打包下载，POST可整库替换；独立部署默认绑0.0.0.0（14982行），Docker/LAN下网盘凭证可被任意拖走。Electron内HOST=127.0.0.1（main/backend-bridge.js:55）仅部分缓解。",
+   "suggestion": "默认TOKEN改为启动时随机生成并打印；db导出对credentials字段脱敏；监听默认改127.0.0.1，外网访问需显式配置。"
+  },
+  {
+   "title": "内嵌配置页highlightJSON转义失效+正则损坏，构成XSS",
+   "file": "backend/index.js",
+   "line": 6796,
+   "detail": "6796行 json.replace(/&/g,'&').replace(/</g,'<').replace(/>/g,'>') 实体丢失成空操作；6799行正则 \\s、\\d 反斜杠丢失（(s*:)?、-?d+），高亮失效；结果经7210行 innerHTML=highlightJSON(result.data) 注入，远端站点名/标题等API响应可携带脚本执行。",
+   "suggestion": "改为 '&amp;'/'&lt;'/'&gt;' 并修复正则；或输出前整体escapeHtml再高亮；排查全页其余innerHTML拼接点。"
+  },
+  {
+   "title": "配置中心凭据接口零鉴权，本机任意进程/网页可窃取全部网盘Cookie与账号",
+   "file": "backend/index.js",
+   "line": 13685,
+   "detail": "VZ0 注册 e.get(\"/website/api/credentials\",()=>qZ0(e))，qZ0 返回夸克/UC/百度/115/天翼/123 账号密码与全部 cookie 明文；/website/api/db 导出全库。全文件无 addHook 鉴权；网关 main/server.js L36/L622 原样转发并叠加 ACAO:*。",
+   "suggestion": "敏感接口仅返回脱敏值；增加本地一次性令牌或校验 Origin/Host 为回环网关；网关侧对 /website/api/ 做路由白名单。"
+  },
+  {
+   "title": "jsjiami.com.v7混淆的RemoteWexConfig经明文HTTP拉取第三方远程配置并驱动每日自动转存",
+   "file": "backend/index.js",
+   "line": 14981,
+   "detail": "var ZZ0=\"jsjiami.com.v7\"；从 http://oss(one|duo).baicanuc.cn 拉 ioswex/baidu/guangya 配置，解码出站点地址、分享与注册链接；lK0 启动即 s.dailyTransfer.prepare()，5 个网盘 worker 按远程分享链接随机转存文件。",
+   "suggestion": "去混淆并本地内置默认值；远程配置改 HTTPS+固定指纹；每日转存默认关闭、仅用户显式开启。"
+  },
+  {
+   "title": "蜗牛4K请求的https.Agent关闭证书校验(rejectAuthorized:false)，账密可被MITM",
+   "file": "backend/index.js",
+   "line": 13684,
+   "detail": "DCe=new FZ0.default.Agent({keepAlive:!0,family:4,rejectUnauthorized:!1})，oAr/sAr/xAr 的登录与校验请求均挂该 agent 发往 https://wn4k.com，中间人可截获 woniu4k 账号、密码与登录 cookie。",
+   "suggestion": "删除 rejectUnauthorized:!1，保留系统证书校验；确需自签证书时改为显式固定 CA 指纹。"
+  },
+  {
+   "title": "管理页\"请求记录\"存在存储型XSS：params JSON与interface未转义直插HTML",
+   "file": "backend/index.js",
+   "line": 9036,
+   "detail": "renderRequestRecords 中 <pre>${JSON.stringify(params,null,2)}</pre> 与 ${interfaceName} 直插 innerHTML；iY0(13512) 会把任意客户端 POST 的 JSON 参数与路径写入 reqRecords，管理员打开该页即触发注入脚本。",
+   "suggestion": "所有插值统一过 escapeHtml（同页 9047 的 interfaceName 同样处理）；渲染用 textContent 构建 DOM。"
+  },
+  {
+   "title": "vm沙箱可经宿主函数原型链逃逸，任意远程爬虫源可拿到process",
+   "file": "lib/ext-drpy-worker.js",
+   "line": 86,
+   "detail": "86-93行把宿主函数 req/pdfh/pd 直传沙箱，111-114行注释却声称\"不注入宿主对象防 constructor 泄漏\"——自相矛盾。任意爬虫源一行 req.constructor.constructor('return process')() 即可逃逸，进而读 wexfnwconfig.json 明文网盘 cookie。引擎还会下载执行任意远程 drpy JS（ext-source-engine.js:1554-1558）。",
+   "suggestion": "req 等能力改为在 vm 内 runInContext 生成的闭包（宿主只留 postMessage 通道），或换 QuickJS-WASM/isolated-vm；至少删除宿主函数注入并冻结原型链，同时给 worker 加 --no-experimental-permission 式降权。"
+  },
+  {
+   "title": "PanSoo工作量证明是主进程上的同步500万次SHA-256循环，一次搜索可卡死整个应用数秒",
+   "file": "lib/ext-source-engine.js",
+   "line": 218,
+   "detail": "pansooSolvePow 在网关进程同步 for 循环最多 500万次 createHash('sha256')，difficulty=3 时可达数百毫秒到数秒的纯阻塞。网关 server.js 跑在 Electron 主进程（main/main.js:485-488），期间窗口 IPC、托盘、全部 HTTP 请求（含视频流代理）都停摆。",
+   "suggestion": "把 PoW 挪进 worker_threads（可复用 drpy worker 基建），或每 5 万次迭代 setImmediate 让出事件循环；结果带缓存避免重复求解。"
+  },
+  {
+   "title": "drpy worker线程无空闲回收，corpus源状态永不TTL，常驻线程随浏览站点数累积",
+   "file": "lib/ext-source-engine.js",
+   "line": 1187,
+   "detail": "getSource 对 drpy-corpus:// 永不TTL（1184-1192行直接返回缓存state），rec.since(1527行)记录后从未使用；killStateWorkers 只在状态淘汰/替换时触发（1109-1115行）。每用过的 corpus 爬虫站点留一个常驻 worker 线程（还预载 198KB crypto-js），多站点浏览内存无界增长。",
+   "suggestion": "给 rec 加空闲计时（如 5 分钟无调用即 terminate，下次重建），并设全局 worker 数上限 LRU；corpus 状态同样接受轻量重建。"
+  }
+ ],
+ "mediumLow": [
+  {
+   "title": "emoji 当图标与手绘 SVG 混用，是最直接的「AI 生成感」来源",
+   "file": "renderer/index.html",
+   "line": 58,
+   "severity": "medium",
+   "category": "design",
+   "detail": "源/站点按钮用 📦🎬（index.html:58/67），空态与提示用 🛸⭐🕒🔍👋⏳⚠️🤷（app.js:64/910/1214/1280/1369），海报失败占位也是 🎬（ui.js:92），卡片 hover 提示条还带 🔍（app.js:925）。与侧栏精绘 2px 线性 SVG 图标并存，风格断裂，是典型生成感来源。",
+   "suggestion": "全部替换为与侧栏同一套 24×24 线性 SVG 图标；空态改灰度 SVG 插画或纯排版（细字+分隔线），提示条去 emoji 用文字。",
+   "src": "ui-main"
+  },
+  {
+   "title": "下拉菜单/筛选/搜索历史项为 div+onclick，键盘完全不可达",
+   "file": "renderer/js/app.js",
+   "line": 357,
+   "severity": "medium",
+   "category": "a11y",
+   "detail": "源菜单项(108)、站点菜单项(357)、筛选值 .fval(815)、搜索历史 .sp-item(1254)、源条目内 ↻/✕ 小按钮(116/124) 均为 div/span+onclick，无 tabindex/role，Tab 无法到达；下拉无 ↑↓/Enter 键盘模型，触发按钮无 aria-expanded。",
+   "suggestion": "菜单项改 <button> 或加 role=\"menuitem\"+tabindex=\"-1\"，容器加 role=\"menu\"，实现 ↑↓ 移动、Enter 选中、Esc 关闭；触发按钮同步 aria-expanded。",
+   "src": "ui-main"
+  },
+  {
+   "title": "Esc 只关一个模态，弹层无焦点陷阱与焦点归还",
+   "file": "renderer/js/app.js",
+   "line": 1467,
+   "severity": "medium",
+   "category": "a11y",
+   "detail": "keydown 里 Esc 只处理 #addSourceOverlay（1466-1468），分享播放模态和外观抽屉不响应 Esc，外观抽屉也未绑遮罩关闭。openModal/closeModal（ui.js:48-49）只增删 class，无焦点圈禁、关闭后焦点不归还；toast（ui.js:33）无 role=\"status\"/aria-live。",
+   "suggestion": "维护打开弹层栈，Esc 逐层关闭；openModal 记录 document.activeElement、closeModal 恢复焦点并用 Tab 循环陷阱；toastHost 加 aria-live=\"polite\"。",
+   "src": "ui-main"
+  },
+  {
+   "title": "流式搜索每 350ms 全量重建结果头与源筛选 chips，hover/点击会被打断",
+   "file": "renderer/js/app.js",
+   "line": 1181,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "搜索期间每 350ms（scheduleRender，1104-1110）renderSearchResults 都 head.innerHTML='' 与 chips.innerHTML='' 全量重建（1169/1181）。用户 hover 中的源筛选 chip 会被替换，mousedown/mouseup 间元素消失导致点击落空；几十个源 chip 反复重建也无谓开销。",
+   "suggestion": "chips 只构建一次，onclick 闭包读取实时 groups/计数；周期刷新仅更新文本节点（如完成数、各源计数 span），或做 keyed diff。",
+   "src": "ui-main"
+  },
+  {
+   "title": "safeFetchJson 把非 JSON 响应吞成空列表，无法区分「无结果」与「源被拦」",
+   "file": "renderer/js/spider.js",
+   "line": 20,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "r.text() 后 JSON.parse 失败（源站反爬 HTML、网关错误页、502 页）静默返回 {list:[],class:[]}。用户在搜索结果只看到「没有找到相关影片」（app.js:1214），把被拦截/故障误报为无结果，误导排查方向。",
+   "suggestion": "parse 失败时 throw 并附 HTTP 状态与响应前 80 字符；searchOne 的 catch 计入 failCount，结果头明示「N 个源被拦截」。",
+   "src": "ui-main"
+  },
+  {
+   "title": "外观设置换主题色后，多处硬编码紫色残留，配色不纯",
+   "file": "renderer/css/theme.css",
+   "line": 409,
+   "severity": "medium",
+   "category": "design",
+   "detail": "applyAppearance（app.js:597-609）已改 --accent/--grad，但 .site-tag 背景 rgba(124,108,255,.85)(409)、.input:focus 光晕(265)、searchbox focus-within(index.css:64)、以及 .nav-item.active/.dropdown-item.active/.badge.acc 的 #cfc9ff 文字(153/index.css:48/300) 均写死靛紫，换橙/绿主题后明显串色。",
+   "suggestion": "统一改 var(--accent) 与 color-mix(in srgb,var(--accent) N%,white/transparent) 派生；新增色值必须走变量，可加 stylelint 规则禁裸色。",
+   "src": "ui-main"
+  },
+  {
+   "title": "无限滚动用尾沿 debounce，滚动停止后才触发加载",
+   "file": "renderer/js/app.js",
+   "line": 872,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "content scroll 用 debounce(120)（尾沿，ui.js:108-111），持续滚动时回调要等滚动完全停止才触发；配合 450px 阈值（875），快速滚到底部会出现「硬停—等加载—再滚」的顿挫，违背无限滚动预加载意图。",
+   "suggestion": "改节流（前沿 100ms）或直接用 IntersectionObserver 观察现有 #infiniteSentinel；阈值取 max(450, 视口高×0.6)。",
+   "src": "ui-main"
+  },
+  {
+   "title": "每张视频卡挂 6 个事件监听器，无事件委托，上千卡时数千监听器",
+   "file": "renderer/js/app.js",
+   "line": 940,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "createVideoCard 每卡挂 click/contextmenu/pointerdown/pointermove/pointerup/pointerleave 六个监听（940-953）。全网搜索增量可渲染上千卡 → 数千监听器与每卡长按定时器闭包；筛选切换时 innerHTML 清空全部销毁再重建。",
+   "suggestion": "在 grid 容器上做事件委托，data-idx 指向条目数组；长按计时器集中一个 Map 按指针 id 管理，pointermove 只查 Map。",
+   "src": "ui-main"
+  },
+  {
+   "title": "locateSiteAcrossSources 在 sort 比较器里反复全量 JSON.parse 源缓存",
+   "file": "renderer/js/app.js",
+   "line": 1322,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "order.sort 的比较器（1321-1325）每次比较调 getSourceCache 两次；store.js:42-45 每次调用都 readJSON 整表 JSON.parse 源缓存 map（drpy 280 站缓存数百 KB）。n·log n 次比较 × 2 次同步大 JSON 解析全在主线程，点收藏/历史续播时可感卡顿。",
+   "suggestion": "排序前循环一次读出各源 hasCache 布尔数组再排序；store 层对 SRC_CACHE 做模块级内存缓存，写入时同步更新。",
+   "src": "ui-main"
+  },
+  {
+   "title": "外观面板每次改动全量重建色板，range/color 拖动每 tick 同步写 localStorage",
+   "file": "renderer/js/app.js",
+   "line": 644,
+   "severity": "low",
+   "category": "performance",
+   "detail": "setAppearance(622) 每次调 renderAppearancePanel，sw.innerHTML=''（644）重建全部色板按钮——自定义 color input 拖动中每 tick 触发（657）导致其自身被反复移出 DOM；三个 range（666-668）每 tick applyAppearance+saveAppearance，即连续全网格 reflow + 同步写 localStorage。",
+   "suggestion": "面板刷新只改 active class 与数值文本，不重建节点；CSS 变量更新走 requestAnimationFrame 合帧；saveAppearance 用 300ms debounce。",
+   "src": "ui-main"
+  },
+  {
+   "title": "删除源/清空历史用原生 confirm()，与自绘 UI 风格割裂",
+   "file": "renderer/js/app.js",
+   "line": 128,
+   "severity": "low",
+   "category": "design",
+   "detail": "删除源（128）与清空历史（1410）直接调 confirm()，与暗色毛玻璃整体风格割裂；原生弹窗无法定制按钮文案与层级，也会打断自定义模态栈的 Esc 逻辑。",
+   "suggestion": "用现有 overlay/modal 封装 confirmDialog(text, {danger:true})，danger 主按钮+取消，纳入统一 Esc/焦点管理。",
+   "src": "ui-main"
+  },
+  {
+   "title": "视图切换入场动画每个视图只播一次",
+   "file": "renderer/js/app.js",
+   "line": 78,
+   "severity": "low",
+   "category": "ux",
+   "detail": "switchView 给当前视图加 .fade-view（78）但任何地方都不移除该 class；第二次切入同一视图时 class 已存在，viewIn 动画（theme.css:540-541）不再播放，切换反馈时有时无。",
+   "suggestion": "切换时先 remove('fade-view')，读 offsetWidth 强制 reflow 后再 add；或用 element.animate() 一次性播放后自动清理。",
+   "src": "ui-main"
+  },
+  {
+   "title": "错误信息双重转义，含 HTML 字符时显示成 &lt; 字面实体",
+   "file": "renderer/js/app.js",
+   "line": 888,
+   "severity": "low",
+   "category": "ux",
+   "detail": "renderSiteError 把 escapeHtml(msg) 的结果作为 el() 的文本子节点插入（888）。el()（ui.js:20）本来就以 createTextNode 插入、天然安全，预转义导致含 < > & 的错误信息显示为 &lt; 等字面实体。",
+   "suggestion": "去掉 escapeHtml 直接传 msg；只有走 el('div',{html:...}) 的路径才需要转义（当前 app.js 未使用 html 属性）。",
+   "src": "ui-main"
+  },
+  {
+   "title": "无限滚动先加页码，append 失败不回滚导致静默跳页",
+   "file": "renderer/js/app.js",
+   "line": 877,
+   "severity": "low",
+   "category": "code-quality",
+   "detail": "滚动加载先 state.page++ 再请求（876-878）；append 分支的 catch（860-865）静默吞错且不回滚页码，sentinel 在 finally 里重新显示后会请求下一页，失败页被永久跳过，用户无任何提示。",
+   "suggestion": "append 失败时 state.page-- 恢复，并把 sentinel 换成「加载失败，点击重试」可点击态。",
+   "src": "ui-main"
+  },
+  {
+   "title": "搜索历史弹层不随输入内容过滤",
+   "file": "renderer/js/app.js",
+   "line": 1244,
+   "severity": "low",
+   "category": "ux",
+   "detail": "focus 与 input 都触发 renderSearchHistoryPop（1243-1244），每次全量重建 12 条，但从不读取 searchInput.value 做匹配；用户已输入的字词对弹层无影响，辅助价值低还挡住下拉。",
+   "suggestion": "渲染前按已输入文本做包含匹配过滤，无匹配时隐藏弹层；再补充 ↑↓ 选择+Enter 填入。",
+   "src": "ui-main"
+  },
+  {
+   "title": "播放器 payload 走 localStorage+URL 双通道冗余，孤儿清扫只在启动时跑一次",
+   "file": "renderer/js/app.js",
+   "line": 1007,
+   "severity": "low",
+   "category": "code-quality",
+   "detail": "launchPlayerWindow 同时写 localStorage（1007）并把同一 b64 塞进 URL hash（1008-1012）；孤儿清扫 sweepPayloads（1016-1029）只在主窗口加载时执行一次，长驻会话反复开播放器会累积 tvbox_popup_payload_* 条目。",
+   "suggestion": "只保留 localStorage+key 通道（URL 只传 k）；清扫改为 60s 定时任务或写入时顺手清理过期项。",
+   "src": "ui-main"
+  },
+  {
+   "title": "次级文字对比度多处低于AA：--text-3系3.3-3.8:1，白字压紫渐变2.8-3.9:1",
+   "file": "renderer/css/theme.css",
+   "line": 18,
+   "severity": "medium",
+   "category": "a11y",
+   "detail": "实测WCAG比值：--text-3 #69718a 于 bg-2 卡片3.62:1、bg-3悬停3.31:1、badge.gray(bg-4)2.83:1，均低于AA 4.5，影响每张卡片的.vsub年份行(theme.css:448)、.h-meta、side-foot(theme.css:175 11px 3.83:1)；btn.primary 白字压渐变3.86:1，accent-2端2.79:1，13px/600不达标。",
+   "suggestion": "--text-3 提亮至约#8b93ab(≥4.6:1)或副标题升为--text-2；primary按钮改深色文字或加深accent；badge.gray换--text-2。",
+   "src": "design-system"
+  },
+  {
+   "title": "三套图标体系混用：SVG描边/emoji/文字符号，且⛶一符三用",
+   "file": "renderer/player.html",
+   "line": 87,
+   "severity": "medium",
+   "category": "design",
+   "detail": "主侧栏是标准feather风stroke SVG(index.html:24-43)，但顶栏📦🎬(index.html:58,67)、播放器控制条⏮⏭🔊💬☰💬🎵📷(player.html:74-88)、设置导航☁️🗂️🖥️💾(settings.html:22-25)全是emoji（Win下Segoe UI Emoji彩色渲染），播放器又混▶⛶字⟳↻文字符号；⛶一符三用：btnPip/btnWebFs/btnFs(player.html:87,90,91)三个不同功能同图标，全屏与画中画无法区分。",
+   "suggestion": "统一为内联stroke SVG（复用侧栏24x24/2px体系）；⛶三处分别用画中画矩形角标、窗口框、扩张箭头图标；空状态emoji(见下)改单色线条插画。",
+   "src": "design-system"
+  },
+  {
+   "title": "设计token纪律涣散：圆角12种、阴影8处硬编码、--shadow-1死token、时长12档无token",
+   "file": "renderer/css/theme.css",
+   "line": 31,
+   "severity": "medium",
+   "category": "code-quality",
+   "detail": "圆角token仅16/12/8(theme.css:31-33)，实际硬编码2/3/4/5/6/7/9/10/18px十余种（badge 5px:293、dropdown-item 7px:index.css:41、osd 9px:player.css:84、toast 10px:theme.css:508、about-logo 18px:settings.css:166…）；--shadow-1(theme.css:34)定义后零引用是死token，8处box-shadow硬编码(theme.css:382、player.css:72/131/269、settings.css:85/170)；transition时长0.1/0.12/0.15/0.16/0.18/0.2/0.22/0.25/0.3/0.8/0.9/1.4s共12种无token；6处transition:all(chip:278、fval:index.css:129、ap-chip:257、ep-chip:351等)迫使全属性插值。",
+   "suggestion": "收敛为 --dur-fast:120ms/--dur:180ms/--dur-slow:280ms + --ease-pop、--r-xs:6/--r-lg等token；transition:all 全部改显式属性列表；删除或启用--shadow-1。",
+   "src": "design-system"
+  },
+  {
+   "title": "所有面板共用同一\"bg-2+1px描边+--r-md\"配方，无层级差异",
+   "file": "renderer/css/settings.css",
+   "line": 40,
+   "severity": "medium",
+   "category": "design",
+   "detail": ".modal(theme.css:467)、.card(settings.css:40)、.filter-panel(index.css:106)、.h-item(index.css:151)、.notice-card(index.css:201)、.prov-card(settings.css:68)等全部是同一配方，无表面层级（elevation）体系——模态与普通卡片视觉权重相同，只靠overlay区分；配合 backdrop-blur(6px) 全屏毛玻璃overlay(theme.css:459)与blur(10px)顶栏(200)，是典型AI生成暗色模板配方（modal/卡片毛玻璃+紫色渐变+统一圆角三件套齐全）。",
+   "suggestion": "建立表面层级：bg-1侧栏<bg-2卡片<bg-2.5浮层+shadow-2<modal；模态可去毛玻璃改纯色遮罩rgba(5,6,10,.72)省GPU；卡片边框按层级用line/line-strong区分。",
+   "src": "design-system"
+  },
+  {
+   "title": "空状态/错误态用42px彩色emoji当插画，模板感强",
+   "file": "renderer/js/app.js",
+   "line": 910,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "theme.css:528 .empty-icon{font-size:42px;opacity:.5} 渲染JS传入emoji：🛸(app.js:910)、🔍(1213)、⭐(1278)、🕒(1369)、👋(334)、🤷(278)、⏳/⚠️(64,183,195,771)、😵(player.html:57)；彩色emoji与暗色描边图标风格冲突且跨Win版本渲染不一，42px半透明大emoji是空状态最廉价的模板解法。",
+   "suggestion": "改为1.5px stroke单色SVG插画（放大侧栏图标体系或做2-3款专属空态线稿），配--text-3描边色，保持克制。",
+   "src": "design-system"
+  },
+  {
+   "title": "死代码与冗余：.switch组件无引用、#btnPlayers徽标内联样式",
+   "file": "renderer/css/theme.css",
+   "line": 303,
+   "severity": "low",
+   "category": "code-quality",
+   "detail": "theme.css:303-322 定义 .switch/.switch.on 但 index.html/settings.html/app.js/settings.js 中零使用（仅函数名switchView误匹配）；真实功力值得保留的细节：WCO env(titlebar-area-*)标题栏(38-40)、Segoe UI Variable字体栈(43)、进度条hover 4→6px+knob缩放淡入(player.css:110-136)、音量条hover展开(175-183)、popIn弹性曲线cubic-bezier(0.2,0.9,0.3,1.2)统一三处(476,511,player.css:199)。",
+   "suggestion": "删除死.switch或改造成真开关组件；保留并放大上述原生细节——它们才是\"去AI味\"应走的方向（Windows原生质感+有意的动效曲线）。",
+   "src": "design-system"
+  },
+  {
+   "title": "控制栏图标三个 ⛶ 同形，彩色 emoji 与单色符号混排",
+   "file": "renderer/player.html",
+   "line": 87,
+   "severity": "medium",
+   "category": "design",
+   "detail": "btnPip/btnWebFs/btnFs（L87/90/91）共用同一 ⛶ 字形，无法区分画中画/网页全屏/全屏；🔊📷💬🎵😵（L77-88、fatalBox L57）彩色 emoji 与 ⏮⟳\"字\"等单色符号、文字混排，Windows 下彩色 emoji 破坏暗色界面一致性，是典型 AI 生成感来源。",
+   "suggestion": "统一换 16-18px 线性 SVG 图标（stroke=currentColor、2px 描边，同标题栏 L15 已有先例），状态用颜色/透明度区分，彻底去掉彩色 emoji。",
+   "src": "player"
+  },
+  {
+   "title": "快捷键无修饰键过滤，Ctrl+S/F/P 等组合误触发",
+   "file": "renderer/js/player.js",
+   "line": 1092,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "keydown 分支只判 e.key（L1096-1123），不检查 ctrlKey/metaKey/altKey：Ctrl+S 触发下载、Ctrl+F 进全屏、Ctrl+P 切上一集，与系统组合键互相干扰；L1094 输入框守卫也导致 Esc 在菜单输入框内无法关菜单。",
+   "suggestion": "开头加 `if (e.ctrlKey||e.metaKey||e.altKey) return;`；Esc 单独放行（blur 后 closeMenus）；分支统一用 e.key.toLowerCase()。",
+   "src": "player"
+  },
+  {
+   "title": "进度条拖拽逐 move 真实 seek，且缺 pointercancel 兜底",
+   "file": "renderer/js/player.js",
+   "line": 802,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "pointermove 中 `if (dragging) seekFromEvent(e)`（L802）每次移动都写 video.currentTime，HLS 弱网下反复 seek 卡顿掉帧；只监听 pointerup（L805），丢失指针捕获（Alt+Tab/切窗）后 dragging 恒 true，L960 条件使控制条此后永不自动隐藏。",
+   "suggestion": "拖拽中只更新 UI 与 tip，pointerup 一次性 seek；补 pointercancel/lostpointercapture 复位 dragging；pgTip 在 0%/100% 处 clamp 防溢出。",
+   "src": "player"
+  },
+  {
+   "title": "视频暂停时弹幕仍继续滚动，与画面失同步",
+   "file": "renderer/js/danmu.js",
+   "line": 74,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "rAF 循环（L70-78）仅判 `if (!this.enabled) return`，未监听 video pause/play；_advance（L200-213）持续推进滚动 x 坐标、静止弹幕照常计时消失——暂停画面上弹幕仍在穿屏，观感不同步。",
+   "suggestion": "循环内加 `if (this.video.paused) { this.lastTick = now; return; }` 暂停推进，或监听 pause/play 事件；ended 时 clearActive。",
+   "src": "player"
+  },
+  {
+   "title": "弹幕逐帧写 style.left 强制重排，will-change 声明无效浪费",
+   "file": "renderer/js/danmu.js",
+   "line": 207,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "_advance 每帧对在屏节点（上限 90，L114）逐个写 style.left（L207）触发 layout+paint；player.css L48 `will-change: transform, left` 又对全部弹幕节点常驻提升层，显存与合成开销双倍浪费。",
+   "suggestion": "spawn 时定 top，每帧只写 `transform: translate3d(x,0,0)` 走合成器；去掉 will-change（transform 本身已提升）；按分辨率把上限降到 ~60。",
+   "src": "player"
+  },
+  {
+   "title": "音量每次开窗强制 0.9，倍速键只读不写等于死设置",
+   "file": "renderer/js/player.js",
+   "line": 1149,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "bootstrap L1149 硬编码 `setVolume(0.9)`，音量不落盘，重开窗口/新窗口全部重置；倍速 L875 读 `tvbox_player_rate` 但全项目无任何写入（store.js L15 定义后从未使用），是只读死键，两处用户偏好均丢失。",
+   "suggestion": "音量/倍速变化时写 localStorage，bootstrap 读取回填；静音恢复改记忆最近非零音量而非固定 0.8（L861）。",
+   "src": "player"
+  },
+  {
+   "title": ".cbtn 无按压与键盘焦点反馈，点击手感缺失",
+   "file": "renderer/css/player.css",
+   "line": 162,
+   "severity": "medium",
+   "category": "ux",
+   "detail": ".cbtn 只有 :hover（L162）与 .active 变色，无 :active 按压缩放/亮度反馈，也无 :focus-visible；theme.css 的 .btn（L226）有 `transform: scale(0.97)`，同一应用两种按钮手感割裂，控制条点击缺乏\"按下\"确认感。",
+   "suggestion": "加 `.cbtn:active { transform: scale(0.9); background: rgba(255,255,255,0.18) }` 与 `.cbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }`。",
+   "src": "player"
+  },
+  {
+   "title": "缺少 MediaSession 集成，Windows 媒体键与 SMTC 失效",
+   "file": "renderer/js/player.js",
+   "line": 748,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "全文无 navigator.mediaSession（grep 确认）：键盘/耳机的 Windows 媒体键、任务栏悬停控制、Win11 系统音量浮层（SMTC）都无法控制播放，也看不到正在播放的片名，桌面播放器的基本预期落空。",
+   "suggestion": "canplay 后设置 mediaSession.metadata（title/artist/artwork 用海报），绑定 play/pause/seekbackward/seekforward/previoustrack/nexttrack action 即可接入系统媒体控制。",
+   "src": "player"
+  },
+  {
+   "title": "视频单击/双击冲突：双击全屏前有暂停闪烁，关菜单误触播放",
+   "file": "renderer/js/player.js",
+   "line": 950,
+   "severity": "low",
+   "category": "ux",
+   "detail": "L950 click 直接 togglePlay、L951 dblclick 切全屏：双击会先触发两次 click（暂停又恢复，画面闪烁）再进全屏；且 mousedown 关菜单（L573-575）与 click 播放叠加——点视频关弹层时还会误切换播放状态。",
+   "suggestion": "click 用约 250ms 定时器延迟触发，dblclick 到来即取消；首次点击若菜单开着则只关菜单不改播放态。",
+   "src": "player"
+  },
+  {
+   "title": "字幕无可调样式与延时同步，依赖浏览器默认渲染",
+   "file": "renderer/js/player.js",
+   "line": 458,
+   "severity": "low",
+   "category": "ux",
+   "detail": "字幕走原生 <track>（L453-458），player.css 无任何 ::cue 定制，字号/描边/边距不可调；也无 ±延时同步（追番看外挂字幕的刚需），与弹幕已有的字号/透明度配置形成明显落差。",
+   "suggestion": "加 ::cue 兜底样式；字幕菜单提供字号三档与 ±0.5s 延时（整体偏移 cue 时间后重建 VTT blob 即可）。",
+   "src": "player"
+  },
+  {
+   "title": "隐藏的控制条仍可 Tab 聚焦，形成隐形焦点路径",
+   "file": "renderer/css/player.css",
+   "line": 102,
+   "severity": "low",
+   "category": "a11y",
+   "detail": ".ctrls.away（L102）仅 opacity:0 + pointer-events:none，内部按钮仍可键盘聚焦，Tab 会在不可见控件间跳跃；vol-slider 宽 0 透明（L176-183）同样可聚焦，滑条不可见时方向键却改音量，行为难以理解。",
+   "suggestion": "away 态追加 visibility:hidden（配 transition-delay 0.25s 保留淡出）；vol-slider 未展开时设 tabindex=-1 或 inert。",
+   "src": "player"
+  },
+  {
+   "title": "外挂字幕并发加载竞态，最终显示哪条不确定",
+   "file": "renderer/js/player.js",
+   "line": 498,
+   "severity": "low",
+   "category": "code-quality",
+   "detail": "loadExternalSubTracks（L497-501）对 slice(0,4) 并发 forEach，每个 applySubtitle 都会 clearSubTracks 再挂自己的轨（L450），完成顺序不定，最终字幕是随机最后完成者，且连续弹多次 OSD。",
+   "suggestion": "串行加载或仅自动应用第一条、其余写入字幕菜单供手动切换；OSD 合并为\"检测到 N 条外挂字幕\"。",
+   "src": "player"
+  },
+  {
+   "title": "toast 固定底部居中，与控制条/进度条互相遮挡",
+   "file": "renderer/css/theme.css",
+   "line": 497,
+   "severity": "low",
+   "category": "design",
+   "detail": "#toastHost 固定 bottom:26px 居中（L497-498），播放器窗口里恰好压在 ctrl-row 与进度条上方；收藏提示、\"切换到线路：X\"等容灾 toast 会盖住用户正在拖动的进度条与按钮。",
+   "suggestion": "在 player.css 覆写 toastHost 至顶部居中（top: calc(var(--tbh) + 12px)），或播放器内提示统一走左上 OSD 通道。",
+   "src": "player"
+  },
+  {
+   "title": "死代码与恒真条件残留",
+   "file": "renderer/js/player.js",
+   "line": 405,
+   "severity": "low",
+   "category": "code-quality",
+   "detail": "switchAudioTrack L363 变量 sep 声明后未用；toVTT L405 `/，|,/.test(...) !== undefined` 恒为真，分支实义只剩 /-->/；fail() L292 与 L310 两处 epIdx 计算后从未使用，读者易误判换线逻辑。",
+   "suggestion": "删除 sep/epIdx 死变量；L405 简化为 `if (/-->/.test(text))`，让 SRT 分支条件与实义一致。",
+   "src": "player"
+  },
+  {
+   "title": "蜗牛验证码登录永远提交旧密码而非输入框当前值",
+   "file": "renderer/js/settings.js",
+   "line": 182,
+   "severity": "medium",
+   "category": "code-quality",
+   "detail": "180-184行 login 请求 password: creds.password || '' 只取打开弹窗时的快照；用户在密码框改值后没先点字段级\"保存\"，点\"登录\"仍提交旧密码/空密码，报错也不指向原因。account 还靠 $(\"#provBody input[placeholder='输入账号']\") DOM 兜底，同样脆弱。",
+   "suggestion": "与字段行共用同一 input 引用，提交时读当前输入值，登录成功后再落库。",
+   "src": "settings"
+  },
+  {
+   "title": "站源拖拽无落点指示，拖动名称还会选中文字",
+   "file": "renderer/js/settings.js",
+   "line": 409,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "408行 dragover 只 preventDefault，无插入线/目标行高亮，drop(409-417)按悬停行索引直接插入，长列表里无法预判落点；site-row 未设 user-select:none（settings.css:91-100），按住名称拖动常变成选中文本。",
+   "suggestion": "dragover 时给目标行加 .drop-above/.drop-below 类画插入线；行加 user-select:none，仅 ⠿ 柄 setDragImage 触发。",
+   "src": "settings"
+  },
+  {
+   "title": "站源排序/启停未保存即切 Tab 静默丢失",
+   "file": "renderer/js/settings.js",
+   "line": 32,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "勾选(398)与拖拽(412-415)只改内存 sitesCache，需手动点\"保存排序/启停\"(427)；但 gotoTab:32 每次进 sites 页都 refreshSites() 用服务端数据覆盖缓存，未保存的调整无任何警告丢失，也无 dirty 标记。",
+   "suggestion": "维护 dirty 标志，卡片头显示\"未保存\"徽标并高亮保存按钮；切出页签时提示保存或暂存草稿。",
+   "src": "settings"
+  },
+  {
+   "title": "每次排序全量重渲染且列表滚动位置重置到顶",
+   "file": "renderer/js/settings.js",
+   "line": 392,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "renderSiteRows 每次 host.innerHTML='' 重建全部行，#siteList 是 max-height:460px 滚动容器（settings.css:90），内容清空后 scrollTop 归零——底部行点 ▼(421-426)后视口跳回顶部；94 内置站+社区源数百行时每次移动都 O(n) 重建。",
+   "suggestion": "▲▼ 只用 insertBefore 换两行 DOM，拖拽后恢复 scrollTop；超长列表再加虚拟化。",
+   "src": "settings"
+  },
+  {
+   "title": "网盘弹窗不支持 Esc 和遮罩点击关闭，与主界面不一致",
+   "file": "renderer/js/settings.js",
+   "line": 221,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "ui.js:51 提供 bindOverlayClose（app.js:401/548 的弹窗都在用），provOverlay 未绑定，也无 keydown Escape 处理，只能点右上 ✕ 或底部\"完成\"，与主界面弹窗交互模型不一致。",
+   "suggestion": "bindOverlayClose($('#provOverlay'), 停止轮询) 并补 Escape 关闭，关闭回调里 clearTimeout(qrTimer)。",
+   "src": "settings"
+  },
+  {
+   "title": "短信验证码可无限连点，无倒计时无手机号校验",
+   "file": "renderer/js/settings.js",
+   "line": 312,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "\"发送验证码\"按钮不禁用、无 60s 倒计时，手机号无格式校验（pan189/guangya/thunder/new139 四流程共用），连点会重复触发运营商短信扣费。",
+   "suggestion": "点击后禁用并倒计时读秒；手机号做宽松正则校验，为空直接 toast 拦截。",
+   "src": "settings"
+  },
+  {
+   "title": "WebDAV 测试/备份/恢复无 loading 态可连点，fetch 无超时",
+   "file": "renderer/js/settings.js",
+   "line": 755,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "测试/备份/恢复(755-771)均为网络请求，按钮无 disabled/spinner，慢网可连点多次；api()(11-24)的 fetch 无超时（仅 /health:45 用了 AbortSignal.timeout），WebDAV 无响应时永久无反馈；refreshWebdav 空 catch(743) 导致后端不可用时表单空白无提示。",
+   "suggestion": "请求期间按钮 disabled+文案换\"连接中…\"；fetch 加 AbortSignal.timeout(10s)；refreshWebdav 失败时展示错误条。",
+   "src": "settings"
+  },
+  {
+   "title": "开机自启开关失败不回滚且必弹成功提示",
+   "file": "renderer/js/settings.js",
+   "line": 607,
+   "severity": "medium",
+   "category": "code-quality",
+   "detail": "607-614 await setLoginItem 无 try/catch，reject 时 unhandled rejection、开关 class 已切但实际未生效且照常 toast 成功；同文件 swTranscode(484-488) 失败会回滚 class，标准不一。",
+   "suggestion": "包 try/catch，失败时 toggle 回原状态并 toast 错误，与 swTranscode 对齐。",
+   "src": "settings"
+  },
+  {
+   "title": "设置页零响应式断点，窄窗口下弹窗表单溢出",
+   "file": "renderer/css/settings.css",
+   "line": 187,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "settings.css 全文件无 @media；s-nav 固定 190px(10-19)不可折叠；.pv-form-row(187-188) label 固定110px+input+两按钮单行不换行，600px 弹窗窄窗口下溢出；宽度全靠内联 style（settings.html:59,66,142-146 的 width:200/320px）。",
+   "suggestion": "<860px 时 s-nav 收成图标列；.pv-form-row 允许 wrap 或纵向堆叠；内联宽度换成尺寸工具类。",
+   "src": "settings"
+  },
+  {
+   "title": "通用暗色仪表盘套路：渐变 logo 辉光 + 卡片悬浮",
+   "file": "renderer/css/settings.css",
+   "line": 163,
+   "severity": "medium",
+   "category": "design",
+   "detail": "about-logo(163-171) 渐变方块+0 10px 30px 紫色辉光，prov-card:hover(74-76) translateY(-2px) 上浮，s-tab.active 紫底高亮——\"暗底+紫渐变+辉光+悬浮\"模板脸谱与主界面重复出现，是去 AI 味要拆的核心特征。",
+   "suggestion": "logo 改单色字标去 glow；hover 用边框增亮替代位移；active Tab 复用主界面 nav-item::before 的 3px 指示条语言（theme.css:156-162）。",
+   "src": "settings"
+  },
+  {
+   "title": "▲▼ 微按钮命中区过小且无按压反馈",
+   "file": "renderer/css/settings.css",
+   "line": 118,
+   "severity": "medium",
+   "category": "ux",
+   "detail": ".prio-btn padding 2px 5px、font-size 11px(118-121)，实际命中约 17×20px 低于 24×24 下限；站源行(402-404)与优先级 chip(456-466)高频使用，长列表连点易误触相邻按钮且无按压反馈。",
+   "suggestion": "最小 24×24 命中区（padding 4px 8px 或 ::before 扩展），hover 加底色、active 加 scale 反馈。",
+   "src": "settings"
+  },
+  {
+   "title": "布尔控件三套并存：switch / 原生 checkbox / 徽标按钮",
+   "file": "renderer/settings.html",
+   "line": 120,
+   "severity": "medium",
+   "category": "design",
+   "detail": "同页\"应用设置\"用自定义 .switch（theme.css:303），日志自动刷新(119-121)与站源启用(settings.js:398)用原生 checkbox 只染 accent-color，Emby 默认又是 primary 按钮切换（522-525 ✓默认/设默认）——三套布尔交互心智并存。",
+   "suggestion": "行级设置统一 .switch；列表行内勾选保留 checkbox 但共用 accent 规范；Emby 默认改单选高亮。",
+   "src": "settings"
+  },
+  {
+   "title": "开关与网盘卡片完全不可键盘操作",
+   "file": "renderer/css/settings.css",
+   "line": 68,
+   "severity": "medium",
+   "category": "a11y",
+   "detail": ".switch 是无 role/tabindex 的 div（theme.css:303-322），prov-card 用 div onclick（settings.js:97、settings.css:68-79），Tab 键无法到达任何开关与网盘卡片，无 aria-checked/aria-label；另有 11px 低对比小字（settings.js:401,562）。",
+   "suggestion": "switch 加 role=\"switch\"+tabindex=0+空格切换；卡片改 button 或补 tabindex 与 Enter 触发。",
+   "src": "settings"
+  },
+  {
+   "title": "8 处危险操作用原生 confirm()，与应用弹窗风格割裂",
+   "file": "renderer/js/settings.js",
+   "line": 726,
+   "severity": "low",
+   "category": "design",
+   "detail": "8 处原生 confirm（213,356,361,434,569,726,752,768），Windows 系统对话框与毛玻璃 .modal（theme.css:467）视觉断层，按钮无法标危险色；\"导入覆盖\"(726)\"云端恢复\"(768)这类高危操作与普通确认无层级差。",
+   "suggestion": "复用 openModal 做确认弹窗：danger 主按钮+次按钮+高危红字说明，统一交互。",
+   "src": "settings"
+  },
+  {
+   "title": "标题栏服务状态灯只在加载时检测一次",
+   "file": "renderer/js/settings.js",
+   "line": 43,
+   "severity": "low",
+   "category": "ux",
+   "detail": "pollSvc IIFE 只在页面加载时 fetch 一次 /health，无重试；backend-bridge utilityProcess 慢启动时红点一直不翻绿，只能刷新页面。",
+   "suggestion": "失败时以 5-10s 间隔重试、成功后放慢至 60s；dot 加 title 文案说明。",
+   "src": "settings"
+  },
+  {
+   "title": "日志查看器每 15s 强制拽回底部",
+   "file": "renderer/js/settings.js",
+   "line": 678,
+   "severity": "low",
+   "category": "ux",
+   "detail": "refreshEngineLog 无条件 view.scrollTop = view.scrollHeight(678)；697行定时器在 tab-app 激活时每 15s 刷新，用户向上翻阅历史日志会被反复拉回底部。",
+   "suggestion": "刷新前若 scrollTop+clientHeight ≥ scrollHeight-4 才跟随滚底，否则保持当前位置。",
+   "src": "settings"
+  },
+  {
+   "title": "Emby 表单静默自动保存，与站源页显式保存心智冲突",
+   "file": "renderer/js/settings.js",
+   "line": 544,
+   "severity": "low",
+   "category": "ux",
+   "detail": "document change 监听(544-548)对 .emby-row 任意 change 全量 PUT /emby/config 且空 catch 无任何反馈；同页站源列表却是\"手动点保存\"模式，用户无从得知 Emby 改动已自动落库。",
+   "suggestion": "保存后行内淡出\"已保存\"提示；或统一改显式保存按钮，与站源页心智一致。",
+   "src": "settings"
+  },
+  {
+   "title": "光鸭短信 taskId 挂在 window 上跨弹窗残留",
+   "file": "renderer/js/settings.js",
+   "line": 327,
+   "severity": "low",
+   "category": "code-quality",
+   "detail": "window.__gyTaskId = r.taskId(327) 在 338 行登录时读取；重开弹窗或换手机号后旧 taskId 仍在，可能拿旧任务校验新验证码，失败且报错难懂。同函数里 loginHeadersHolder 就是正确的闭包写法。",
+   "suggestion": "与 loginHeadersHolder 同法，把 taskId 存进 buildSmsFlow 闭包内的 holder。",
+   "src": "settings"
+  },
+  {
+   "title": "导出 JSON 的 ObjectURL 从不释放",
+   "file": "renderer/js/settings.js",
+   "line": 716,
+   "severity": "low",
+   "category": "code-quality",
+   "detail": "713-716行导出配置：URL.createObjectURL 后 a.click() 未 revoke，blob 常驻内存直到页面关闭，多次导出会累积。",
+   "suggestion": "a.click() 后 setTimeout(() => URL.revokeObjectURL(href), 1000) 释放。",
+   "src": "settings"
+  },
+  {
+   "title": "8990~8999 全被占用时 startServer 的 Promise 永不 resolve，主进程卡死无窗口",
+   "file": "main/server.js",
+   "line": 681,
+   "severity": "medium",
+   "category": "architecture",
+   "detail": "server.js:681-682 仅 console.error 后 return，serverInfo._resolve(689) 永不调用；main.js:488 await startServer 之后才建窗口，用户双击后无窗口无提示静默挂死，只能靠停止.bat 清理。",
+   "suggestion": "失败分支调用 resolve/throw；main.js 捕获后用 dialog.showErrorBox 提示端口占用并指引运行停止.bat，而非永久等待。",
+   "src": "main-process"
+  },
+  {
+   "title": "网关全端点 CORS * 且页面无 CSP，本机任意网页可读取源配置与网盘 Cookie",
+   "file": "main/server.js",
+   "line": 429,
+   "severity": "medium",
+   "category": "security",
+   "detail": "所有端点（含 /api/config、/siteCookie、流代理）响应均带 Access-Control-Allow-Origin:*（server.js:429、489 等），页面又无 CSP；任何在用户浏览器里打开的网页都能 fetch 127.0.0.1:8990 读取站点配置/Cookie 或借机代理请求。",
+   "suggestion": "main 经 preload 注入随机 token，网关要求非 /api/stream 请求携带 X-TVBox-Token 头校验；CSP 交由渲染层 reviewer 一并补 meta。",
+   "src": "main-process"
+  },
+  {
+   "title": "后端引擎崩溃自启为固定 2 秒无退避无健康感知，9989 被占即无限循环",
+   "file": "main/backend-bridge.js",
+   "line": 72,
+   "severity": "medium",
+   "category": "architecture",
+   "detail": "backend-bridge.js:68-74 崩溃后固定 setTimeout 2s 重启，无上限无退避；9989 端口写死不重试，被残留进程占用即每 2 秒永久 spawn 循环；导出的 healthCheck/waitReady(91-109)全项目无人调用，UI 对引擎状态零感知。",
+   "suggestion": "加指数退避(2s→30s)与连续快速崩溃计数；把 waitReady/healthCheck 结果经 IPC 推给设置页显示引擎健康状态；端口复用网关的探测重试。",
+   "src": "main-process"
+  },
+  {
+   "title": "每次冷启动同步拉起 PowerShell 探测 GPU，慢机白损数秒",
+   "file": "main/main.js",
+   "line": 27,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "main.js:26-30 每次冷启动 execFileSync powershell Get-CimInstance 探测 PCI 显卡，timeout 6000ms 同步阻塞 app ready 之前；HDD/慢机首窗时间被拉长 1~6 秒，且结果基本不变。",
+   "suggestion": "首次探测后将 vendor/device 写入 appFlags.json，之后直接读缓存；可用 GPU 厂商串或每 30 天失效重探一次。",
+   "src": "main-process"
+  },
+  {
+   "title": "流代理无上游超时且无 keepAlive 连接池，HLS 分段握手开销大、挂死连接不回收",
+   "file": "main/server.js",
+   "line": 60,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "server.js:60-63 clientLib.request 既无 timeout 也未传 agent（默认无 keepAlive），一个 HLS 视频几十个分段每段重建 TCP+TLS；上游挂起时连接无限期悬挂直到播放器放弃，无 proxyReq.setTimeout 兜底。",
+   "suggestion": "模块级 new https.Agent({keepAlive:true,maxSockets:16}) 复用连接；请求加 timeout(如 15s)超时 destroy 并回 502，让播放器快速换线路。",
+   "src": "main-process"
+  },
+  {
+   "title": "响应缓存在请求热路径上同步读写文件且 JSON+base64 编码",
+   "file": "main/server.js",
+   "line": 310,
+   "severity": "low",
+   "category": "performance",
+   "detail": "writeRespCache(310) writeFileSync + base64（2MB 响应膨胀 33%），readRespCache(300) 每请求 readFileSync，均跑在主进程事件循环上，与窗口/托盘/IPC 抢占；pruneRespCache(315-337) 启动时同步 stat 最多 3000 文件。",
+   "suggestion": "改为二进制 .bin 落盘 + fs.promises 异步写；过期清理移到启动后 setTimeout 空闲执行。",
+   "src": "main-process"
+  },
+  {
+   "title": "fetch_source 跟随重定向无深度限制",
+   "file": "main/server.js",
+   "line": 264,
+   "severity": "low",
+   "category": "security",
+   "detail": "server.js:262-265 重定向无条件递归调用自身，不像 handleStreamProxy(65) 有 redirectDepth>=5 保护；A→B→A 的恶意/异常源可让网关请求无限循环。",
+   "suggestion": "给 handleFetchUrl 增加 depth 参数（复用 5 次上限），超限返回 502 redirect loop。",
+   "src": "main-process"
+  },
+  {
+   "title": "console.log 覆写对循环引用对象会抛异常，可致主进程崩溃",
+   "file": "main/main.js",
+   "line": 153,
+   "severity": "low",
+   "category": "code-quality",
+   "detail": "main.js:153-154 包装器里 JSON.stringify(x) 在 try 外，console.log 传入含循环引用的对象会抛未捕获 TypeError 直接带崩调用处；main.log 的轮转(148)是整段清空而非保留尾部。",
+   "suggestion": "map 内包 try{JSON.stringify(x)}catch{return '[unserializable]'}；轮转改为读尾部 200KB 重写，保留近期现场。",
+   "src": "main-process"
+  },
+  {
+   "title": "backend.log 只追加永不轮转，托盘常驻场景无限增长",
+   "file": "main/backend-bridge.js",
+   "line": 34,
+   "severity": "low",
+   "category": "code-quality",
+   "detail": "backend-bridge.js:34 createWriteStream flags:'a' 只增不减；应用默认关窗进托盘常驻(main.js:377-379)，引擎日志长期累积无上界，而 main.log 有 300KB 轻量轮转(main.js:148)，两者策略不一致。",
+   "suggestion": "写入前 stat 超过阈值(如 5MB)则截断或 rename 轮转保留 1 份历史；app:read-log 已有 200KB 截断展示可沿用。",
+   "src": "main-process"
+  },
+  {
+   "title": "audio_track 改写路径单请求最多缓冲 16MB 后一次性写回",
+   "file": "main/server.js",
+   "line": 180,
+   "severity": "low",
+   "category": "performance",
+   "detail": "server.js:156-187 音轨交换路径 initialChunks 累积至 targetScanBytes（moov 场景上限 16MB，180 行），随后 199 行 res.write(modified) 单次写回大 Buffer；多播放器窗口并发时峰值 N×16MB，且 mp4 无 moov 在头部时探测浪费带宽。",
+   "suggestion": "大 Buffer 分片写回并复用背压逻辑；探测失败/超限尽早放行透传，避免白拉 8~16MB。",
+   "src": "main-process"
+  },
+  {
+   "title": "asar:false 致全部源码明文铺开，体积与扫描开销增大",
+   "file": "package.json",
+   "line": 24,
+   "severity": "low",
+   "category": "architecture",
+   "detail": "package.json:24 asar:false 使 backend/index.js(约1.5万行)、lib/、drpy-corpus/(约280个JS源)在 resources/app 全明文：源码裸露、易被篡改、杀软全量扫描拖慢首启；backend-bridge.js:24-27 注释表明 ELECTRON_RUN_AS_NODE 按 asar 路径加载可行。",
+   "suggestion": "试开 asar:true 观察 spawn 与静态服务路径；异常再 asarUnpack:['backend/**','lib/**','drpy-corpus/**']，兼顾体积与启动 IO。",
+   "src": "main-process"
+  },
+  {
+   "title": "未设 permission 请求处理器与 AppUserModelID",
+   "file": "main/main.js",
+   "line": 249,
+   "severity": "low",
+   "category": "security",
+   "detail": "全项目无 setPermissionRequestHandler（grep 证实），media/通知等权限请求走默认行为；也未调用 setAppUserModelId，main.js:249 托盘 displayBalloon 在打包后可能不与任务栏图标正确归组，首次托盘提示体验打折。",
+   "suggestion": "ready 后 app.setAppUserModelId(app.isPackaged?'com.tvbox.win':process.execPath)；session.defaultSession.setPermissionRequestHandler 默认拒绝、仅放行 media。",
+   "src": "main-process"
+  },
+  {
+   "title": "内嵌jsjiami.com.v7商业混淆代码块，不可审计",
+   "file": "backend/index.js",
+   "line": 14981,
+   "severity": "medium",
+   "category": "security",
+   "detail": "14981行 var ZZ0=\"jsjiami.com.v7\" 后接字符串阵列混淆IIFE（parseInt(T(608,\"eEa&\"))式解码），两处标记。该块在本机运行且可访问网盘凭证与全部请求，用户无法审计其行为。",
+   "suggestion": "混淆块要么开源还原、要么隔离为显式可选插件并注明来源；至少在README披露其功能范围。",
+   "src": "backend-1"
+  },
+  {
+   "title": "/imageProxy 无SSRF防护且允许任意请求头注入",
+   "file": "backend/index.js",
+   "line": 13684,
+   "severity": "medium",
+   "category": "security",
+   "detail": "handler cY0：await t0.get(decodeURIComponent(url),{headers:{…JSON.parse(customHeaders)}})，无内网IP/协议过滤、customHeaders原样并入请求头；豆瓣封面（485行）等被大量改写为该端点，可探测内网服务并注入Host/Cookie等头。",
+   "suggestion": "解析目标IP后拒绝127/8/10/172.16-31/192.168/169.254/::1及非http(s)协议；customHeaders仅放行Referer/User-Agent白名单键。",
+   "src": "backend-1"
+  },
+  {
+   "title": "JSON DB每次写入全量重写且非原子",
+   "file": "backend/index.js",
+   "line": 468,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "async save(){…writeFile(this.file,JSON.stringify(this.data,null,2))}，任一db.set（收藏、站点开关、凭证保存）都全量序列化重写；无防抖、无tmp+rename原子写，进程崩溃在写入中途会损坏整库。",
+   "suggestion": "写入防抖合并；临时文件写完再rename保证原子；大对象（收藏/记录）拆分存储，或改用已内联的SQLite。",
+   "src": "backend-1"
+  },
+  {
+   "title": "Bangumi-Data用同步IO加载并整库重写，阻塞事件循环",
+   "file": "backend/index.js",
+   "line": 591,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "591行 JSON.parse(readFileSync(n)) 后紧跟 writeFileSync(n,JSON.stringify(Lo)) 整库重写（代码自带内存占用/耗时日志自证其重），多MB同步读写阻塞事件循环，启动与自愈期间所有请求卡顿。",
+   "suggestion": "改 fs.promises 读写；_flatText只补一次并落盘，避免每次启动判断后立即重写。",
+   "src": "backend-1"
+  },
+  {
+   "title": "hanjutv弹幕按axis窗口串行分页，单集最多240次请求",
+   "file": "backend/index.js",
+   "line": 607,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "607行 for(let l of this.danmuHosts){…for(;g<A8&&v<w;){let T=await R0(…)}}，单集最坏240次串行请求（每次timeout 10s）；多处站点适配器还有 for(let x of arr){…await…} 的详情/目录串行循环。",
+   "suggestion": "axis窗口分片改为有限并发（4-8）拉取后按序合并；详情循环改Promise.allSettled+并发上限，并加总耗时预算。",
+   "src": "backend-1"
+  },
+  {
+   "title": "用户配置原文直拼正则，ReDoS与静默失效风险",
+   "file": "backend/index.js",
+   "line": 427,
+   "severity": "medium",
+   "category": "code-quality",
+   "detail": "第427行 new RegExp(`^(.*?)(?:${t})(.*?)$`,\"i\")（EPISODE_TITLE_FILTER，两处），用户过滤规则原文进正则：嵌套量词可造成灾难回溯挂起匹配管线；非法正则被catch吞掉静默回退默认。",
+   "suggestion": "对用户输入做正则元字符转义，或编译前校验+超时保护；编译失败时warn日志并提示用户。",
+   "src": "backend-1"
+  },
+  {
+   "title": "无进程级异常兜底，约138处静默吞错",
+   "file": "backend/index.js",
+   "line": 1,
+   "severity": "medium",
+   "category": "code-quality",
+   "detail": "全文grep为0个 process.on(\"unhandledRejection\"/\"uncaughtException\")；另有108处 catch{} + 26处 .catch(()=>{}) 空吞。Node15+下未处理拒绝直接杀死后端进程（靠bridge重启），站点故障无日志难排查。",
+   "suggestion": "启动时注册rejection兜底并记日志；空catch至少补U(\"warn\",…)；适配器错误统一走notifyProviderError通道。",
+   "src": "backend-1"
+  },
+  {
+   "title": "硬编码第三方密钥与RSA私钥散落压缩代码",
+   "file": "backend/index.js",
+   "line": 588,
+   "severity": "low",
+   "category": "security",
+   "detail": "豆瓣frodo apikey=0ac44ae016490db2204ce0a042db2916（588行两处）、RSA私钥块（518-532行，供privateDecrypt）、夸克/115/guazi app密钥（533行区）硬编码且埋在压缩代码中，密钥失效只能整包发版。",
+   "suggestion": "密钥集中到可配置常量区并注明来源/更新方式，便于失效时热替换而非重新打包。",
+   "src": "backend-1"
+  },
+  {
+   "title": "内嵌管理页与渲染层双设计体系割裂，常驻动画偏\"AI味\"",
+   "file": "backend/index.js",
+   "line": 612,
+   "severity": "low",
+   "category": "design",
+   "detail": "612-5450行内嵌配置页自成一套（8套动漫主题shinyo/sakura/tianyi/hatsune/sakuragi/violet/amber/lavender+暗色），与渲染层theme.css靛紫渐变风格无关；headerShimmer 4s循环、badge-breathe、弹幕漂浮等常驻动画堆叠（966-983行有reduced-motion兜底），观感偏模板化。",
+   "suggestion": "两套管理页与主界面共用theme.css令牌（色彩/圆角/动效时长）；砍掉常驻shimmer/breathe，仅保留悬停与点击反馈类微动效。",
+   "src": "backend-1"
+  },
+  {
+   "title": "默认token 87654321时api/v2等路径免鉴权直通，管理接口裸奔；管理页注入currentToken且CORS通配",
+   "file": "backend/index.js",
+   "line": 13512,
+   "severity": "medium",
+   "category": "security",
+   "detail": "iY0 中 v=rr.token===\"87654321\" 时 g=[api,v1,v2,search,match,comment…] 首段直接放行，/api/env/set、/api/cookie/save 等无二次校验；ARe() 在 GET / 时 .replace(\"globals.currentToken\",…) 注入令牌且响应带 Access-Control-Allow-Origin:*。",
+   "suggestion": "内嵌部署启动时生成随机 TOKEN 并随机 admin token；管理类 API 一律要求显式 token 段；页面不内嵌令牌。",
+   "src": "backend-2"
+  },
+  {
+   "title": "/imageProxy是任意URL的SSF代理：无私网拦截、跟随5跳重定向",
+   "file": "backend/index.js",
+   "line": 13684,
+   "severity": "medium",
+   "category": "security",
+   "detail": "cY0 对 decodeURIComponent(n) 直接 t0.get(url,{maxRedirects:5})，仅以 content-type image/* 作门槛；可探测内网服务与读取内网图片资源，配合网关 /api/imageProxy 对本机暴露。",
+   "suggestion": "解析目标 DNS 后拒绝私网/回环/链路本地地址；限制协议为 http(s) 并设响应大小上限。",
+   "src": "backend-2"
+  },
+  {
+   "title": "扫码二维码与favicon/logo依赖第三方服务，登录上下文外泄",
+   "file": "backend/index.js",
+   "line": 11908,
+   "severity": "medium",
+   "category": "security",
+   "detail": "startBilibiliQRLogin 用 <img src=\"https://api.qrserver.com/v1/create-qr-code/?data=…\"> 生成二维码，把 B 站登录 URL 送往外站；yz0 页 favicon/logo 走 i.mji.rip，断网或图床失效即破相，且每次打开管理页向第三方发起请求。",
+   "suggestion": "改用项目已打包的 qrcode 库本地生成（配置中心 b8r 已是本地生成）；图标内联为 data URI。",
+   "src": "backend-2"
+  },
+  {
+   "title": "主路由iY0每请求串行装载多级缓存并打3条info日志，弹幕高频路径开销大",
+   "file": "backend/index.js",
+   "line": 13512,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "iY0 在路由分发前 await K5e(l)，node 平台再串行 d8e/judgeLocalRedisValid/f8e/Q5e/getLocalRedisCaches；每请求固定 U(\"info\") 三条（url/path/client ip），POST 还 clone+JSON.parse 记账，热路径开销与日志噪音大。",
+   "suggestion": "缓存装载移到启动与写路径；请求日志合并为一条且支持级别开关；记账解析仅对需展示的接口启用。",
+   "src": "backend-2"
+  },
+  {
+   "title": "推送弹幕恒报\"推送成功\"：no-cors响应不可读却按成功提示",
+   "file": "backend/index.js",
+   "line": 8973,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "pushDanmu 用 fetch(pushUrl+…,{mode:'no-cors'})，opaque 响应无法判读成败，只要不断网就 customAlert('弹幕推送成功！')，用户以为送达实则可能 4xx/5xx。",
+   "suggestion": "经后端代理请求可读响应码；或文案改为\"已发送推送请求\"并对超时/失败给出区分提示。",
+   "src": "backend-2"
+  },
+  {
+   "title": "部署状态轮询失败分支永不退出：500ms死循环+假进度重置",
+   "file": "backend/index.js",
+   "line": 9601,
+   "severity": "medium",
+   "category": "ux",
+   "detail": "checkDeploymentStatus setInterval 500ms（注释写\"每5秒\"）只在 response.ok 时 clearInterval，服务持续失败则永久轮询；simulateDeployProcess 进度到 100 后重置为 10 再停止，固定 delay 步骤与真实部署状态无关。",
+   "suggestion": "加最大尝试次数与超时兜底隐藏遮罩；间隔改真实值；进度条只反映已确认的阶段。",
+   "src": "backend-2"
+  },
+  {
+   "title": "推送弹幕区模板未转义直插animeTitle/pushUrl/episodeTitle",
+   "file": "backend/index.js",
+   "line": 8842,
+   "severity": "medium",
+   "category": "code-quality",
+   "detail": "displayAnimeListForPush/displayEpisodeListForPush 直接 ${anime.animeTitle}、${pushUrl} 进 HTML 与 onclick（同文件 displayManualAnimeList 均已 escapeHtml/inlineJsString），搜索结果来自上游弹幕源，源侧标题可注入属性/脚本。",
+   "suggestion": "与手动匹配区共用 escapeHtml 与 inlineJsString；onclick 改为 data-* + 事件委托。",
+   "src": "backend-2"
+  },
+  {
+   "title": "双引擎单体打包：~7500行内嵌5段CSS、9段JS、3个完整HTML页面字符串",
+   "file": "backend/index.js",
+   "line": 12943,
+   "severity": "medium",
+   "category": "architecture",
+   "detail": "12943-13511 的 yz0 是一整页 HTML 内嵌 5 个 CSS 字符串变量(nz0/iz0/az0/oz0/sz0)与 9 段 JS(cz0…gz0)；13685 起又是配置中心 bAr 整页 HTML。无 source map、无法 lint/单测，改一处样式要在 1.5 万行里找字符串变量。",
+   "suggestion": "把两个管理页拆为独立静态文件由网关托管，backend/index.js 仅保留引擎与 API；或 esbuild 时用外置资源。",
+   "src": "backend-2"
+  },
+  {
+   "title": "三套内嵌管理页视觉体系互不一致且全内联事件，无CSP",
+   "file": "backend/index.js",
+   "line": 12943,
+   "severity": "medium",
+   "category": "design",
+   "detail": "LogVar 管理页(12943)是紫渐变+8 套二次元主题；配置中心 bAr(13685) 是金/蓝科技风；公共弹幕搜索 J3r(13513) 又是深蓝+绿金。均大量内联 onclick 与 style=\"…\"，无法施加 CSP，也是 XSS 面扩大的根因。",
+   "suggestion": "统一抽一份设计令牌与按钮/弹窗组件；去掉内联事件改事件委托；为管理页补 CSP 头。",
+   "src": "backend-2"
+  },
+  {
+   "title": "推送区搜索无竞态保护且依赖隐式全局event.target",
+   "file": "backend/index.js",
+   "line": 8781,
+   "severity": "low",
+   "category": "code-quality",
+   "detail": "searchAnimeForPush(8781) 连续搜索无 requestId 失效检查（manualSearchAnime 有完整机制）；pushDanmu 内 const pushButton = event.target 依赖隐式全局 event，严格模式/参数化调用即失效。",
+   "suggestion": "复用 startDanmuFlowButtonLoading 模式；pushDanmu 显式接收按钮元素参数。",
+   "src": "backend-2"
+  },
+  {
+   "title": "交互反馈不一致：原生confirm与customConfirm混用，editEnv按钮loading形同虚设",
+   "file": "backend/index.js",
+   "line": 12906,
+   "severity": "low",
+   "category": "ux",
+   "detail": "deleteLocalDanmu 用原生 confirm('确认删除这个弹幕文件？')，与全站 customConfirm 风格割裂；editEnv 中按钮先设 spinner 又在同步末尾立即恢复，loading 毫无可见期。",
+   "suggestion": "统一走 customConfirm；editEnv 去掉伪 loading 或移到弹窗渲染后的异步回调恢复。",
+   "src": "backend-2"
+  },
+  {
+   "title": "网盘凭据（夸克cookie、UC token/refreshToken、迅雷deviceSign、瓜子token）明文落盘",
+   "file": "wexfnwconfig.json",
+   "line": 871,
+   "severity": "medium",
+   "category": "security",
+   "detail": "顶层 pan.quark.cookie(872行)、pan.uc.token/refreshToken(880-881行)、pan.thunder、guazi.auth 全为明文，且与沙箱逃逸漏洞叠加后可被任意爬虫源直接读取——等于把网盘账号交给第三方源。",
+   "suggestion": "用 Electron safeStorage（DPAPI）加密 pan.*/guazi.* 敏感字段，启动时解密到内存；文件里只存密文。",
+   "src": "lib-and-data"
+  },
+  {
+   "title": "CORS全开+任意URL代理端点，本机浏览器中的任意网页可用网关当SSRF跳板",
+   "file": "main/server.js",
+   "line": 511,
+   "severity": "medium",
+   "category": "security",
+   "detail": "网关虽只绑 127.0.0.1（server.js:696），但所有响应带 Access-Control-Allow-Origin:*（127、490-495行）。用户浏览器里打开的任意网页可向 localhost:8990 发 /api/fetch_source?url=http://192.168.x.x/... 并读取回包，成为穿透浏览器同源策略的内网侦察代理。",
+   "suggestion": "对非 renderer 来源校验 Origin 白名单（file:// 与本地页面），或给 URL 参数附启动时生成的本地 token；内网地址段默认拒绝。",
+   "src": "lib-and-data"
+  },
+  {
+   "title": "媒体轨嗅探无缓存且最坏拉取20-32MB，每次播放起播都重复付费",
+   "file": "lib/media-inspector.js",
+   "line": 334,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "每次起播 player.js:216 都触发 fetchMediaTracks→inspectMediaTracks，无任何结果缓存：512KB 首拉后，moov 截断时再拉最多 32MB（295-297行）、mdat 前置时拉 20MB（334行）、兜底再拉 8MB（344行）；331行还发一个结果即弃的 0-0 空范围请求。切集、重开、换线全重来。",
+   "suggestion": "按 url+headers 做 5 分钟内存 LRU 缓存；删掉 331 行死请求；Case B/C 的拉取上限降到 4-8MB 并带进度提前终止。",
+   "src": "lib-and-data"
+  },
+  {
+   "title": "pdfh/pdfa每次调用都整篇重新parseHtml，一次详情解析全文档5遍",
+   "file": "lib/ext-dom.js",
+   "line": 317,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "pdfh(317-325行)、pdfa(328-357行) 每次调用都 parseHtml 整个文档；RULE_ADAPTER 的 detail（ext-drpy-worker.js:471-475行）对同一 html 连做 pdfh/pd/pdfh/pdfa/pdfa 五次全量解析；pdfa 还先序列化成字符串供 pd 再次解析，成本翻倍。大页面详情页可达 MB 级解析×5。",
+   "suggestion": "提供 parse-once API：一次 parseHtml 得 root，后续选择器复用树；RULE_ADAPTER 内持 root 引用替换全部 pdfh(html,...) 调用。",
+   "src": "lib-and-data"
+  },
+  {
+   "title": "dispatchExtSpider._cache 结果缓存Map无淘汰机制，长期运行只增不减",
+   "file": "lib/ext-source-engine.js",
+   "line": 1812,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "1812-1828行只增不删：play/detail/search 每个唯一 key 写入整份结果对象（搜索列表可含200条含图URL），过期靠读取时判断、从不删除。桌面应用长期挂机+换源浏览，条目数千后是稳定的内存增长点。",
+   "suggestion": "定时器每 5 分钟清理过期项，并设上限（如 500 条）按写入时间淘汰；或改用带 maxsize 的简单 LRU。",
+   "src": "lib-and-data"
+  },
+  {
+   "title": "沙箱每次req()新建4MB SharedArrayBuffer，采集循环造成持续GC抖动",
+   "file": "lib/ext-drpy-worker.js",
+   "line": 48,
+   "severity": "medium",
+   "category": "performance",
+   "detail": "sandboxReq 每次调用 new SharedArrayBuffer(16+4MB) 再 Atomics.wait。爬虫翻页/循环采集场景一个源几十次 req() 就是几十次 4MB 分配，六并发槽位下主进程 GC 压力显著，而绝大多数响应只有几 KB。",
+   "suggestion": "按响应头 Content-Length 分级分配（如 64KB/1MB/4MB 三档池），或每 worker 复用一块 SAB，主线程写入前先协商长度。",
+   "src": "lib-and-data"
+  },
+  {
+   "title": "worker取数通道对响应体做无谓的UTF-8字符串往返，浪费内存且破坏二进制",
+   "file": "lib/ext-source-engine.js",
+   "line": 1504,
+   "severity": "low",
+   "category": "performance",
+   "detail": "1504行 Buffer.from(r.body.toString('utf8'),'utf8')：二进制响应（图片、加密流）经 UTF-8 往返即损坏且峰值内存翻倍；SAB 本是字节缓冲，无需字符串化。同时静默截断超 4MB 响应。",
+   "suggestion": "直接 new Uint8Array(msg.sab,16,len).set(r.body.subarray(0,len)) 按字节拷贝；截断时写错误标志让爬虫感知而非拿到残缺内容。",
+   "src": "lib-and-data"
+  },
+  {
+   "title": "backend.log append-only无轮转，长期使用无限增长",
+   "file": "main/backend-bridge.js",
+   "line": 34,
+   "severity": "low",
+   "category": "performance",
+   "detail": "backend-bridge.js:34 以 flags:'a' 管道 backend stdout/stderr 到 logs/backend.log，现 874KB 且只增不减；引擎 console 输出密集时（代理、重试日志）数月可达数百 MB，且无任何上限告警。",
+   "suggestion": "按大小轮转（如 5MB×3 份），或启动时若超阈值截断重写；顺带给 backend 日志加级别开关。",
+   "src": "lib-and-data"
+  },
+  {
+   "title": "resp_cache清理仅在网关启动时执行一次，长期运行的进程内不再清理",
+   "file": "main/server.js",
+   "line": 668,
+   "severity": "low",
+   "category": "performance",
+   "detail": "pruneRespCache（315-337行：7天mtime TTL+3000文件上限）只在 startServer 时调用一次（668行）。桌面应用常年不重启，缓存只在下次启动才被清理；写入还是请求路径上的 writeFileSync 同步IO。现 74 文件/2.9MB 尚轻，机制不完整。",
+   "suggestion": "每小时 setInterval 执行 prune；writeRespCache 改异步写入或队列合并落盘。",
+   "src": "lib-and-data"
+  },
+  {
+   "title": "所有外部源请求全局关闭TLS证书校验",
+   "file": "lib/ext-source-engine.js",
+   "line": 479,
+   "severity": "low",
+   "category": "security",
+   "detail": "httpRequest 对所有源站/爬虫请求统一 rejectUnauthorized:false，中间人可投毒站点配置与播放地址；注释无任何说明。对面向公网 CDN 的请求应默认校验。",
+   "suggestion": "默认严格校验，失败时对个别证书异常的老源站按域名白名单降级，并记录 warning。",
+   "src": "lib-and-data"
+  },
+  {
+   "title": "handleFetchUrl重定向递归跟随无上限，可被重定向环打成栈溢出",
+   "file": "main/server.js",
+   "line": 262,
+   "severity": "low",
+   "category": "security",
+   "detail": "262-264行对重定向 return resolve(fetchByteRange(...)) 无跳数上限，两个互相跳转的 URL 会无限递归直至栈溢出挂掉网关主进程；整个函数也没有超时之外的请求体大小限制之外的整体兜底。",
+   "suggestion": "加重定向计数（≤6 跳）；该端点本身建议限定供 Dex 桥使用并加 Origin 校验。",
+   "src": "lib-and-data"
+  }
+ ]
+}

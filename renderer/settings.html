@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TVBox Win · 设置中心</title>
+<link rel="icon" href="/assets/favicon.ico">
+<link rel="stylesheet" href="/css/theme.css">
+<link rel="stylesheet" href="/css/settings.css">
+</head>
+<body>
+
+<header class="titlebar" id="stb">
+  <div class="brand"><span class="logo">TV</span>设置中心</div>
+  <div class="tb-spacer"></div>
+  <div class="tb-status" id="svcDot"><span class="dot"></span></div>
+</header>
+
+<div class="s-layout">
+  <!-- Tab 侧栏 -->
+  <nav class="s-nav">
+    <button class="s-tab active" data-tab="pan">☁️ 网盘账号</button>
+    <button class="s-tab" data-tab="sites">🗂️ 站源与播放</button>
+    <button class="s-tab" data-tab="app">🖥️ 应用设置</button>
+    <button class="s-tab" data-tab="data">💾 数据备份</button>
+    <button class="s-tab" data-tab="about">ℹ️ 关于</button>
+  </nav>
+
+  <main class="s-main" id="sMain">
+    <!-- ============ 网盘账号 ============ -->
+    <section class="s-page active" id="tab-pan">
+      <div class="prov-grid" id="provGrid"></div>
+    </section>
+
+    <!-- ============ 站源与播放 ============ -->
+    <section class="s-page" id="tab-sites">
+      <div class="card">
+        <div class="card-head">
+          <h3>站源列表</h3>
+          <span class="muted" id="sitesCount"></span>
+          <div class="grow"></div>
+          <button class="btn sm" id="btnSitesReset">重置</button>
+          <button class="btn sm primary" id="btnSitesSave">保存排序/启停</button>
+        </div>
+        <div class="muted tip">拖拽行可排序；勾选框控制启用。顺序即站点输出顺序（type: 视频站 &lt;10 / 网盘 40-49）。</div>
+        <div class="site-list" id="siteList"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>网盘解析优先级</h3></div>
+        <div class="row wrap" id="panPriorityHost"></div>
+        <div class="muted tip">点击卡片上/下箭头调整顺序，"direct" 恒在末尾（直链兜底）。</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>播放与代理</h3></div>
+        <div class="setting-row"><span>极速转码线路（显示 UC 无限转码等）</span><div class="grow"></div><div class="switch" id="swTranscode"></div></div>
+        <div class="setting-row"><span>自动推送弹幕（后端匹配）</span><div class="grow"></div><div class="switch" id="swAutoDanmaku"></div></div>
+        <div class="setting-row">
+          <span>代理模式</span><div class="grow"></div>
+          <select class="input" id="selProxyMode" style="width:200px">
+            <option value="legacy">兼容模式（legacy）</option>
+            <option value="smart">优化模式（smart，带缓存）</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <span>直播转点播地址（LiveToVod）</span><div class="grow"></div>
+          <input class="input" id="inpLivetovod" style="width:320px" placeholder="http://…">
+          <button class="btn sm" id="btnLivetovodSave">保存</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Emby 服务器</h3><div class="grow"></div><button class="btn sm" id="btnEmbyAdd">＋ 添加服务器</button></div>
+        <div id="embyList"></div>
+      </div>
+    </section>
+
+    <!-- ============ 应用设置 ============ -->
+    <section class="s-page" id="tab-app">
+      <div class="card">
+        <div class="card-head">
+          <h3>TVBox 源配置管理</h3>
+          <span class="muted" style="font-size:12px">自动更新</span>
+          <select class="input" id="selSrcUpdate" style="width:130px">
+            <option value="0">关闭</option>
+            <option value="1">每 1 小时</option>
+            <option value="6">每 6 小时</option>
+            <option value="12">每 12 小时</option>
+            <option value="24">每 24 小时</option>
+          </select>
+        </div>
+        <div class="muted tip">源站点列表会缓存到本机（启动秒开、离线可用），并按上面的间隔自动更新。数据文件（含网盘 Cookie）保存在应用数据目录的 wexfnwconfig.json，可随时在「数据备份」页导出迁移。</div>
+        <div id="srcListHost"></div>
+        <div class="row" style="margin-top:12px">
+          <input class="input" id="appSrcName" placeholder="名称" style="width:160px">
+          <input class="input grow" id="appSrcUrl" placeholder="源地址（JSON 订阅 / .js.md5 / drpy-corpus://）">
+          <button class="btn primary" id="btnAppSrcAdd">添加</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>窗口与启动</h3></div>
+        <div class="setting-row"><span>开机自动启动</span><div class="grow"></div><div class="switch" id="swAutostart"></div></div>
+        <div class="setting-row"><span>关闭窗口时最小化到托盘<em class="muted" style="font-style:normal;font-size:12px">（默认开启，右键托盘图标可退出）</em></span><div class="grow"></div><div class="switch" id="swCloseTray"></div></div>
+        <div class="setting-row"><span>自动连播下一集</span><div class="grow"></div><div class="switch" id="swAutoNext"></div></div>
+        <div class="setting-row"><span>弹幕默认开启</span><div class="grow"></div><div class="switch" id="swDanmuOn"></div></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>服务状态</h3><div class="grow"></div><button class="btn sm" id="btnRefreshStatus">刷新</button></div>
+        <div id="statusHost" class="mono-note"></div>
+        <div class="row wrap" style="margin-top:12px">
+          <button class="btn sm" id="btnOpenDataDir">📁 打开数据目录</button>
+          <button class="btn sm" id="btnOpenLogDir">📄 打开日志目录</button>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <span class="muted" style="font-size:12px">引擎日志</span>
+          <select class="input" id="selLogFile" style="width:150px">
+            <option value="main">main.log（网关）</option>
+            <option value="backend">backend.log（引擎）</option>
+          </select>
+          <button class="btn sm" id="btnRefreshLog">刷新</button>
+          <label class="row" style="gap:6px;font-size:12px;cursor:pointer">
+            <input type="checkbox" id="ckLogAuto" style="accent-color:var(--accent)"> 自动刷新（5s）
+          </label>
+        </div>
+        <pre class="mono-note" id="engineLogView" style="max-height:260px;margin-top:10px">（暂无日志）</pre>
+      </div>
+    </section>
+
+    <!-- ============ 数据备份 ============ -->
+    <section class="s-page" id="tab-data">
+      <div class="card">
+        <div class="card-head"><h3>本地配置（KV 数据库）</h3></div>
+        <div class="row">
+          <button class="btn" id="btnDbExport">导出配置 JSON</button>
+          <button class="btn" id="btnDbDownload">下载 wexfnwconfig.json</button>
+          <label class="btn" for="dbImportFile">导入配置（覆盖）</label>
+          <input type="file" id="dbImportFile" accept=".json" hidden>
+        </div>
+        <div class="muted tip">导入将整体替换当前配置（含网盘 Cookie、站源开关等），请谨慎操作。TVBox Win 与原 TVBox_Web 的 wexfnwconfig.json 结构一致，可直接互导迁移。</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>WebDAV 云备份</h3></div>
+        <div class="row" style="margin-bottom:10px">
+          <input class="input grow" id="wdServer" placeholder="WebDAV 服务器（https://dav.example.com/dav）">
+        </div>
+        <div class="row" style="margin-bottom:10px">
+          <input class="input" id="wdUser" placeholder="用户名" style="width:200px">
+          <input class="input" id="wdPass" type="password" placeholder="密码" style="width:200px">
+        </div>
+        <div class="row">
+          <button class="btn" id="btnWdSave">保存配置</button>
+          <button class="btn" id="btnWdTest">测试连接</button>
+          <button class="btn primary" id="btnWdBackup">备份到云端</button>
+          <button class="btn danger" id="btnWdRestore">从云端恢复</button>
+          <button class="btn danger" id="btnWdDelete">删除云端配置</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>转存日志</h3><div class="grow"></div><button class="btn sm" id="btnLogsRefresh">刷新</button></div>
+        <div id="logsHost"></div>
+        <div id="logView" class="mono-note hidden"></div>
+      </div>
+    </section>
+
+    <!-- ============ 关于 ============ -->
+    <section class="s-page" id="tab-about">
+      <div class="card center-card">
+        <div class="about-logo">TV</div>
+        <h2>TVBox Win</h2>
+        <div class="muted" id="aboutVersion">v1.4.3</div>
+        <div class="about-desc">跨平台影视聚合播放器的 Windows 桌面版。内嵌双引擎：Node 爬虫宿主（94 个内置站）+ 外部 TVBox 源引擎（CMS / AppYs / drpy-js 沙箱），流代理支持音轨二进制改写与 M3U8 重写，弹幕引擎自动匹配。</div>
+        <div class="mono-note" id="aboutInfo"></div>
+        <div class="row" style="justify-content:center;margin-top:14px">
+          <span class="badge gray">服务仅监听本机，不对局域网开放</span>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 网盘详情抽屉 -->
+<div class="overlay" id="provOverlay">
+  <div class="modal" style="width:min(600px,calc(100vw - 48px))">
+    <div class="modal-head"><span id="provTitle">网盘配置</span><span class="spacer"></span>
+      <button class="icon-btn" id="btnProvClose">✕</button>
+    </div>
+    <div class="modal-body" id="provBody"></div>
+    <div class="modal-foot" id="provFoot"></div>
+  </div>
+</div>
+
+<script type="module" src="/js/settings.js"></script>
+</body>
+</html>

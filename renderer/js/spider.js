@@ -1,0 +1,92 @@
+/**
+ * TVBox Win — Spider 协议客户端
+ * 统一封装 init/home/category/detail/play/search 六动作，
+ * 以及线路/选集解析（vod_play_from / vod_play_url $$$ # $ 规范）。
+ */
+
+export function safeFetchJson(url, postData, timeoutMs = 60000, signal = null) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  if (signal) signal.addEventListener('abort', () => ctl.abort(), { once: true });
+  const opts = { method: postData ? 'POST' : 'GET', signal: ctl.signal, headers: {} };
+  if (postData) {
+    opts.headers['content-type'] = 'application/json';
+    opts.body = JSON.stringify(postData);
+  }
+  return fetch(url, opts)
+    .then(async (r) => {
+      const text = await r.text();
+      if (!text) return { list: [], class: [] };
+      try { return JSON.parse(text); } catch (e) { return { list: [], class: [] }; }
+    })
+    .finally(() => clearTimeout(timer));
+}
+
+// 兼容原协议：site.api 以 /spider/ 开头 → /api<site.api>/<action>（网关剥 /api 转后端）
+export function getSpiderApiUrl(site, action, extSrc) {
+  if (site && site._ext) {
+    const src = encodeURIComponent(site._extSrc || extSrc || '');
+    return `/api/ext/spider/${encodeURIComponent(site.key)}/${action}?src=${src}`;
+  }
+  if (site && site.api && site.api.startsWith('/spider/')) {
+    return `/api${site.api}/${action}`;
+  }
+  return `/api/spider/${encodeURIComponent((site && (site.key || site.name)) || 'unknown')}/${action}`;
+}
+
+export async function spiderCall(site, action, body, extSrc, timeoutMs = 60000, signal = null) {
+  return safeFetchJson(getSpiderApiUrl(site, action, extSrc), body || {}, timeoutMs, signal);
+}
+
+/**
+ * 解析 vod_play_from / vod_play_url → [{name, eps:[{name,id}]}]
+ */
+export function parseLines(vod) {
+  const froms = String(vod.vod_play_from || '').split('$$$').map(s => s.trim()).filter(Boolean);
+  const groups = String(vod.vod_play_url || '').split('$$$');
+  const lines = [];
+  const n = Math.max(froms.length, groups.length);
+  for (let i = 0; i < n; i++) {
+    const name = froms[i] || `线路${i + 1}`;
+    const eps = [];
+    for (const seg of (groups[i] || '').split('#')) {
+      const segTrim = seg.trim();
+      if (!segTrim) continue;
+      const dollar = segTrim.indexOf('$');
+      if (dollar > 0) {
+        eps.push({ name: segTrim.slice(0, dollar).trim() || `第${eps.length + 1}集`, id: segTrim.slice(dollar + 1).trim() });
+      } else {
+        eps.push({ name: `第${eps.length + 1}集`, id: segTrim });
+      }
+    }
+    if (eps.length) lines.push({ name, eps });
+  }
+  return lines;
+}
+
+/**
+ * 网盘分享链接识别（集 id 为 base64 JSON {providerId, shareId, ...}）
+ * 返回 {provider:'quark'|'uc'|'baidu', url} 或 null
+ */
+export function decodePanShare(epId) {
+  try {
+    const json = JSON.parse(decodeURIComponent(escape(atob(epId))));
+    const shareId = json.shareId || json.share_id || '';
+    if (!shareId) return null;
+    const p = json.providerId || json.provider || '';
+    if (p === 'quark') return { provider: 'quark', url: `https://pan.quark.cn/s/${shareId}` };
+    if (p === 'uc') return { provider: 'uc', url: `https://drive.uc.cn/s/${shareId}` };
+    if (p === 'baidu') return { provider: 'baidu', url: `https://pan.baidu.com/s/${shareId}` };
+    return null;
+  } catch (e) { return null; }
+}
+
+export function buildProxyUrl(rawUrl, header, extraParams = '') {
+  const headers = encodeURIComponent(JSON.stringify(header || {}));
+  const sep = rawUrl.includes('?') ? '&' : '?';
+  return `/api/stream?url=${encodeURIComponent(rawUrl)}&headers=${headers}${extraParams}`;
+}
+
+export function isHlsUrl(url, format) {
+  return url.includes('.m3u8') || /mpegurl/i.test(format || '');
+}

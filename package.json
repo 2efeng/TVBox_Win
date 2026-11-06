@@ -1,0 +1,63 @@
+{
+  "name": "tvbox-win",
+  "productName": "TVBox Win",
+  "version": "1.4.3",
+  "description": "TVBox 影视聚合 Windows 桌面版（Electron 内嵌双引擎服务，独立 exe 单文件运行）",
+  "main": "main/main.js",
+  "author": "TVBox Win",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis portable --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.2.1",
+    "electron-builder": "^26.18.0",
+    "png-to-ico": "^3.0.2"
+  },
+  "build": {
+    "appId": "com.tvbox.win",
+    "productName": "TVBox Win",
+    "directories": {
+      "output": "dist"
+    },
+    "asar": false,
+    "files": [
+      "main/**",
+      "renderer/**",
+      "backend/**",
+      "lib/**",
+      "drpy-corpus/**",
+      "data/**",
+      "package.json"
+    ],
+    "compression": "normal",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "renderer/assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "TVBoxWin-Setup-${version}.exe",
+      "deleteAppDataOnUninstall": false,
+      "differentialPackage": false
+    },
+    "portable": {
+      "artifactName": "TVBoxWin-Portable-${version}.exe"
+    }
+  }
+}

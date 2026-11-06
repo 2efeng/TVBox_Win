@@ -1,0 +1,118 @@
+/**
+ * TVBox Win — DOM / UI 工具
+ */
+
+export function $(sel, root = document) { return root.querySelector(sel); }
+export function $$(sel, root = document) { return Array.from(root.querySelectorAll(sel)); }
+
+export function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k === 'html') node.innerHTML = v;
+    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
+    else if (k === 'style' && typeof v === 'object') Object.assign(node.style, v);
+    else node.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat()) {
+    if (c == null || c === false) continue;
+    node.append(c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  return node;
+}
+
+export function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+// ---------- Toast ----------
+let toastHost = null;
+export function toast(msg, type = '', ms = 2600) {
+  if (!toastHost) {
+    toastHost = document.createElement('div');
+    toastHost.id = 'toastHost';
+    document.body.appendChild(toastHost);
+  }
+  const t = el('div', { class: `toast ${type}` }, msg);
+  toastHost.appendChild(t);
+  setTimeout(() => {
+    t.classList.add('out');
+    setTimeout(() => t.remove(), 300);
+  }, ms);
+}
+
+// ---------- 模态 ----------
+export function openModal(host) { host.classList.add('open'); }
+export function closeModal(host) { host.classList.remove('open'); }
+
+export function bindOverlayClose(overlay, onClose) {
+  overlay.addEventListener('mousedown', (e) => {
+    if (e.target === overlay) { closeModal(overlay); onClose && onClose(); }
+  });
+}
+
+// ---------- 骨架 ----------
+export function skeletonGrid(n = 18) {
+  const wrap = el('div', { class: 'grid' });
+  for (let i = 0; i < n; i++) {
+    wrap.append(el('div', { class: 'vcard' },
+      el('div', { class: 'skeleton', style: { aspectRatio: '2/3' } }),
+      el('div', { class: 'skeleton', style: { height: '13px', marginTop: '9px', width: '78%' } }),
+      el('div', { class: 'skeleton', style: { height: '11px', marginTop: '6px', width: '52%' } })
+    ));
+  }
+  return wrap;
+}
+
+// ---------- 时间 ----------
+export function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
+}
+
+export function fmtWhen(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const now = Date.now();
+  const diff = now - ts;
+  if (diff < 60e3) return '刚刚';
+  if (diff < 3600e3) return `${Math.floor(diff / 60e3)} 分钟前`;
+  if (diff < 86400e3) return `${Math.floor(diff / 3600e3)} 小时前`;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// ---------- 图片（加载淡入 + 失败占位） ----------
+const PLACEHOLDER = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><rect width="100%" height="100%" fill="#1c212e"/><text x="50%" y="50%" fill="#3a4157" font-family="sans-serif" font-size="42" text-anchor="middle" dominant-baseline="central">🎬</text></svg>`
+);
+
+export function attachImgFade(img) {
+  img.addEventListener('load', () => img.classList.add('loaded'), { once: true });
+  img.addEventListener('error', () => {
+    if (img.dataset.fallbackApplied) return;
+    img.dataset.fallbackApplied = '1';
+    img.src = PLACEHOLDER;
+    img.classList.add('loaded');
+  }, { once: true });
+  if (img.complete && img.naturalWidth > 0) img.classList.add('loaded');
+  return img;
+}
+
+// ---------- 防抖 / 节流 ----------
+export function debounce(fn, ms) {
+  let t = null;
+  return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+}
+
+// ---------- djb2 hash（字幕记忆 key 等） ----------
+export function djb2(str) {
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+  return h;
+}
