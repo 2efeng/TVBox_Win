@@ -485,7 +485,9 @@ function shouldCloseToTray() {
 
 function createTray() {
   try {
-    const img = nativeImage.createFromPath(path.join(__dirname, '..', 'renderer', 'assets', 'icon-192.png'));
+    // 托盘用 16px 原生小图（原 192px 大图运行时缩放发糊）
+    let img = nativeImage.createFromPath(path.join(__dirname, '..', 'renderer', 'assets', 'tray-16.png'));
+    if (img.isEmpty()) img = nativeImage.createFromPath(path.join(__dirname, '..', 'renderer', 'assets', 'icon-192.png'));
     tray = new Tray(img);
     tray.setToolTip(APP_NAME);
     const menu = Menu.buildFromTemplate([

@@ -29,8 +29,11 @@ function init(o) {
 }
 
 function backendScript() {
-  // 打包后（asar 内）也可加载；dev 下为 backend/index.js
-  return path.join(__dirname, '..', 'backend', 'index.js');
+  // dev：backend/index.js；打包：main 位于 app.asar 内，而 backend 以
+  // ELECTRON_RUN_AS_NODE 纯 Node 子进程运行——读不了 asar 虚拟路径，
+  // electron-builder 已将 backend/** 解包到 app.asar.unpacked，换算真实路径
+  return path.join(__dirname, '..', 'backend', 'index.js')
+    .replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
 }
 
 let logStream = null;
