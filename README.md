@@ -1,7 +1,7 @@
 # TVBox Win — 跨平台影视聚合播放器 · Windows 桌面版
 
 TVBox_Web 的原生 Windows 桌面版本。基于 **Electron** 封装，内嵌双引擎后端（零 npm 依赖），
-采用主流暗色流媒体界面风格，全部组件联动响应。
+「胶片暗房」暗色界面（暖黑底 + 放映白强调，主题色/背景可调），统一按压反馈与键盘焦点体系，全部组件联动响应。
 
 ![main](docs/screenshots/main-grid.png)
 
