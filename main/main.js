@@ -180,7 +180,7 @@ if (!gotLock) {
 }
 
 // ---------- 窗口创建 ----------
-const overlayTheme = { color: '#101319', symbolColor: '#dfe3ee', height: 38 };
+const overlayTheme = { color: '#191613', symbolColor: '#ece7dc', height: 38 };
 
 /** 可靠唤回主窗口：托盘点击 / 重复启动 / second-instance 统一走这里 */
 function showMainWindow(reason) {
@@ -208,7 +208,7 @@ function createMainWindow() {
     minWidth: 980,
     minHeight: 620,
     show: false,
-    backgroundColor: '#0b0d12',
+    backgroundColor: '#141210',
     autoHideMenuBar: true,
     title: APP_NAME,
     icon: path.join(__dirname, '..', 'renderer', 'assets', 'icon-512.png'),
@@ -267,7 +267,7 @@ function createPlayerWindow(url) {
     minWidth: 900,
     minHeight: 560,
     show: false,
-    backgroundColor: '#08090d',
+    backgroundColor: '#141210',
     autoHideMenuBar: true,
     title: 'TVBox 播放器',
     icon: path.join(__dirname, '..', 'renderer', 'assets', 'icon-512.png'),
@@ -278,7 +278,7 @@ function createPlayerWindow(url) {
       spellcheck: false
     },
     titleBarStyle: 'hidden',
-    titleBarOverlay: { ...overlayTheme, color: '#0d0f15' }
+    titleBarOverlay: { ...overlayTheme, color: '#191613' }
   });
   win.__kind = 'player';
   win.loadURL(url);
@@ -320,7 +320,7 @@ function createSettingsWindow(anchor) {
     minWidth: 860,
     minHeight: 580,
     show: false,
-    backgroundColor: '#0b0d12',
+    backgroundColor: '#141210',
     autoHideMenuBar: true,
     title: `${APP_NAME} · 设置中心`,
     icon: path.join(__dirname, '..', 'renderer', 'assets', 'icon-512.png'),

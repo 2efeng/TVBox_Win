@@ -32,7 +32,8 @@
 }
 .s-tab:hover { background: var(--bg-2); color: var(--text-1); }
 .s-tab:active { background: var(--bg-3); }
-.s-tab.active { background: var(--accent-soft); color: #cfc9ff; font-weight: 600; }
+.s-tab svg { width: 17px; height: 17px; flex: 0 0 17px; opacity: 0.85; }
+.s-tab.active { background: var(--accent-soft); color: var(--text-1); font-weight: 600; }
 
 .s-main { flex: 1; overflow-y: auto; padding: 18px 22px 40px; }
 .s-page { display: none; }
@@ -84,7 +85,7 @@
   width: 9px; height: 9px; border-radius: 50%;
   flex: 0 0 9px;
 }
-.status-badge.ok { background: var(--ok); box-shadow: 0 0 8px rgba(61, 220, 151, 0.55); }
+.status-badge.ok { background: var(--ok); }
 .status-badge.bad { background: var(--err); }
 .status-badge.warn { background: var(--warn); }
 
@@ -169,11 +170,10 @@
 .about-logo {
   width: 64px; height: 64px;
   margin: 0 auto 14px;
-  border-radius: 18px;
-  background: var(--grad);
+  border-radius: 16px;
+  background: var(--accent);
   display: grid; place-items: center;
-  font-size: 24px; font-weight: 800; color: #fff;
-  box-shadow: 0 10px 30px rgba(124, 108, 255, 0.4);
+  font-size: 24px; font-weight: 800; color: var(--on-accent);
 }
 .center-card h2 { margin: 0 0 4px; }
 .about-desc { max-width: 560px; margin: 12px auto 0; font-size: 13px; line-height: 2; color: var(--text-2); }

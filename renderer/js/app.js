@@ -9,6 +9,7 @@ import { safeFetchJson, getSpiderApiUrl, spiderCall } from './spider.js';
 import * as store from './store.js';
 import { AP_DEFAULTS, AP_ACCENTS, getAppearanceState, applyAppearance as applyAppearanceShared,
          saveAndBroadcastAppearance } from './appearance.js';
+import { I } from './icons.js';
 
 // ===================== 全局状态 =====================
 const state = {
@@ -63,7 +64,7 @@ function showOfflineNotice(waiting) {
   const host = $('#homeNotice');
   host.innerHTML = '';
   host.append(el('div', { class: 'notice-card', dataset: { kind: 'offline' } },
-    el('div', { class: 'nc-title' }, waiting ? '⏳ 影视引擎正在启动…' : '⚠️ 本地服务未响应'),
+    el('div', { class: 'nc-title' }, waiting ? '影视引擎正在启动…' : '本地服务未响应'),
     el('div', { class: 'nc-desc' },
       waiting ? '后端引擎冷启动约需 5~20 秒，正在自动等待，无需操作。'
               : '网关进程可能仍在运行但后端引擎未就绪。可尝试重启应用，或到设置中心查看引擎状态。'),
@@ -122,13 +123,14 @@ function renderSourceMenu() {
       el('span', { class: 'di-name' }, s.name || s.url),
       i === state.activeIdx ? el('span', { class: 'badge acc' }, '使用中') : null,
       el('span', {
-        class: 'muted', title: '立即更新该源（绕过缓存）', style: { cursor: 'pointer', padding: '0 5px', fontSize: '13px' },
+        class: 'muted', title: '立即更新该源（绕过缓存）', style: { cursor: 'pointer', padding: '0 5px', display: 'inline-flex' },
+        html: I.refresh,
         onclick: (e) => {
           e.stopPropagation();
           selectSource(i, { force: true });
           $('#sourceDrop').classList.remove('open');
         }
-      }, '↻'),
+      }),
       el('span', {
         class: 'muted', title: '删除该源', style: { cursor: 'pointer', padding: '0 4px' },
         onclick: (e) => {
@@ -188,7 +190,7 @@ function showSourceLoadingUI(srcName) {
   content.scrollTop = 0;
   $('#homeGridHost').append(skeletonGrid(12));
   $('#homeNotice').append(el('div', { class: 'notice-card', dataset: { kind: 'src-loading' } },
-    el('div', { class: 'nc-title' }, `⏳ 正在加载源「${srcName}」…`),
+    el('div', { class: 'nc-title' }, `正在加载源「${srcName}」…`),
     el('div', { class: 'nc-desc' }, '部分发布页源首次加载需要 5~30 秒，请稍候。')));
 }
 
@@ -200,7 +202,7 @@ function showSourceErrorUI(src, msg) {
   $('#filterPanel').classList.add('hidden');
   content.scrollTop = 0;
   $('#homeNotice').append(el('div', { class: 'notice-card' },
-    el('div', { class: 'nc-title' }, '⚠️ 源加载失败'),
+    el('div', { class: 'nc-title' }, '源加载失败'),
     el('div', { class: 'nc-desc' },
       el('div', {}, `源：${src.name || src.url}`),
       el('div', {}, msg || '未知错误'),
@@ -283,7 +285,7 @@ async function loadActiveSource(opts = {}) {
       $('#categoryBar').innerHTML = '';
       $('#filterPanel').classList.add('hidden');
       $('#homeNotice').append(el('div', { class: 'notice-card' },
-        el('div', { class: 'nc-title' }, '🤷 该源没有返回可用站点'),
+        el('div', { class: 'nc-title' }, '该源没有返回可用站点'),
         el('div', { class: 'nc-desc' }, `源：${src.name || src.url}。可能是源已停更，或站点类型暂不支持。`),
         el('div', { class: 'row', style: { justifyContent: 'center' } },
           el('button', { class: 'btn primary', onclick: () => loadActiveSource({ force: true }) }, '重新加载'),
@@ -339,7 +341,7 @@ function showNoSourceUI() {
   $('#categoryBar').innerHTML = '';
   $('#filterPanel').classList.add('hidden');
   $('#homeNotice').append(el('div', { class: 'notice-card' },
-    el('div', { class: 'nc-title' }, '👋 欢迎使用 TVBox Win'),
+    el('div', { class: 'nc-title' }, '欢迎使用 TVBox Win'),
     el('div', { class: 'nc-desc' }, '第一步：添加一个源配置。推荐「一键添加 JS 源库」——内置约 280 个社区源，零依赖开箱即用；也可粘贴 TVBox JSON 订阅地址。'),
     el('button', { class: 'btn primary', onclick: openAddSourceModal }, '＋ 添加源配置')
   ));
@@ -361,7 +363,7 @@ function renderSiteMenu() {
   btn.disabled = false;
   const searchable = sites.filter(s => s.api || s._ext);
   for (const s of searchable) {
-    const flag = s._ok === false ? '🔒' : (s._ok === true ? '⚡' : '·');
+    const flag = s._ok === false ? '🔒' : (s._ok === true ? '✓' : '·');
     menu.append(el('div', {
       class: `dropdown-item ${state.site && s.key === state.site.key ? 'active' : ''}`,
       title: s._ok === false ? (s._reason || '需安卓 Dex 引擎') : s.name,
@@ -617,14 +619,14 @@ function renderAppearancePanel() {
     sw.append(el('button', {
       class: `ap-swatch ${apState.accent === a.v ? 'active' : ''}`,
       title: a.name,
-      style: a.v ? { background: a.v } : { background: 'var(--grad)' },
+      style: { background: a.v || 'var(--accent)' },
       onclick: () => setAppearance({ accent: a.v })
-    }, apState.accent === a.v ? '✓' : ''));
+    }));
   }
   const custom = el('div', { class: 'ap-swatch ap-swatch-custom', title: '自定义颜色' });
   const colorInput = document.createElement('input');
   colorInput.type = 'color';
-  colorInput.value = /^#[0-9a-f]{6}$/i.test(apState.accent) ? apState.accent : '#7c6cff';
+  colorInput.value = /^#[0-9a-f]{6}$/i.test(apState.accent) ? apState.accent : '#e8e4da';
   colorInput.addEventListener('input', () => setAppearance({ accent: colorInput.value }));
   custom.append(colorInput);
   sw.append(custom);
@@ -739,7 +741,7 @@ function renderEngineBootingCard(gen) {
   $('#homeGridHost').innerHTML = '';
   $('#homeNotice').innerHTML = '';
   $('#homeNotice').append(el('div', { class: 'notice-card', dataset: { kind: 'booting' } },
-    el('div', { class: 'nc-title' }, '⏳ 影视引擎正在启动…'),
+    el('div', { class: 'nc-title' }, '影视引擎正在启动…'),
     el('div', { class: 'nc-desc' }, '首次启动需要 5~20 秒加载引擎配置。当前站点内容将在引擎就绪后自动加载。'),
     el('div', { class: 'row', style: { justifyContent: 'center' } },
       el('div', { class: 'spinner' }),
@@ -859,7 +861,7 @@ function renderSiteError(msg) {
     el('div', { class: 'se-desc' }, `${escapeHtml(msg || '未知错误')}。该站点可能暂时不可用，可尝试切换其他站点。`),
     el('div', { class: 'row' },
       el('button', { class: 'btn', onclick: () => loadSiteHome() }, '重试'),
-      quickSiteBtn('dkewl', '⚡ 切到独播'),
+      quickSiteBtn('dkewl', '切到独播'),
       quickSiteBtn('guazi', '瓜子'),
       quickSiteBtn('豆瓣', '豆瓣')
     )
@@ -878,7 +880,7 @@ function switchQuickSite(kw) {
 
 function renderEmpty(host, msg) {
   host.append(el('div', { class: 'empty' },
-    el('div', { class: 'empty-icon' }, '🛸'),
+    el('div', { class: 'empty-icon', html: I.filmFrame }),
     el('div', { class: 'empty-title' }, '这里空空如也'),
     el('div', { class: 'empty-desc' }, msg)));
 }
@@ -893,7 +895,7 @@ function createVideoCard(item, opts = {}) {
   const name = item.vod_name || '未知';
   const remarks = item.vod_remarks || '';
   const card = el('div', { class: 'vcard', title: name });
-  const poster = el('div', { class: 'poster', 'data-hint': `🔍 右键 / 长按：全网搜「${name.slice(0, 8)}…」` });
+  const poster = el('div', { class: 'poster', 'data-hint': `右键 / 长按：全网搜「${name.slice(0, 8)}…」` });
   const img = document.createElement('img');
   img.loading = 'lazy';
   img.src = item.vod_pic || '';
@@ -1181,7 +1183,7 @@ function renderSearchResults(kw, groups, failCount, poolSize, doneCount, settled
   if (settled && !total && !rendered) {
     host.innerHTML = '';
     host.append(el('div', { class: 'empty' },
-      el('div', { class: 'empty-icon' }, '🔍'),
+      el('div', { class: 'empty-icon', html: I.search }),
       el('div', { class: 'empty-title' }, failCount >= poolSize ? '所有源均未响应' : '没有找到相关影片'),
       el('div', { class: 'empty-desc' }, failCount >= poolSize
         ? '请检查网络连接，或稍后重试。'
@@ -1247,7 +1249,7 @@ function renderFavorites() {
   host.innerHTML = '';
   if (!list.length) {
     host.append(el('div', { class: 'empty' },
-      el('div', { class: 'empty-icon' }, '⭐'),
+      el('div', { class: 'empty-icon', html: I.star }),
       el('div', { class: 'empty-title' }, '还没有收藏'),
       el('div', { class: 'empty-desc' }, '在影片详情页点击 ☆ 即可收藏，收藏按当前源站点关联。')));
     return;
@@ -1338,7 +1340,7 @@ function renderHistory() {
   host.innerHTML = '';
   if (!list.length) {
     host.append(el('div', { class: 'empty' },
-      el('div', { class: 'empty-icon' }, '🕒'),
+      el('div', { class: 'empty-icon', html: I.clock }),
       el('div', { class: 'empty-title' }, '暂无播放记录'),
       el('div', { class: 'empty-desc' }, '开始观影后，播放进度会自动记录在这里，随时续播。')));
     return;
@@ -1354,7 +1356,7 @@ function renderHistory() {
         el('div', { class: 'h-bar' }, el('i', { style: { width: pct + '%' } }))
       ),
       el('div', { class: 'h-actions' },
-        el('button', { class: 'btn sm primary', onclick: (e) => { e.stopPropagation(); resumeFromHistory(h); } }, '▶ 续播'),
+        el('button', { class: 'btn sm primary', onclick: (e) => { e.stopPropagation(); resumeFromHistory(h); } }, '续播'),
         el('button', {
           class: 'icon-btn', title: '删除',
           onclick: (e) => { e.stopPropagation(); store.removeHistoryItem(h.siteKey, h.vodId); renderHistory(); updateBadges(); }

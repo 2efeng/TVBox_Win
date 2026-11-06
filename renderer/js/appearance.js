@@ -6,12 +6,14 @@
 import * as store from './store.js';
 
 export const AP_DEFAULTS = {
-  cardW: 158, gap: 16, radius: 12,
+  cardW: 158, gap: 16, radius: 8,
   accent: '', bg: 'default', view: 'poster',
   showSub: true, hoverLift: true, anim: true
 };
+/** 默认强调色 = 无彩度「放映白」（胶片暗房方向：海报与影像是画面里唯一的颜色） */
+export const AP_DEFAULT_ACCENT = '#e8e4da';
 export const AP_ACCENTS = [
-  { v: '',        name: '默认紫' },
+  { v: '',        name: '放映白（默认）' },
   { v: '#4f9cff', name: '蓝' },
   { v: '#22c3a6', name: '青' },
   { v: '#3ddc97', name: '绿' },
@@ -26,20 +28,25 @@ export function getAppearanceState() {
   return { ...AP_DEFAULTS, ...(store.getAppearance() || {}) };
 }
 
+/** 按相对亮度反算强调色填充上应使用的文字色（浅色 accent 用深字，修掉"金色白字低对比"旧病） */
+export function onAccentText(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = n >> 16 & 255, g = n >> 8 & 255, b = n & 255;
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.55 ? '#17150f' : '#f3efe6';
+}
+
 /** 把外观状态落到当前文档（CSS 变量 + body class） */
 export function applyAppearance(apState) {
   const r = document.documentElement.style;
   r.setProperty('--card-w', `${apState.cardW}px`);
   r.setProperty('--card-gap', `${apState.gap}px`);
   r.setProperty('--card-radius', `${apState.radius}px`);
-  if (apState.accent) {
-    r.setProperty('--accent', apState.accent);
-    r.setProperty('--accent-soft', `color-mix(in srgb, ${apState.accent} 16%, transparent)`);
-    r.setProperty('--accent-2', `color-mix(in srgb, ${apState.accent} 55%, #4f9cff)`);
-    r.setProperty('--grad', `linear-gradient(135deg, ${apState.accent} 0%, color-mix(in srgb, ${apState.accent} 55%, #4f9cff) 100%)`);
-  } else {
-    for (const k of ['--accent', '--accent-soft', '--accent-2', '--grad']) r.removeProperty(k);
-  }
+  // 强调色一律实色填充；未选色 = 放映白。--grad 为兼容别名（旧渐变引用退化为实色）
+  const acc = apState.accent || AP_DEFAULT_ACCENT;
+  r.setProperty('--accent', acc);
+  r.setProperty('--on-accent', onAccentText(acc));
+  r.setProperty('--accent-soft', `color-mix(in srgb, ${acc} 14%, transparent)`);
+  r.setProperty('--grad', acc);
   const b = document.body.classList;
   b.toggle('ap-list', apState.view === 'list');
   for (const bg of AP_BGS) b.toggle(`ap-bg-${bg}`, apState.bg === bg);

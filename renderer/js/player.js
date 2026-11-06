@@ -7,6 +7,7 @@ import { $, $$, el, toast, fmtTime, djb2, attachImgFade } from './ui.js';
 import { safeFetchJson, parseLines, decodePanShare, buildProxyUrl, isHlsUrl } from './spider.js';
 import * as store from './store.js';
 import { initAppearanceSync } from './appearance.js';
+import { I } from './icons.js';
 import { DanmuEngine } from './danmu.js';
 
 // ===================== 载荷解析 =====================
@@ -596,7 +597,7 @@ function renderSubMenu() {
       menu.append(el('div', {
         class: 'cm-item',
         onclick: () => extractEmbeddedSubtitle(t)
-      }, el('span', { class: 'grow' }, `🎬 ${t.name || t.title || t.lang || '轨道 ' + t.trackId}`),
+      }, el('span', { class: 'grow' }, `${t.name || t.title || t.lang || '轨道 ' + t.trackId}`),
         el('span', { class: 'muted', style: { fontSize: '11px' } }, t.codec || '')));
     }
     menu.append(el('div', { class: 'cm-sep' }));
@@ -669,7 +670,7 @@ function renderDanmuMenu() {
     el('span', {
       style: { cursor: 'pointer' },
       onclick: () => danmuSet(!danmuCfg.on)
-    }, danmuCfg.on ? '已开启 ✅' : '已关闭 ❌')));
+    }, danmuCfg.on ? '已开启' : '已关闭')));
 
   const slider = (label, min, max, step, val, fmt, cb) => {
     const wrap = el('div', { class: 'cm-note', style: { padding: '4px 10px 10px' } },
@@ -717,7 +718,7 @@ function renderDanmuMenu() {
       resultBox.innerHTML = '';
       resultBox.append(el('div', { class: 'cm-note' }, `搜索失败：${e.message || e}`));
     }
-  } }, '🔍 搜索弹幕库'));
+  } }, '搜索弹幕库'));
 
   function showEpisodes(anime, box) {
     box.innerHTML = '';
@@ -747,8 +748,8 @@ function togglePlay() {
   if (video.paused) video.play().catch(() => {});
   else video.pause();
 }
-video.addEventListener('play', () => { btnPlay.textContent = '⏸'; $('#startOverlay').classList.add('hidden'); });
-video.addEventListener('pause', () => { btnPlay.textContent = '▶'; });
+video.addEventListener('play', () => { btnPlay.innerHTML = I.pause; $('#startOverlay').classList.add('hidden'); });
+video.addEventListener('pause', () => { btnPlay.innerHTML = I.play; });
 btnPlay.addEventListener('click', togglePlay);
 $('#btnStartPlay').addEventListener('click', () => { video.play().catch(() => {}); });
 $('#btnReplay').addEventListener('click', () => {
@@ -857,7 +858,7 @@ function setVolume(v) {
   video.volume = v;
   video.muted = v === 0;
   volSlider.value = Math.round(v * 100);
-  $('#btnMute').textContent = v === 0 ? '🔇' : v < 0.5 ? '🔉' : '🔊';
+  $('#btnMute').innerHTML = v === 0 ? I.volumeMute : v < 0.5 ? I.volumeLow : I.volume;
 }
 volSlider.addEventListener('input', () => setVolume(volSlider.value / 100));
 $('#btnMute').addEventListener('click', () => setVolume(video.muted || video.volume === 0 ? 0.8 : 0));
@@ -1021,7 +1022,7 @@ function renderSidePanel() {
     if (share) {
       body.append(el('div', { class: 'cm-note', style: { background: 'var(--bg-2)', borderRadius: '8px', padding: '10px', marginBottom: '10px' } },
         el('div', { class: 'row', style: { marginBottom: '6px' } },
-          el('span', { style: { fontWeight: '600' } }, `☁️ ${share.provider.toUpperCase()} 网盘分享`),
+          el('span', { style: { fontWeight: '600' } }, `${share.provider.toUpperCase()} 网盘分享`),
           el('span', { style: { flex: '1' } }),
           el('button', { class: 'btn sm', onclick: () => {
             navigator.clipboard.writeText(share.url).then(() => toast('链接已复制', 'ok')).catch(() => {});

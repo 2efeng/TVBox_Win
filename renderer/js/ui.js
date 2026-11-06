@@ -94,7 +94,7 @@ export function fmtWhen(ts) {
 
 // ---------- 图片（加载淡入 + 失败占位） ----------
 const PLACEHOLDER = 'data:image/svg+xml;utf8,' + encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><rect width="100%" height="100%" fill="#1c212e"/><text x="50%" y="50%" fill="#3a4157" font-family="sans-serif" font-size="42" text-anchor="middle" dominant-baseline="central">🎬</text></svg>`
+  `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><rect width="100%" height="100%" fill="#241f19"/><g stroke="#4a4436" stroke-width="6" fill="none" opacity="0.8"><rect x="105" y="165" width="90" height="120" rx="8"/><path d="M120 165v120M180 165v120M105 185h90M105 265h90"/></g></svg>`
 );
 
 export function attachImgFade(img) {

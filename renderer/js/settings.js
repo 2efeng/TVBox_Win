@@ -118,7 +118,7 @@ function openProvider(p) {
   if (p.qr) {
     const qrBox = el('div', { class: 'qr-box hidden', id: 'qrBox' });
     body.append(el('div', { class: 'row', style: { marginBottom: '10px' } },
-      el('button', { class: 'btn primary', onclick: () => startQr(p, p.qr) }, '📷 扫码登录'),
+      el('button', { class: 'btn primary', onclick: () => startQr(p, p.qr) }, '扫码登录'),
       ...(p.qrAlt || []).map(a => el('button', { class: 'btn', onclick: () => startQr(p, a.provider) }, a.label)),
       p.manual ? el('span', { class: 'muted', style: { fontSize: '12px' } }, '（扫码后需手动确认）') : null
     ));
@@ -245,7 +245,7 @@ async function startQr(p, provider) {
       : '请用对应 App 扫码，确认后自动完成…'));
     const taskId = r.taskId;
     if (p.manual) {
-      box.append(el('button', { class: 'btn primary', onclick: () => pollQr(p, provider, taskId, true) }, '✅ 我已扫码确认'));
+      box.append(el('button', { class: 'btn primary', onclick: () => pollQr(p, provider, taskId, true) }, '我已扫码确认'));
     } else {
       pollQrLoop(p, provider, taskId);
     }
@@ -263,7 +263,7 @@ function pollQrLoop(p, provider, taskId, attempt = 0) {
     const box = $('#qrBox');
     if (box) {
       box.innerHTML = '';
-      box.append(el('div', { class: 'qr-tip', style: { color: 'var(--warn)' } }, '⏳ 轮询超时，请重新获取二维码'));
+      box.append(el('div', { class: 'qr-tip', style: { color: 'var(--warn)' } }, '轮询超时，请重新获取二维码'));
     }
     return;
   }
@@ -283,14 +283,14 @@ async function pollQr(p, provider, taskId, manual) {
     const status = r && r.status;
     if (status === 'success') {
       box.innerHTML = '';
-      box.append(el('div', { class: 'qr-tip', style: { color: 'var(--ok)' } }, '✅ 登录成功！凭证已保存'));
+      box.append(el('div', { class: 'qr-tip', style: { color: 'var(--ok)' } }, '登录成功！凭证已保存'));
       toast(`${p.name} 扫码登录成功`, 'ok');
       refreshPans();
       return true;
     }
     if (status === 'expired' || status === 'error') {
       box.innerHTML = '';
-      box.append(el('div', { class: 'qr-tip', style: { color: 'var(--err)' } }, `❌ ${(r && r.msg) || '二维码已过期，请重新获取'}`));
+      box.append(el('div', { class: 'qr-tip', style: { color: 'var(--err)' } }, (r && r.msg) || '二维码已过期，请重新获取'));
       return true;
     }
     if (manual) {
@@ -572,7 +572,7 @@ function renderAppSrcList() {
       el('button', { class: 'btn sm', title: '强制刷新该源（绕过缓存）', onclick: () => {
         store.broadcast('src-refresh', { idx: i });
         toast('已通知主界面强制更新该源', 'ok');
-      } }, '↻ 更新'),
+      } }, '更新'),
       el('button', { class: 'btn sm danger', onclick: () => {
         if (!confirm(`删除源「${s.name || s.url}」？`)) return;
         const list = store.getSources(); list.splice(i, 1); store.saveSources(list);

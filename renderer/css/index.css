@@ -24,7 +24,7 @@
 .pill-btn .pill-label { min-width: 0; }
 .pill-btn .caret { width: 14px; height: 14px; opacity: 0.6; flex: 0 0 14px; transition: transform var(--dur-2) var(--ease-out); }
 .dropdown.open .pill-btn .caret { transform: rotate(180deg); }   /* 展开方向自证 */
-.pill-ico { font-size: 13px; }
+.pill-btn .pill-ico { width: 15px; height: 15px; flex: 0 0 15px; color: var(--text-2); }
 .dropdown-menu {
   position: absolute;
   top: calc(100% + 6px); left: 0;
@@ -32,7 +32,9 @@
   max-width: 340px;
   max-height: 420px;
   overflow-y: auto;
-  background: var(--bg-2);
+  /* 浮在滚动内容上的浮层才用亚克力：92% 实底 + 轻 blur */
+  background: color-mix(in srgb, var(--bg-3) 92%, transparent);
+  backdrop-filter: blur(20px) saturate(1.1);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);
   box-shadow: var(--shadow-2);
@@ -52,8 +54,9 @@
 }
 .dropdown-item:hover { background: var(--bg-3); color: var(--text-1); }
 .dropdown-item:active { background: var(--bg-4); }
-.dropdown-item.active { background: var(--accent-soft); color: #cfc9ff; }
+.dropdown-item.active { background: var(--accent-soft); color: var(--text-1); font-weight: 600; }
 .dropdown-item .di-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dropdown-item svg, .dropdown-item [html] svg, .dropdown-note svg { width: 13px; height: 13px; }
 .dropdown-sep { height: 1px; background: var(--line); margin: 5px 8px; }
 .dropdown-note { padding: 8px 10px; font-size: 12px; color: var(--text-3); }
 
@@ -81,7 +84,8 @@
 .search-pop {
   position: absolute;
   top: calc(100% + 6px); left: 0; right: 0;
-  background: var(--bg-2);
+  background: color-mix(in srgb, var(--bg-3) 92%, transparent);
+  backdrop-filter: blur(20px) saturate(1.1);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);
   box-shadow: var(--shadow-2);
@@ -140,7 +144,7 @@
 }
 .filter-row .fval:hover { color: var(--text-1); background: var(--bg-4); }
 .filter-row .fval:active { transform: scale(0.94); transition: transform var(--dur-1) var(--ease-press); }
-.filter-row .fval.active { background: var(--grad); color: #fff; }
+.filter-row .fval.active { background: var(--accent); color: var(--on-accent); }
 
 /* 视图头 */
 .view-head {
@@ -187,7 +191,7 @@
 }
 .h-item .h-bar i {
   display: block; height: 100%;
-  background: var(--grad);
+  background: var(--accent);
   border-radius: 2px;
 }
 .h-item .h-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
@@ -274,12 +278,13 @@
 
 .ap-swatches { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .ap-swatch {
-  width: 26px; height: 26px; border-radius: 8px; cursor: pointer;
-  border: 2px solid transparent; transition: transform 0.12s, border-color 0.15s;
-  display: grid; place-items: center; font-size: 12px; color: #fff;
+  width: 26px; height: 26px; border-radius: 7px; cursor: pointer;
+  border: 2px solid transparent; transition: transform var(--dur-1) var(--ease-press), border-color var(--dur-1);
+  display: grid; place-items: center; font-size: 12px;
 }
 .ap-swatch:hover { transform: scale(1.12); }
-.ap-swatch.active { border-color: #fff; box-shadow: 0 0 0 2px var(--accent-soft); }
+.ap-swatch:active { transform: scale(0.88); }
+.ap-swatch.active { border-color: var(--text-1); box-shadow: 0 0 0 2px var(--accent-soft); }
 .ap-swatch-custom { position: relative; overflow: hidden; background: conic-gradient(#f87171, #fbbf24, #3ddc97, #4f9cff, #7c6cff, #f472b6, #f87171); }
 .ap-swatch-custom input { position: absolute; inset: -4px; opacity: 0; cursor: pointer; }
 
@@ -305,57 +310,58 @@ body.no-lift .vcard:hover { transform: none; }
 body.no-lift .vcard:hover .poster img { transform: none; }
 /* no-anim 全局短路已迁移至 theme.css（三窗口共用），此处不再重复定义 */
 
-/* 背景风格预设（外观设置） */
+/* 背景风格预设（外观设置）——同一亮度阶梯、不同色偏的家族，
+   与 :root 默认「暖黑」构成第 7 个色偏 */
 body.ap-bg-black {
-  --bg-0: #000;
-  --bg-1: #0a0a0d;
-  --bg-2: #0f0f14;
-  --bg-3: #15151b;
-  --bg-4: #1e1e27;
+  --bg-0: #000000;
+  --bg-1: #0a0a0a;
+  --bg-2: #101010;
+  --bg-3: #171717;
+  --bg-4: #202020;
 }
 body.ap-bg-navy {
-  --bg-0: #0a0f1a;
-  --bg-1: #0d1424;
-  --bg-2: #122036;
-  --bg-3: #182a48;
-  --bg-4: #22375e;
+  --bg-0: #0c1016;
+  --bg-1: #10151d;
+  --bg-2: #151b25;
+  --bg-3: #1b2230;
+  --bg-4: #232c3c;
 }
 
 /* 背景风格预设追加（非紫调、更有辨识度的深色系） */
 body.ap-bg-graphite {
-  --bg-0: #0d0d0f;
-  --bg-1: #121215;
-  --bg-2: #17171b;
-  --bg-3: #1e1e24;
-  --bg-4: #282832;
+  --bg-0: #111213;
+  --bg-1: #16181a;
+  --bg-2: #1b1e21;
+  --bg-3: #222629;
+  --bg-4: #2a2f33;
 }
 body.ap-bg-pine {
-  --bg-0: #0a0f0d;
-  --bg-1: #0e1512;
-  --bg-2: #121b17;
-  --bg-3: #18241f;
-  --bg-4: #22312a;
+  --bg-0: #0c110e;
+  --bg-1: #101711;
+  --bg-2: #151d17;
+  --bg-3: #1b251d;
+  --bg-4: #232f25;
 }
 body.ap-bg-wine {
-  --bg-0: #120b0e;
-  --bg-1: #171013;
-  --bg-2: #1d1518;
-  --bg-3: #261c20;
-  --bg-4: #33262b;
+  --bg-0: #130d0f;
+  --bg-1: #181113;
+  --bg-2: #1e1619;
+  --bg-3: #251c20;
+  --bg-4: #2f2429;
 }
 body.ap-bg-cocoa {
-  --bg-0: #110d0a;
-  --bg-1: #16110d;
-  --bg-2: #1c1611;
-  --bg-3: #251d17;
-  --bg-4: #31271f;
+  --bg-0: #151009;
+  --bg-1: #1a140c;
+  --bg-2: #201811;
+  --bg-3: #281f16;
+  --bg-4: #332818;
 }
 
 /* 顶栏「显示播放窗口」按钮（有播放窗口时出现） */
 #btnPlayers { position: relative; }
 #btnPlayers .nav-badge {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 10px;
   padding: 0 5px;
   min-width: 15px;

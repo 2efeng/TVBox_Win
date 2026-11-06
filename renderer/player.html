@@ -40,21 +40,21 @@
 
     <!-- 点击开始 -->
     <div class="center-box hidden" id="startOverlay">
-      <button class="big-play" id="btnStartPlay">▶</button>
+      <button class="big-play" id="btnStartPlay" title="开始播放"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none"/></svg></button>
       <div class="cb-text">点击开始播放</div>
     </div>
 
     <!-- 播完 -->
     <div class="center-box hidden" id="endedOverlay">
       <div class="ended-actions">
-        <button class="btn" id="btnReplay">↻ 重新播放</button>
-        <button class="btn primary" id="btnNextEp">下一集 ▶</button>
+        <button class="btn" id="btnReplay"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg> 重新播放</button>
+        <button class="btn primary" id="btnNextEp">下一集 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:12px;height:12px"><path d="M6 6.2v11.6L15.2 12z" fill="currentColor" stroke="none"/><path d="M18 5.5v13"/></svg></button>
       </div>
     </div>
 
     <!-- 致命错误 -->
     <div class="center-box hidden" id="fatalBox">
-      <div style="font-size:38px">😵</div>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="width:38px;height:38px;opacity:.4"><circle cx="12" cy="12" r="9"/><path d="M9 10v.5M15 10v.5M8.5 15.5a4.5 4.5 0 0 1 7 0"/></svg>
       <div class="cb-text" id="fatalText"></div>
       <button class="btn" id="btnFatalClose">关闭</button>
     </div>
@@ -70,25 +70,25 @@
         <div class="pg-tip hidden" id="pgTip">00:00</div>
       </div>
       <div class="ctrl-row">
-        <button class="cbtn" id="btnPlay" title="播放/暂停（空格）">▶</button>
-        <button class="cbtn" id="btnPrev" title="上一集（P）">⏮</button>
-        <button class="cbtn" id="btnNext" title="下一集（N）">⏭</button>
+        <button class="cbtn" id="btnPlay" title="播放/暂停（空格）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none"/></svg></button>
+        <button class="cbtn" id="btnPrev" title="上一集（P）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6.2v11.6L8.8 12z" fill="currentColor" stroke="none"/><path d="M6 5.5v13"/></svg></button>
+        <button class="cbtn" id="btnNext" title="下一集（N）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6.2v11.6L15.2 12z" fill="currentColor" stroke="none"/><path d="M18 5.5v13"/></svg></button>
         <div class="vol-wrap">
-          <button class="cbtn" id="btnMute" title="静音（M）">🔊</button>
+          <button class="cbtn" id="btnMute" title="静音（M）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9.5v5h3.5L13 19V5L7.5 9.5z" fill="currentColor" stroke="none"/><path d="M16 9a4.5 4.5 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></button>
           <input type="range" class="vol-slider" id="volSlider" min="0" max="100" value="100">
         </div>
         <span class="time-label" id="timeLabel">00:00 / 00:00</span>
         <span class="grow"></span>
-        <button class="cbtn hidden" id="btnDanmu" title="弹幕开关（T）">💬</button>
-        <button class="cbtn hidden" id="btnDanmuMenu" title="弹幕设置">☰💬</button>
-        <button class="cbtn hidden" id="btnAudio" title="音轨（A）">🎵</button>
-        <button class="cbtn" id="btnSub" title="字幕（C）">字</button>
+        <button class="cbtn hidden" id="btnDanmu" title="弹幕开关（T）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 5H3v12h4v3.5L11 17h10z"/><path d="M7 9.5h10M7 12.5h6"/></svg></button>
+        <button class="cbtn hidden" id="btnDanmuMenu" title="弹幕设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 5H3v12h4v3.5L11 17h10z"/><circle cx="8" cy="9.6" r="1.3" fill="currentColor" stroke="none"/><path d="M10.5 9.6H17M13 12.4h4"/></svg></button>
+        <button class="cbtn hidden" id="btnAudio" title="音轨（A）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.5 17.5V6.8l9-1.8v10.5"/><circle cx="7.5" cy="17.5" r="2"/><circle cx="16.5" cy="15.5" r="2"/></svg></button>
+        <button class="cbtn" id="btnSub" title="字幕（C）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10.5 10.2a2.6 2.6 0 1 0 0 3.6M17 10.2a2.6 2.6 0 1 0 0 3.6"/></svg></button>
         <button class="cbtn" id="btnSpeed" title="倍速">1.0x</button>
-        <button class="cbtn" id="btnPip" title="画中画（I）">⛶</button>
-        <button class="cbtn" id="btnShot" title="截图（S）">📷</button>
-        <button class="cbtn" id="btnRotate" title="旋转（R）">⟳</button>
-        <button class="cbtn" id="btnWebFs" title="网页全屏（W）">⛶</button>
-        <button class="cbtn" id="btnFs" title="全屏（F / 双击）">⛶</button>
+        <button class="cbtn" id="btnPip" title="画中画（I）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4.5" width="18" height="15" rx="2"/><rect x="12" y="11" width="6.5" height="5" rx="1" fill="currentColor" stroke="none"/></svg></button>
+        <button class="cbtn" id="btnShot" title="截图（S）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 8 1.6-3h2.8L15 8"/><rect x="3" y="8" width="18" height="12" rx="2"/><circle cx="12" cy="14" r="3.2"/></svg></button>
+        <button class="cbtn" id="btnRotate" title="旋转（R）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+        <button class="cbtn" id="btnWebFs" title="网页全屏（W）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg></button>
+        <button class="cbtn" id="btnFs" title="全屏（F / 双击）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 3 6 6M21 3h-6M21 3v6M9 21l-6-6M3 21h6M3 21v-6"/></svg></button>
       </div>
     </div>
 
