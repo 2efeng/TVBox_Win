@@ -63,6 +63,7 @@ const S = {
   startSeek: payload && payload.startSeek || 0,
   gen: 0,
   lastAutoRetryGen: -1,
+  autoRetryUsed: false,
   linesTried: new Set(),
   curProxyBase: '',
   curHeader: {},
@@ -131,7 +132,7 @@ function currentEp() { const l = currentLine(); return l && l.eps[S.epIndex]; }
 
 function selectEp(li, ei, startSeek, isUserAction = true) {
   if (!S.lines[li] || !S.lines[li].eps[ei]) { toast('线路/集数不存在', 'err'); return; }
-  if (isUserAction) S.linesTried.clear();
+  if (isUserAction) { S.linesTried.clear(); S.autoRetryUsed = false; }
   S.lineIndex = li; S.epIndex = ei;
   doSelect(startSeek || 0);
 }
@@ -186,6 +187,7 @@ function mountStream(gen, startSeek, useHls, extSubs) {
   const onCanPlay = () => {
     if (gen !== S.gen || S.canplayed) return;
     S.canplayed = true;
+    S.autoRetryUsed = false;   // 播放成功：下一集/换线重置，恢复一次自动重试额度
     clearTimeout(S.watchdog);
     showLoad(false);
     if (startSeek > 0 && isFinite(video.duration)) {
@@ -280,9 +282,11 @@ function fail(kind, msg) {
     return;
   }
 
-  // 解码错误跳过同线路重试
-  if (kind !== 'decode' && S.lastAutoRetryGen !== S.gen) {
-    S.lastAutoRetryGen = S.gen;
+  // 解码错误跳过同线路重试；同线路只自动重试一次（每次用户选择/换集重置）。
+  // 原实现以 gen 比对做守卫，而每次 doSelect 都会 ++gen，守卫永远成立——
+  // 单线路死链（如失效的分享/网盘链接）会以网络全速无限重试（实测 2 分钟 3.8 万次请求）
+  if (kind !== 'decode' && !S.autoRetryUsed) {
+    S.autoRetryUsed = true;
     toast(`${msg}，正在自动重试…`, '', 2200);
     doSelect(pos > 3 ? pos : S.startSeek);
     return;
