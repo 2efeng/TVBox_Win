@@ -34,11 +34,16 @@ export function toast(msg, type = '', ms = 2600) {
   if (!toastHost) {
     toastHost = document.createElement('div');
     toastHost.id = 'toastHost';
+    toastHost.setAttribute('role', 'status');
+    toastHost.setAttribute('aria-live', 'polite');
     document.body.appendChild(toastHost);
   }
   const t = el('div', { class: `toast ${type}` }, msg);
+  t.title = '点击关闭';
+  t.addEventListener('click', () => { t.classList.add('out'); setTimeout(() => t.remove(), 260); });
   toastHost.appendChild(t);
   setTimeout(() => {
+    if (!t.isConnected) return;
     t.classList.add('out');
     setTimeout(() => t.remove(), 300);
   }, ms);

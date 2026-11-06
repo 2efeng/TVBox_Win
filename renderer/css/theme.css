@@ -34,6 +34,17 @@
   --shadow-1: 0 4px 16px rgba(0, 0, 0, 0.35);
   --shadow-2: 0 12px 40px rgba(0, 0, 0, 0.5);
 
+  /* 动效 token：四档时阶 + 三条曲线（交互反馈体系，见文末） */
+  --dur-1: 90ms;            /* T1 状态反馈：press / hover 变色 */
+  --dur-2: 150ms;           /* T2 弹出：下拉、开关、hover 浮层 */
+  --dur-3: 210ms;           /* T3 容器：模态、视图切换、toast */
+  --dur-4: 300ms;           /* T4 场景：抽屉、侧栏、overlay */
+  --dur-release: 190ms;     /* 松开回弹 */
+  --ease-press: cubic-bezier(0.2, 0, 0.4, 1);     /* 快进快停：按压即刻成型 */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);      /* 减速入场：落座不飘 */
+  --ease-spring: cubic-bezier(0.3, 1.4, 0.45, 1); /* 轻过冲回弹，仅 ≤48px 小元素 */
+  --focus-color: var(--accent);
+
   /* 标题栏（跟随原生 WCO） */
   --tbh: env(titlebar-area-height, 38px);
   --tbx: env(titlebar-area-x, 0px);
@@ -539,3 +550,135 @@ button { font-family: inherit; }
 
 .fade-view { animation: viewIn 0.22s ease; }
 @keyframes viewIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* ============================================================
+   交互反馈体系（2026-11 改版）
+   统一「按下沉入表面」物理隐喻：按压快（90ms ease-press）、松开弹
+   （190ms ease-spring）；菜单/列表项零延迟背景闪现；键盘焦点统一
+   外环；弹层节奏统一（入场 ease-out 落座，大表面不过冲）。
+   只动 transform/opacity/filter/background，无布局属性动画。
+   ============================================================ */
+
+/* ---------- 键盘焦点环（:where 零特异性，不与组件样式打架） ---------- */
+:where(a, button, summary, [role="button"], [role="menuitem"], [role="option"],
+       [role="switch"], [role="tab"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--focus-color);
+  outline-offset: 2px;
+}
+/* 播放器控制条压在视频画面上，accent 环对比不足，用白环 */
+.cbtn:focus-visible, .big-play:focus-visible { outline-color: #fff; }
+
+/* 输入框焦点：插入语境保留「边框+晕染」，颜色跟随主题（消灭硬编码紫） */
+.input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+
+/* ---------- 按压矩阵 ----------
+   基态 transition 管回弹（慢+弹簧），:active 态自声明快 transition
+   管按下——纯 CSS 实现按下快、松开弹的不对称手感。 */
+
+/* 文字按钮：收缩 + 下沉 0.5px = 沉入表面 */
+.btn {
+  transition: background var(--dur-1) var(--ease-press), border-color var(--dur-1),
+              filter var(--dur-1), transform var(--dur-release) var(--ease-spring);
+  touch-action: manipulation;
+}
+.btn:not(:disabled):active {
+  transform: scale(0.96) translateY(0.5px);
+  background: var(--bg-4);
+  transition: transform var(--dur-1) var(--ease-press), background var(--dur-1), border-color var(--dur-1);
+}
+/* 实底主按钮按下载荷方向 = 压暗而非提亮 */
+.btn.primary:not(:disabled):active { filter: brightness(0.88) saturate(0.95); }
+
+/* 图标按钮：小目标需更大缩放比例才可感（韦伯定律） */
+.icon-btn {
+  transition: background var(--dur-1), color var(--dur-1),
+              transform var(--dur-release) var(--ease-spring);
+}
+.icon-btn:not(:disabled):active {
+  transform: scale(0.86);
+  transition: transform var(--dur-1) var(--ease-press), background var(--dur-1), color var(--dur-1);
+}
+
+/* chip 家族（.fval/.ap-chip/.ep-chip 在各自页面样式里同律处理） */
+.chip {
+  transition: background var(--dur-1), color var(--dur-1), border-color var(--dur-1),
+              transform var(--dur-release) var(--ease-spring);
+}
+.chip:active {
+  transform: scale(0.94);
+  transition: transform var(--dur-1) var(--ease-press), background var(--dur-1), color var(--dur-1);
+}
+.chip.active:active { filter: brightness(0.9); }
+
+/* 菜单/导航列表项：不缩放，60ms 背景瞬时闪现（列表语法零延迟，
+   逐行缩放会引起文字亚像素抖动） */
+.nav-item { transition: background 60ms linear, color var(--dur-1); }
+.nav-item:active { background: var(--bg-4); }
+
+/* 开关：拨杆按住先放大（抓取感），松手过冲回位——全应用唯一允许的弹簧运动 */
+.switch { transition: background var(--dur-2) var(--ease-out), border-color var(--dur-2); }
+.switch::after { transition: transform var(--dur-release) var(--ease-spring), background var(--dur-2); }
+.switch:active:not(.on)::after { transform: scale(1.12); }
+.switch:active.on::after { transform: translateX(18px) scale(1.12); }
+.switch:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 2px; }
+
+/* 视频卡片：大表面轻缩放 + 悬停阴影回缩（下沉时影子变小，物理自洽） */
+.vcard { transition: transform var(--dur-2) var(--ease-out); }
+.vcard:active { transform: scale(0.985); transition-duration: var(--dur-1); }
+.vcard:active .poster { box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4); }
+
+/* 海报 reveal 指针光斑（配合 app.js pointerReveal；no-anim 时 JS 停更） */
+.vcard .poster::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: 1;
+  background: radial-gradient(220px circle at var(--mx, 50%) var(--my, 50%), rgba(255, 255, 255, 0.13), transparent 60%);
+  opacity: 0; transition: opacity var(--dur-2) var(--ease-out);
+  pointer-events: none;
+}
+.vcard:hover .poster::before { opacity: 1; }
+/* 海报上的角标压在光斑之上 */
+.vcard .poster .remarks, .vcard .poster .site-tag, .vcard .poster .fav-tag { z-index: 2; }
+
+/* ---------- 禁用与加载 ---------- */
+.btn:disabled, .pill-btn:disabled, .cbtn:disabled {
+  opacity: 0.4; filter: saturate(0.35); cursor: not-allowed; transform: none;
+}
+/* 触发网络请求的按钮：JS 点击后加 .loading（aria-busy 同步设置） */
+.btn.loading { pointer-events: none; }
+.btn.loading > * { visibility: hidden; }
+.btn.loading::after {
+  content: ""; position: absolute; inset: 0; margin: auto;
+  width: 15px; height: 15px; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--text-1) 25%, transparent);
+  border-top-color: var(--text-1);
+  animation: spin 0.7s linear infinite;
+}
+.btn.primary.loading::after { border-color: rgba(255, 255, 255, 0.35); border-top-color: #fff; }
+.btn { position: relative; }
+
+/* ---------- 弹层编排：统一曲线与时阶 ---------- */
+@keyframes dropIn { from { opacity: 0; transform: translateY(-4px) scale(0.985); } to { opacity: 1; transform: none; } }
+@keyframes modalIn { from { opacity: 0; transform: translateY(10px) scale(0.97); } to { opacity: 1; transform: none; } }
+.modal { animation: modalIn var(--dur-3) var(--ease-out); }
+.toast { animation: toastIn var(--dur-3) var(--ease-out); }
+@keyframes toastIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.toast.out { transition: opacity var(--dur-2), transform var(--dur-2); }
+
+/* ---------- 动效降级：变量归零即全局短路 ---------- */
+body.no-anim {
+  --dur-1: 0ms; --dur-2: 0ms; --dur-3: 0ms; --dur-4: 0ms; --dur-release: 0ms;
+}
+body.no-anim *, body.no-anim *::before, body.no-anim *::after {
+  animation: none !important; transition: none !important;
+}
+/* 系统级减少动效：保留 80ms 淡入（状态可见性是信息不是装饰），
+   位移退化为纯淡入、卡片图片不再缩放 */
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-1: 0ms; --dur-2: 0ms; --dur-3: 80ms; --dur-4: 80ms; --dur-release: 0ms; }
+  *, *::before, *::after {
+    animation-duration: 80ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .vcard:hover .poster img { transform: none !important; }
+  .vcard:hover .poster::before { opacity: 0 !important; }
+  .modal, .toast { animation: fadeIn 80ms linear !important; }
+}

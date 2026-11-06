@@ -76,8 +76,14 @@ function switchView(name) {
   state.view = name;
   $$('.nav-item[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   for (const v of ['home', 'search', 'fav', 'history']) {
-    $(`#view${v[0].toUpperCase()}${v.slice(1)}`).classList.toggle('hidden', v !== name);
-    if (v === name) $(`#view${v[0].toUpperCase()}${v.slice(1)}`).classList.add('fade-view');
+    const view = $(`#view${v[0].toUpperCase()}${v.slice(1)}`);
+    view.classList.toggle('hidden', v !== name);
+    if (v === name) {
+      // 强制回流重播入场动画（否则 class 已存在，动画每个视图只播一次）
+      view.classList.remove('fade-view');
+      void view.offsetWidth;
+      view.classList.add('fade-view');
+    }
   }
   content.scrollTop = 0;
   if (name === 'fav') renderFavorites();
@@ -1430,11 +1436,38 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
-    if ($('#addSourceOverlay').classList.contains('open')) { closeModal($('#addSourceOverlay')); return; }
+    // 逐层关闭：外观抽屉（最高层）→ 分享播放 → 添加源
+    for (const id of ['#apOverlay', '#sharePlayOverlay', '#addSourceOverlay']) {
+      const ov = $(id);
+      if (ov && ov.classList.contains('open')) { ov.classList.remove('open'); return; }
+    }
   }
   if (inInput) return;
   if (e.key === '/') { e.preventDefault(); searchInput.focus(); }
 });
+
+// ===================== 指针跟随光斑（Fluent reveal，仅海报与主按钮） =====================
+// 事件委托 + rAF 节流：每帧最多向当前悬停的一个元素写 --mx/--my，
+// 伪元素 radial-gradient 重绘范围仅一张海报，无布局抖动。
+(function pointerReveal() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  let raf = 0, target = null, lastEvt = null;
+  const apply = () => {
+    raf = 0;
+    if (!target || !lastEvt) return;
+    const r = target.getBoundingClientRect();   // 只读，不强制 layout
+    target.style.setProperty('--mx', (lastEvt.clientX - r.left) + 'px');
+    target.style.setProperty('--my', (lastEvt.clientY - r.top) + 'px');
+  };
+  document.addEventListener('pointermove', (e) => {
+    if (document.body.classList.contains('no-anim')) { target = null; return; }
+    lastEvt = e;
+    const t = e.target.closest ? e.target.closest('.vcard .poster, .btn.primary') : null;
+    target = t;
+    if (target && !raf) raf = requestAnimationFrame(apply);
+  }, { passive: true });
+  document.addEventListener('pointerleave', () => { target = null; }, true);
+})();
 
 // ===================== 启动 =====================
 updateBadges();

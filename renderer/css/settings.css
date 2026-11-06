@@ -28,9 +28,10 @@
   cursor: pointer;
   text-align: left;
   font-family: inherit;
-  transition: background 0.15s, color 0.15s;
+  transition: background 60ms linear, color var(--dur-1);
 }
 .s-tab:hover { background: var(--bg-2); color: var(--text-1); }
+.s-tab:active { background: var(--bg-3); }
 .s-tab.active { background: var(--accent-soft); color: #cfc9ff; font-weight: 600; }
 
 .s-main { flex: 1; overflow-y: auto; padding: 18px 22px 40px; }
@@ -71,9 +72,10 @@
   border-radius: var(--r-md);
   padding: 14px 16px;
   cursor: pointer;
-  transition: transform 0.15s, border-color 0.15s, background 0.15s;
+  transition: transform var(--dur-release) var(--ease-spring), border-color var(--dur-1), background var(--dur-1);
 }
 .prov-card:hover { transform: translateY(-2px); border-color: var(--line-strong); background: var(--bg-3); }
+.prov-card:active { transform: translateY(0) scale(0.99); transition: transform var(--dur-1) var(--ease-press); }
 .prov-card .pc-head { display: flex; align-items: center; gap: 10px; }
 .prov-card .pc-name { font-weight: 700; font-size: 14px; flex: 1; }
 .prov-card .pc-state { font-size: 12px; color: var(--text-3); margin-top: 8px; }
@@ -118,8 +120,12 @@
 .prio-chip .prio-btn {
   background: none; border: none; color: var(--text-3);
   cursor: pointer; padding: 2px 5px; font-size: 11px;
+  min-width: 24px; min-height: 24px; display: inline-grid; place-items: center;   /* 命中区扩到 24px 下限 */
+  border-radius: 6px;
+  transition: color var(--dur-1), background var(--dur-1), transform var(--dur-release) var(--ease-spring);
 }
 .prio-chip .prio-btn:hover { color: var(--text-1); }
+.prio-chip .prio-btn:active { transform: scale(0.85); background: var(--bg-4); transition: transform var(--dur-1) var(--ease-press); }
 .prio-chip.fixed { opacity: 0.6; }
 
 /* Emby 行 */

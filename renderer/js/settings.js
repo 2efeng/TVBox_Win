@@ -809,6 +809,19 @@ async function viewLog(name) {
   } catch (e) { toast(`读取失败：${e.message}`, 'err'); }
 }
 
+// 开关键盘可达性：div.switch 原本 Tab 不可达；补 role/tabindex/aria-checked
+// （class 变化经 MutationObserver 同步，兼容异步失败回滚的路径）与 Space/Enter 触发
+$$('.switch').forEach(sw => {
+  sw.setAttribute('role', 'switch');
+  sw.setAttribute('tabindex', '0');
+  sw.setAttribute('aria-checked', String(sw.classList.contains('on')));
+  new MutationObserver(() => sw.setAttribute('aria-checked', String(sw.classList.contains('on'))))
+    .observe(sw, { attributes: true, attributeFilter: ['class'] });
+  sw.addEventListener('keydown', (e) => {
+    if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); sw.click(); }
+  });
+});
+
 // ===================== 关于 =====================
 async function renderAbout() {
   if (window.tvboxNative) {

@@ -70,9 +70,10 @@ body { background: #08090d; }
   font-size: 30px;
   cursor: pointer;
   box-shadow: 0 8px 30px rgba(124, 108, 255, 0.45);
-  transition: transform 0.15s;
+  transition: transform var(--dur-release) var(--ease-spring), box-shadow var(--dur-2);
 }
 .big-play:hover { transform: scale(1.07); }
+.big-play:active { transform: scale(0.94); transition: transform var(--dur-1) var(--ease-press); }
 .ended-actions { display: flex; gap: 12px; }
 
 /* OSD */
@@ -86,7 +87,7 @@ body { background: #08090d; }
   font-size: 13.5px;
   z-index: 8;
   pointer-events: none;
-  animation: osdIn 0.2s ease;
+  animation: osdIn var(--dur-2) var(--ease-out);
 }
 @keyframes osdIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 
@@ -155,11 +156,17 @@ body { background: #08090d; }
   padding: 7px 9px;
   border-radius: 7px;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition: background var(--dur-1), color var(--dur-1),
+              transform var(--dur-release) var(--ease-spring);
   flex: 0 0 auto;
   font-family: inherit;
 }
 .cbtn:hover { background: rgba(255, 255, 255, 0.12); }
+.cbtn:not(:disabled):active {
+  transform: scale(0.85);
+  background: rgba(255, 255, 255, 0.18);   /* 压在视频画面上，反馈需更强 */
+  transition: transform var(--dur-1) var(--ease-press), background var(--dur-1);
+}
 .cbtn.active { color: #b3aaff; }
 .cbtn:disabled { opacity: 0.35; cursor: not-allowed; }
 #btnFs { font-size: 12px; }
@@ -211,9 +218,10 @@ body { background: #08090d; }
   cursor: pointer;
   font-size: 13px;
   color: var(--text-2);
-  transition: background 0.12s, color 0.12s;
+  transition: background 60ms linear, color var(--dur-1);
 }
 .cm-item:hover { background: var(--bg-3); color: var(--text-1); }
+.cm-item:active { background: var(--bg-4); }
 .cm-item.active { background: var(--accent-soft); color: #cfc9ff; }
 .cm-item .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-sep { height: 1px; background: var(--line); margin: 5px 6px; }
@@ -304,10 +312,12 @@ body { background: #08090d; }
   font-size: 14px;
   cursor: pointer;
   display: grid; place-items: center;
-  transition: all 0.15s;
+  transition: background var(--dur-1), color var(--dur-1), border-color var(--dur-1),
+              transform var(--dur-release) var(--ease-spring);
   font-family: inherit;
 }
 .sm-fav:hover { background: var(--bg-3); color: var(--text-1); }
+.sm-fav:active { transform: scale(0.88); transition: transform var(--dur-1) var(--ease-press); }
 .sm-fav.active { background: rgba(255, 184, 77, 0.15); border-color: rgba(255, 184, 77, 0.4); color: #ffb84d; }
 
 .sm-desc {
@@ -348,9 +358,11 @@ body { background: #08090d; }
   font-size: 12.5px;
   cursor: pointer;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  transition: all 0.12s;
+  transition: background var(--dur-1), color var(--dur-1), border-color var(--dur-1),
+              transform var(--dur-release) var(--ease-spring);
 }
 .ep-chip:hover { background: var(--bg-3); color: var(--text-1); }
+.ep-chip:active { transform: scale(0.94); transition: transform var(--dur-1) var(--ease-press); }
 .ep-chip.playing { background: var(--grad); color: #fff; font-weight: 600; border-color: transparent; }
 .ep-chip.flash { animation: epFlash 0.9s ease; }
 @keyframes epFlash { 0%, 60% { box-shadow: 0 0 0 2px var(--accent); } 100% { box-shadow: none; } }
@@ -374,10 +386,12 @@ body { background: #08090d; }
   padding: 6px 12px;
   border-radius: 7px;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition: background var(--dur-1), color var(--dur-1),
+              transform var(--dur-release) var(--ease-spring);
   font-family: inherit;
 }
 .tb-btn:hover { background: var(--bg-4); color: var(--text-1); }
+.tb-btn:active { transform: scale(0.97) translateY(0.5px); transition: transform var(--dur-1) var(--ease-press); }
 .tb-btn svg { width: 14px; height: 14px; }
 
 /* 网页全屏 */

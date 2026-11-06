@@ -12,12 +12,18 @@
   color: var(--text-1);
   font-size: 13px;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background var(--dur-1), border-color var(--dur-1),
+              transform var(--dur-release) var(--ease-spring);
 }
 .pill-btn:hover:not(:disabled) { background: var(--bg-3); }
+.pill-btn:not(:disabled):active {
+  transform: scale(0.97) translateY(0.5px);
+  transition: transform var(--dur-1) var(--ease-press), background var(--dur-1);
+}
 .pill-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .pill-btn .pill-label { min-width: 0; }
-.pill-btn .caret { width: 14px; height: 14px; opacity: 0.6; flex: 0 0 14px; }
+.pill-btn .caret { width: 14px; height: 14px; opacity: 0.6; flex: 0 0 14px; transition: transform var(--dur-2) var(--ease-out); }
+.dropdown.open .pill-btn .caret { transform: rotate(180deg); }   /* 展开方向自证 */
 .pill-ico { font-size: 13px; }
 .dropdown-menu {
   position: absolute;
@@ -34,7 +40,7 @@
   display: none;
   z-index: 800;
 }
-.dropdown.open .dropdown-menu { display: block; animation: popIn 0.16s ease; }
+.dropdown.open .dropdown-menu { display: block; animation: dropIn var(--dur-2) var(--ease-out); transform-origin: top left; }
 .dropdown-item {
   display: flex; align-items: center; gap: 8px;
   padding: 8px 10px;
@@ -42,9 +48,10 @@
   cursor: pointer;
   color: var(--text-2);
   font-size: 13px;
-  transition: background 0.12s, color 0.12s;
+  transition: background 60ms linear, color var(--dur-1);
 }
 .dropdown-item:hover { background: var(--bg-3); color: var(--text-1); }
+.dropdown-item:active { background: var(--bg-4); }
 .dropdown-item.active { background: var(--accent-soft); color: #cfc9ff; }
 .dropdown-item .di-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dropdown-sep { height: 1px; background: var(--line); margin: 5px 8px; }
@@ -61,7 +68,7 @@
   min-width: 200px;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
-.searchbox:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(124, 108, 255, 0.18); }
+.searchbox:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .searchbox svg { width: 16px; height: 16px; color: var(--text-3); flex: 0 0 16px; }
 .searchbox input {
   flex: 1; min-width: 0;
@@ -87,8 +94,10 @@
   display: flex; align-items: center; gap: 8px;
   padding: 7px 9px; border-radius: 7px;
   cursor: pointer; font-size: 13px; color: var(--text-2);
+  transition: background 60ms linear, color var(--dur-1);
 }
 .search-pop .sp-item:hover { background: var(--bg-3); color: var(--text-1); }
+.search-pop .sp-item:active { background: var(--bg-4); }
 .search-pop .sp-item .del { opacity: 0; color: var(--text-3); font-size: 14px; padding: 0 4px; }
 .search-pop .sp-item:hover .del { opacity: 1; }
 .search-pop .sp-item .del:hover { color: var(--err); }
@@ -126,9 +135,11 @@
   background: var(--bg-3);
   border: 1px solid transparent;
   cursor: pointer;
-  transition: all 0.12s;
+  transition: background var(--dur-1), color var(--dur-1), border-color var(--dur-1),
+              transform var(--dur-release) var(--ease-spring);
 }
 .filter-row .fval:hover { color: var(--text-1); background: var(--bg-4); }
+.filter-row .fval:active { transform: scale(0.94); transition: transform var(--dur-1) var(--ease-press); }
 .filter-row .fval.active { background: var(--grad); color: #fff; }
 
 /* 视图头 */
@@ -253,9 +264,12 @@
 .ap-chip {
   padding: 6px 14px; border-radius: 999px; font-size: 12.5px;
   background: var(--bg-3); border: 1px solid var(--line); color: var(--text-2);
-  cursor: pointer; transition: all 0.15s;
+  cursor: pointer;
+  transition: background var(--dur-1), color var(--dur-1), border-color var(--dur-1),
+              transform var(--dur-release) var(--ease-spring);
 }
 .ap-chip:hover { background: var(--bg-4); color: var(--text-1); }
+.ap-chip:active { transform: scale(0.94); transition: transform var(--dur-1) var(--ease-press); }
 .ap-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 
 .ap-swatches { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -289,11 +303,7 @@ body.ap-list .vcard .vsub { margin: 0; flex: 1 1 auto; }
 body.hide-sub .vcard .vsub { display: none; }
 body.no-lift .vcard:hover { transform: none; }
 body.no-lift .vcard:hover .poster img { transform: none; }
-body.no-anim .vcard, body.no-anim .vcard *, body.no-anim .fade-view,
-body.no-anim .overlay, body.no-anim .modal,
-body.no-anim .dropdown-menu, body.no-anim .search-pop {
-  transition: none !important; animation: none !important;
-}
+/* no-anim 全局短路已迁移至 theme.css（三窗口共用），此处不再重复定义 */
 
 /* 背景风格预设（外观设置） */
 body.ap-bg-black {
