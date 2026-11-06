@@ -6,6 +6,7 @@
  */
 import { $, $$, el, toast, openModal, closeModal, fmtWhen } from './ui.js';
 import * as store from './store.js';
+import { initAppearanceSync } from './appearance.js';
 
 // ===================== API 封装 =====================
 async function api(path, method = 'GET', body = null) {
@@ -111,6 +112,7 @@ function openProvider(p) {
   body.innerHTML = '';
   foot.innerHTML = '';
   const creds = panCreds[p.id] || {};
+  const fieldInputs = {};   // f.key → input 元素（登录按钮必须读当前值，不能按索引/快照取）
 
   // 二维码登录区
   if (p.qr) {
@@ -136,6 +138,7 @@ function openProvider(p) {
     });
     if (f.type === 'textarea') input.value = val;
     if (f.readonly) input.readOnly = true;
+    fieldInputs[f.key] = input;
     body.append(el('div', { class: 'pv-form-row' },
       el('label', {}, f.label),
       input,
@@ -178,8 +181,8 @@ function openProvider(p) {
         el('button', { class: 'btn primary', onclick: async () => {
           try {
             await api('/woniu4k/login', 'PUT', {
-              account: creds.account || ($(`#provBody input[placeholder="输入账号"]`) || {}).value,
-              password: creds.password || '',
+              account: (fieldInputs.account && fieldInputs.account.value) || creds.account || '',
+              password: (fieldInputs.password && fieldInputs.password.value) || creds.password || '',
               verify: capInput.value, taskId: taskIdHolder.v
             });
             toast('蜗牛登录成功', 'ok'); closeModal($('#provOverlay')); refreshPans();
@@ -189,11 +192,12 @@ function openProvider(p) {
       body.append(el('div', { class: 'pv-form-row' }, el('label', {}, '验证码登录'), row));
     } else if (p.sms && p.account && p.id === 'pan189') {
       // 天翼账密登录（可能触发短信）
-      const accInput = body.querySelectorAll('.pv-form-row input')[1];
-      const pwdInput = body.querySelectorAll('.pv-form-row input')[2];
+      const accInput = fieldInputs.account;
+      const pwdInput = fieldInputs.password;
+      if (!accInput || !pwdInput) { console.warn('[prov] pan189 缺少账号/密码字段'); }
       row.append(el('button', { class: 'btn primary', onclick: async () => {
         try {
-          const r = await api('/pan189/account', 'PUT', { account: accInput.value, password: pwdInput.value });
+          const r = await api('/pan189/account', 'PUT', { account: (accInput || {}).value || '', password: (pwdInput || {}).value || '' });
           if (r && r.sms) { toast('需要短信验证，请在短信登录区完成', 'warn', 4000); }
           else { toast('已保存/登录', 'ok'); closeModal($('#provOverlay')); refreshPans(); }
         } catch (e) { toast(`失败：${e.message}`, 'err'); }
@@ -252,6 +256,9 @@ async function startQr(p, provider) {
 }
 
 function pollQrLoop(p, provider, taskId, attempt = 0) {
+  // 弹窗已关闭：停止轮询（否则后台空转最长 5 分钟，重开后还会对着已重建的 DOM 继续跑）
+  const overlayOpen = () => { const o = $('#provOverlay'); return !!o && o.classList.contains('open'); };
+  if (!overlayOpen()) return;
   if (attempt > 200) {   // 约 5 分钟后停止轮询
     const box = $('#qrBox');
     if (box) {
@@ -261,6 +268,7 @@ function pollQrLoop(p, provider, taskId, attempt = 0) {
     return;
   }
   qrTimer = setTimeout(async () => {
+    if (!overlayOpen()) return;
     const done = await pollQr(p, provider, taskId, false);
     if (!done) pollQrLoop(p, provider, taskId, attempt + 1);
   }, 1500);
@@ -809,3 +817,6 @@ async function renderAbout() {
     $('#aboutInfo').textContent = `Electron ${info.electron}\nChromium ${info.chrome}\nNode.js ${info.node}\n运行模式：${info.isPackaged ? '打包版' : '开发版'}\n服务仅监听本机（127.0.0.1），不对局域网开放`;
   }
 }
+
+// 外观（主题色/背景/动效开关）与主界面保持一致并实时跟随
+initAppearanceSync();

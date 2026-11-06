@@ -663,42 +663,36 @@ function createHandler() {
 function startServer(opts = {}) {
   DATA_ROOT = (opts && opts.dataRoot) || DATA_ROOT;
   extEngine.init({ backendUrl: BACKEND_URL });
-  server = http.createServer(createHandler());
-  serverInfo.port = PORT;
   pruneRespCache();
-
-  server.on('error', (err) => {
-    if (err.code === 'EADDRINUSE') {
-      // 自动换下一个端口（最多 +10），独立运行时避免残留进程占用导致无法启动
-      if (serverInfo.port - PORT < 10) {
-        const next = serverInfo.port + 1;
-        console.warn(`[Server] 端口 ${serverInfo.port} 被占用，尝试 ${next} ...`);
-        serverInfo.port = next;
-        try { server.close(); } catch (e) {}
-        server = http.createServer(createHandler());
-        bindServer(server);
-      } else {
-        console.error(`\n❌ [TVBox Win] 端口 ${PORT}~${PORT + 10} 均被占用，请先结束残留进程（停止.bat）。\n`);
-      }
-    } else {
-      console.error('[Server] error:', err.message);
-    }
-  });
-
-  return new Promise((resolve) => {
-    serverInfo._resolve = resolve;
-    bindServer(server);
-  });
+  return bindWithRetry(PORT, 10);
 }
 
-function bindServer(srv) {
-  // 仅绑定本机回环：服务只供当前应用使用，不开放局域网访问（也免去防火墙弹窗）
-  srv.listen(serverInfo.port, '127.0.0.1', () => {
-    console.log('======================================================');
-    console.log(`🚀 TVBox Win 网关已启动: http://127.0.0.1:${serverInfo.port}（仅本机）`);
-    console.log(`⚙️  后端引擎: ${BACKEND_URL}`);
-    console.log('======================================================');
-    if (serverInfo._resolve) { const r = serverInfo._resolve; serverInfo._resolve = null; r(serverInfo.port); }
+// 递归端口绑定：每个 server 实例都先挂 error 再 listen。
+// 修复两连坑：① 重试分支新建的 server 未挂 error 监听，二次占用即未捕获异常崩主进程；
+// ② 端口链走完仍未绑定成功时必须 reject，让 main.js 弹窗提示而不是永久无窗挂死。
+function bindWithRetry(port, attempts) {
+  return new Promise((resolve, reject) => {
+    const srv = http.createServer(createHandler());
+    srv.once('error', (err) => {
+      try { srv.close(); } catch (e) {}
+      if (err.code === 'EADDRINUSE' && attempts > 0) {
+        const next = port + 1;
+        console.warn(`[Server] 端口 ${port} 被占用，尝试 ${next} ...`);
+        bindWithRetry(next, attempts - 1).then(resolve, reject);
+      } else {
+        reject(new Error(`端口 ${port} 绑定失败（${err.message}）。可运行程序目录下的「停止.bat」清理残留进程，或设置环境变量 TVBOX_WIN_PORT 指定其他端口。`));
+      }
+    });
+    // 仅绑定本机回环：服务只供当前应用使用，不开放局域网访问（也免去防火墙弹窗）
+    srv.listen(port, '127.0.0.1', () => {
+      server = srv;
+      serverInfo.port = port;
+      console.log('======================================================');
+      console.log(`🚀 TVBox Win 网关已启动: http://127.0.0.1:${port}（仅本机）`);
+      console.log(`⚙️  后端引擎: ${BACKEND_URL}`);
+      console.log('======================================================');
+      resolve(port);
+    });
   });
 }
 
@@ -709,7 +703,7 @@ function stopServer() {
   }
 }
 
-const serverInfo = { port: PORT, _resolve: null };
+const serverInfo = { port: PORT };
 
 function getServerInfo() {
   return serverInfo;

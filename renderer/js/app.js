@@ -7,6 +7,8 @@ import { $, $$, el, escapeHtml, toast, openModal, closeModal, bindOverlayClose,
          skeletonGrid, fmtTime, fmtWhen, attachImgFade, debounce } from './ui.js';
 import { safeFetchJson, getSpiderApiUrl, spiderCall } from './spider.js';
 import * as store from './store.js';
+import { AP_DEFAULTS, AP_ACCENTS, getAppearanceState, applyAppearance as applyAppearanceShared,
+         saveAndBroadcastAppearance } from './appearance.js';
 
 // ===================== 全局状态 =====================
 const state = {
@@ -577,47 +579,10 @@ $('#btnAddBuiltin').addEventListener('click', () => {
 });
 
 // ===================== 外观设置 =====================
-const AP_DEFAULTS = {
-  cardW: 158, gap: 16, radius: 12,
-  accent: '', bg: 'default', view: 'poster',
-  showSub: true, hoverLift: true, anim: true
-};
-const AP_ACCENTS = [
-  { v: '',        name: '默认紫' },
-  { v: '#4f9cff', name: '蓝' },
-  { v: '#22c3a6', name: '青' },
-  { v: '#3ddc97', name: '绿' },
-  { v: '#fb923c', name: '橙' },
-  { v: '#f472b6', name: '粉' },
-  { v: '#f87171', name: '红' },
-  { v: '#fbbf24', name: '金' }
-];
-let apState = { ...AP_DEFAULTS, ...(store.getAppearance() || {}) };
-
-function applyAppearance() {
-  const r = document.documentElement.style;
-  r.setProperty('--card-w', `${apState.cardW}px`);
-  r.setProperty('--card-gap', `${apState.gap}px`);
-  r.setProperty('--card-radius', `${apState.radius}px`);
-  if (apState.accent) {
-    r.setProperty('--accent', apState.accent);
-    r.setProperty('--accent-soft', `color-mix(in srgb, ${apState.accent} 16%, transparent)`);
-    r.setProperty('--accent-2', `color-mix(in srgb, ${apState.accent} 55%, #4f9cff)`);
-    r.setProperty('--grad', `linear-gradient(135deg, ${apState.accent} 0%, color-mix(in srgb, ${apState.accent} 55%, #4f9cff) 100%)`);
-  } else {
-    for (const k of ['--accent', '--accent-soft', '--accent-2', '--grad']) r.removeProperty(k);
-  }
-  const b = document.body.classList;
-  b.toggle('ap-list', apState.view === 'list');
-  for (const bg of ['black', 'navy', 'graphite', 'pine', 'wine', 'cocoa']) {
-    b.toggle(`ap-bg-${bg}`, apState.bg === bg);
-  }
-  b.toggle('hide-sub', !apState.showSub);
-  b.toggle('no-lift', !apState.hoverLift);
-  b.toggle('no-anim', !apState.anim);
-}
-
-function saveAppearance() { store.saveAppearance(apState); }
+// token/落盘/广播在 appearance.js（三窗口共享）；此处只保留面板交互
+let apState = getAppearanceState();
+function applyAppearance() { applyAppearanceShared(apState); }
+function saveAppearance() { saveAndBroadcastAppearance(apState); }
 
 function setAppearance(patch) {
   apState = { ...apState, ...patch };
@@ -1235,7 +1200,8 @@ function renderSearchResults(kw, groups, failCount, poolSize, doneCount, settled
 // 搜索框交互
 const searchInput = $('#searchInput');
 searchInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
+  // isComposing/keyCode 229：中文输入法组词时按 Enter 是"上屏"不是"搜索"，必须放行
+  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
     const kw = searchInput.value.trim();
     if (kw) { $('#searchHistoryPop').classList.add('hidden'); performSearch(kw); }
   }

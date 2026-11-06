@@ -3,7 +3,7 @@
  * 职责：应用生命周期 / 主窗口·播放器窗口·设置窗口 / 托盘 / 单实例
  * 服务端（内嵌网关 + 后端引擎）由 ./server 与 ./backend-bridge 承担
  */
-const { app, BrowserWindow, Tray, Menu, shell, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, shell, ipcMain, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { getServerInfo } = require('./server');
@@ -337,6 +337,10 @@ function createSettingsWindow(anchor) {
   win.loadURL(`${BASE_URL()}/settings${anchor ? `#tab=${anchor}` : ''}`);
   win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(({ url: u }) => handleOpen(u, '', win));
+  // 与主窗/播放器窗一致：阻止顶层导航到外部站点（防第三方内容劫持设置页）
+  win.webContents.on('will-navigate', (e, u) => {
+    if (!u.startsWith(BASE_URL())) { e.preventDefault(); shell.openExternal(u); }
+  });
   return win;
 }
 
@@ -485,7 +489,14 @@ app.whenReady().then(async () => {
   const { startServer } = require('./server');
   const backendBridge = require('./backend-bridge');
   backendBridge.init({ dataRoot: dataRoot() });
-  await startServer({ dataRoot: dataRoot() });   // 端口绑定完成后再开窗口
+  try {
+    await startServer({ dataRoot: dataRoot() });   // 端口绑定完成后再开窗口
+  } catch (e) {
+    // 端口链全部被占用等致命启动错误：必须给出可见提示，否则双击无窗永久挂死
+    dialog.showErrorBox('TVBox Win 启动失败', `${e.message}`);
+    app.quit();
+    return;
+  }
   backendBridge.start();
 
   mainWindow = createMainWindow();

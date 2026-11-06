@@ -6,6 +6,7 @@
 import { $, $$, el, toast, fmtTime, djb2, attachImgFade } from './ui.js';
 import { safeFetchJson, parseLines, decodePanShare, buildProxyUrl, isHlsUrl } from './spider.js';
 import * as store from './store.js';
+import { initAppearanceSync } from './appearance.js';
 import { DanmuEngine } from './danmu.js';
 
 // ===================== 载荷解析 =====================
@@ -216,7 +217,7 @@ function mountStream(gen, startSeek, useHls, extSubs) {
     fetchMediaTracks();
     loadDanmuForCurrent();
     if (extSubs && extSubs.length) loadExternalSubTracks(extSubs);
-    setTimeout(prefetchNext, 3000);
+    // 播放中出错监听必须同步注册（canplay 后初始 once 监听已消耗，缺失会导致中途出错静默黑屏）
     video.addEventListener('error', () => {
       if (gen === S.gen && S.canplayed) {
         S.canplayed = false;
@@ -547,9 +548,10 @@ async function loadDanmuForCurrent() {
   const key = `${S.vodId}|${S.lineIndex}|${S.epIndex}`;
   if (S.danmuLoadedFor === key) return;
   S.danmuLoadedFor = key;
-  if (!danmuCfg.on) return;
+  // 按钮可见性与开关状态无关：默认关闭时也必须露出入口，否则永远无法开启
   $('#btnDanmu').classList.remove('hidden');
   $('#btnDanmuMenu').classList.remove('hidden');
+  if (!danmuCfg.on) return;
   try {
     const r = await danmu.loadAuto((S.vod && S.vod.vod_name) || '', ep ? ep.name : '');
     if (r.count > 0) showOsd(`已加载弹幕 ${r.count} 条（${r.source}）`);
@@ -1139,6 +1141,7 @@ function downloadCurrent() {
 
 // ===================== 启动 =====================
 async function bootstrap() {  window.__bootDone = true;
+  initAppearanceSync();   // 主题色/背景/动效开关与主界面一致并实时跟随
   danmu.enabled = danmuCfg.on;
   danmu.speed = danmuCfg.speed;
   danmu.scale = danmuCfg.scale;
