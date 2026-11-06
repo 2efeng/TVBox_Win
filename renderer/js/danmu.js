@@ -138,6 +138,8 @@ export class DanmuEngine {
       node.style.left = '50%';
       node.style.transform = 'translateX(-50%)';
     } else {
+      // 高峰限流：超出上限直接丢弃（渲染量恒定，画质优先于完整性）
+      if (this.active.filter(a => a.kind === 'scroll').length >= 60) { node.remove(); return; }
       lane = this._allocScrollLane(w);
       extra = {
         kind: 'scroll',
@@ -146,7 +148,9 @@ export class DanmuEngine {
         w
       };
       node.style.top = `${lane.offset}px`;
-      node.style.left = `${extra.x}px`;
+      node.style.left = '0';
+      // transform 合成器路径：每帧只写 translate3d（写 left 会触发布局）
+      node.style.transform = `translate3d(${extra.x}px,0,0)`;
     }
     this.active.push({ node, item, ...extra });
   }
@@ -204,7 +208,7 @@ export class DanmuEngine {
       if (a.kind === 'scroll') {
         const speed = Math.max(80, lw / 9) * this.speed;
         a.x -= speed * dt;
-        a.node.style.left = `${a.x}px`;
+        a.node.style.transform = `translate3d(${a.x}px,0,0)`;
         if (a.x + a.w < -20) { a.node.remove(); this.active.splice(i, 1); }
       } else {
         a.age += dt;

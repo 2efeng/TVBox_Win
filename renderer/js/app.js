@@ -591,33 +591,40 @@ $('#btnAddBuiltin').addEventListener('click', () => {
 let apState = getAppearanceState();
 function applyAppearance() { applyAppearanceShared(apState); }
 function saveAppearance() { saveAndBroadcastAppearance(apState); }
+const saveAppearanceDebounced = debounce(() => saveAppearance(), 300);
+// 关窗/关页兜底冲刷，防抖 300ms 内的最后一步不丢
+window.addEventListener('pagehide', () => { try { saveAppearance(); } catch (e) {} });
 
 function setAppearance(patch) {
   apState = { ...apState, ...patch };
   applyAppearance();
-  saveAppearance();
-  renderAppearancePanel();
+  saveAppearanceDebounced();
+  refreshAppearancePanel();
 }
 
 function openAppearancePanel() {
   $('#apOverlay').classList.add('open');
   renderAppearancePanel();
 }
-function closeAppearancePanel() { $('#apOverlay').classList.remove('open'); }
+function closeAppearancePanel() {
+  $('#apOverlay').classList.remove('open');
+  saveAppearance();   // 立即冲刷防抖中的改动
+}
 
+let apPanelBuilt = false;
 function renderAppearancePanel() {
-  $('#apCardW').value = apState.cardW;  $('#apCardWVal').textContent = `${apState.cardW}px`;
-  $('#apGap').value = apState.gap;      $('#apGapVal').textContent = `${apState.gap}px`;
-  $('#apRadius').value = apState.radius; $('#apRadiusVal').textContent = `${apState.radius}px`;
-  $$('#apView .ap-chip').forEach(b => b.classList.toggle('active', b.dataset.v === apState.view));
-  $$('#apBg .ap-chip').forEach(b => b.classList.toggle('active', b.dataset.v === apState.bg));
-  $$('#apToggles .ap-chip').forEach(b => b.classList.toggle('active', !!apState[b.dataset.k]));
+  if (!apPanelBuilt) { buildAppearancePanel(); apPanelBuilt = true; }
+  refreshAppearancePanel();
+}
 
+/** 色板等静态结构只建一次（原每 tick 全量重建：自定义色 input 拖动中自身被反复移出 DOM） */
+function buildAppearancePanel() {
   const sw = $('#apSwatches');
   sw.innerHTML = '';
   for (const a of AP_ACCENTS) {
     sw.append(el('button', {
-      class: `ap-swatch ${apState.accent === a.v ? 'active' : ''}`,
+      class: 'ap-swatch',
+      'data-v': a.v,
       title: a.name,
       style: { background: a.v || 'var(--accent)' },
       onclick: () => setAppearance({ accent: a.v })
@@ -626,19 +633,35 @@ function renderAppearancePanel() {
   const custom = el('div', { class: 'ap-swatch ap-swatch-custom', title: '自定义颜色' });
   const colorInput = document.createElement('input');
   colorInput.type = 'color';
-  colorInput.value = /^#[0-9a-f]{6}$/i.test(apState.accent) ? apState.accent : '#e8e4da';
+  colorInput.id = 'apCustomColor';
   colorInput.addEventListener('input', () => setAppearance({ accent: colorInput.value }));
   custom.append(colorInput);
   sw.append(custom);
+}
+
+/** 刷新只改 active class / 数值文本 / 色轮当前值，不重建节点 */
+function refreshAppearancePanel() {
+  $('#apCardW').value = apState.cardW;  $('#apCardWVal').textContent = `${apState.cardW}px`;
+  $('#apGap').value = apState.gap;      $('#apGapVal').textContent = `${apState.gap}px`;
+  $('#apRadius').value = apState.radius; $('#apRadiusVal').textContent = `${apState.radius}px`;
+  $$('#apView .ap-chip').forEach(b => b.classList.toggle('active', b.dataset.v === apState.view));
+  $$('#apBg .ap-chip').forEach(b => b.classList.toggle('active', b.dataset.v === apState.bg));
+  $$('#apToggles .ap-chip').forEach(b => b.classList.toggle('active', !!apState[b.dataset.k]));
+  $$('#apSwatches .ap-swatch[data-v]').forEach(b => {
+    const v = b.dataset.v || '';
+    b.classList.toggle('active', apState.accent === v);
+  });
+  const colorInput = $('#apCustomColor');
+  if (colorInput) colorInput.value = /^#[0-9a-f]{6}$/i.test(apState.accent) ? apState.accent : '#e8e4da';
 }
 
 $('#btnAppearance').addEventListener('click', openAppearancePanel);
 $('#btnApClose').addEventListener('click', closeAppearancePanel);
 $('#btnApDone').addEventListener('click', closeAppearancePanel);
 $('#btnApReset').addEventListener('click', () => setAppearance({ ...AP_DEFAULTS }));
-$('#apCardW').addEventListener('input', e => { apState.cardW = Number(e.target.value); applyAppearance(); $('#apCardWVal').textContent = `${apState.cardW}px`; saveAppearance(); });
-$('#apGap').addEventListener('input', e => { apState.gap = Number(e.target.value); applyAppearance(); $('#apGapVal').textContent = `${apState.gap}px`; saveAppearance(); });
-$('#apRadius').addEventListener('input', e => { apState.radius = Number(e.target.value); applyAppearance(); $('#apRadiusVal').textContent = `${apState.radius}px`; saveAppearance(); });
+$('#apCardW').addEventListener('input', e => { apState.cardW = Number(e.target.value); applyAppearance(); $('#apCardWVal').textContent = `${apState.cardW}px`; saveAppearanceDebounced(); });
+$('#apGap').addEventListener('input', e => { apState.gap = Number(e.target.value); applyAppearance(); $('#apGapVal').textContent = `${apState.gap}px`; saveAppearanceDebounced(); });
+$('#apRadius').addEventListener('input', e => { apState.radius = Number(e.target.value); applyAppearance(); $('#apRadiusVal').textContent = `${apState.radius}px`; saveAppearanceDebounced(); });
 $$('#apView .ap-chip').forEach(b => b.addEventListener('click', () => setAppearance({ view: b.dataset.v })));
 $$('#apBg .ap-chip').forEach(b => b.addEventListener('click', () => setAppearance({ bg: b.dataset.v })));
 $$('#apToggles .ap-chip').forEach(b => b.addEventListener('click', () => setAppearance({ [b.dataset.k]: !apState[b.dataset.k] })));
@@ -835,22 +858,28 @@ async function loadCategory(tid, tidName, extend, append = false) {
     if (!append) {
       if (/backend unreachable|引擎启动中/i.test(e.message || '')) { renderEngineBootingCard(gen); return; }
       renderSiteError(e.message || String(e));
+    } else {
+      // 追加失败：回滚页码（失败页不被永久跳过），sentinel 保持可见供再次触发
+      state.page = Math.max(1, state.page - 1);
+      toast(`加载更多失败：${e.message || e}`, 'err');
     }
   } finally {
     $('#infiniteSentinel').classList.toggle('hidden', state.page >= state.pagecount || gen !== state.siteLoadGen);
   }
 }
 
+// 无限滚动：IntersectionObserver 预加载（rootMargin 60% 提前量，滚动中持续触发），
+// 替代原「尾沿 debounce」——滚到底部不再出现「硬停-等加载-再滚」顿挫
 let loadingNext = false;
-content.addEventListener('scroll', debounce(() => {
+const sentinelIO = new IntersectionObserver((ents) => {
+  if (!ents.some(x => x.isIntersecting)) return;
   if (state.view !== 'home' || !state.tid || state.loadingHome || loadingNext) return;
   if (state.page >= state.pagecount) return;
-  if (content.scrollHeight - content.scrollTop - content.clientHeight < 450) {
-    loadingNext = true;
-    state.page++;
-    loadCategory(state.tid, state.tidName, { ...state.extend }, true).finally(() => { loadingNext = false; });
-  }
-}, 120));
+  loadingNext = true;
+  state.page++;
+  loadCategory(state.tid, state.tidName, { ...state.extend }, true).finally(() => { loadingNext = false; });
+}, { root: content, rootMargin: '60% 0px' });
+sentinelIO.observe($('#infiniteSentinel'));
 
 function renderSiteError(msg) {
   $('#homeGridHost').innerHTML = '';
@@ -891,6 +920,59 @@ function setViewTitle(prefix) {
 }
 
 // ===================== 卡片 =====================
+// 事件委托：卡片交互统一挂 grid 容器（千卡场景监听器从 ~6000 个降为每 grid 6 个），
+// card→数据 的映射走 WeakMap（卡片被 innerHTML 清空后自动可回收）
+const cardData = new WeakMap();   // card element -> { item, site, pressed }
+function bindGridDelegation(grid) {
+  if (grid.__delegated) return;
+  grid.__delegated = true;
+  const pressTimers = new Map();   // pointerId -> { card, timer, pressed }
+  let lastPress = null;            // { card, pressed }：长按触发后吞掉随后的 click
+
+  grid.addEventListener('click', (e) => {
+    const card = e.target.closest('.vcard');
+    if (!card) return;
+    const rec = cardData.get(card);
+    if (!rec) return;
+    if (lastPress && lastPress.card === card && lastPress.pressed) {
+      lastPress.pressed = false;
+      return;   // 长按已消费这次按压
+    }
+    openPlayerForVod(rec.item, rec.site);
+  });
+  grid.addEventListener('contextmenu', (e) => {
+    const card = e.target.closest('.vcard');
+    if (!card) return;
+    const rec = cardData.get(card);
+    if (!rec) return;
+    e.preventDefault();
+    performSearch(rec.item.vod_name);
+  });
+  grid.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;   // 仅左键长按；右键由 contextmenu 处理
+    const card = e.target.closest('.vcard');
+    if (!card) return;
+    const rec = cardData.get(card);
+    if (!rec) return;
+    const entry = { card, pressed: false, timer: 0 };
+    entry.timer = setTimeout(() => {
+      entry.pressed = true;
+      lastPress = { card, pressed: true };
+      if (navigator.vibrate) navigator.vibrate(45);
+      performSearch(rec.item.vod_name);
+    }, 520);
+    pressTimers.set(e.pointerId, entry);
+  });
+  const cancel = (e) => {
+    const entry = pressTimers.get(e.pointerId);
+    if (entry) { clearTimeout(entry.timer); pressTimers.delete(e.pointerId); }
+  };
+  grid.addEventListener('pointermove', cancel);
+  grid.addEventListener('pointerup', cancel);
+  grid.addEventListener('pointerleave', cancel);
+  grid.addEventListener('pointercancel', cancel);
+}
+
 function createVideoCard(item, opts = {}) {
   const name = item.vod_name || '未知';
   const remarks = item.vod_remarks || '';
@@ -908,22 +990,7 @@ function createVideoCard(item, opts = {}) {
   card.append(poster);
   card.append(el('div', { class: 'vname' }, name));
   card.append(el('div', { class: 'vsub' }, item.vod_actor || item.type_name || remarks || ''));
-
-  let pressTimer = null, pressed = false;
-  card.addEventListener('click', () => { if (!pressed) openPlayerForVod(item, opts.site); });
-  card.addEventListener('contextmenu', (e) => { e.preventDefault(); performSearch(name); });
-  card.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;   // 仅左键长按；右键由 contextmenu 处理，避免双触发
-    pressed = false;
-    pressTimer = setTimeout(() => {
-      pressed = true;
-      if (navigator.vibrate) navigator.vibrate(45);
-      performSearch(name);
-    }, 520);
-  });
-  card.addEventListener('pointermove', () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } });
-  card.addEventListener('pointerup', () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } });
-  card.addEventListener('pointerleave', () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } });
+  cardData.set(card, { item, site: opts.site || null, pressed: false });
   return card;
 }
 
@@ -932,6 +999,7 @@ function renderVideoCards(list, host, replace) {
   let grid = host.querySelector(':scope > .grid');
   if (!grid) {
     grid = el('div', { class: 'grid' });
+    bindGridDelegation(grid);
     host.append(grid);
   }
   const frag = document.createDocumentFragment();
@@ -985,8 +1053,8 @@ function launchPlayerWindow(payload) {
   window.open(`/player.html?v=${Date.now()}#k=${k}&p=${p}`, '_blank');
 }
 
-// 清扫 1 小时前的孤儿 payload
-(function sweepPayloads() {
+// 清扫 1 小时前的孤儿 payload（原仅启动跑一次：应用常驻托盘数天后残留堆积）
+function sweepPayloads() {
   try {
     const now = Date.now();
     for (let i = 0; i < localStorage.length; i++) {
@@ -999,7 +1067,9 @@ function launchPlayerWindow(payload) {
       }
     }
   } catch (e) {}
-})();
+}
+sweepPayloads();
+setInterval(sweepPayloads, 60e3);
 
 // ===================== 全网搜索 =====================
 function normTitle(s) {
@@ -1192,7 +1262,7 @@ function renderSearchResults(kw, groups, failCount, poolSize, doneCount, settled
   }
   if (rendered >= total) return;
   if (!rendered) host.innerHTML = '';
-  const grid = host.querySelector('.grid') || (() => { const g = el('div', { class: 'grid' }); host.append(g); return g; })();
+  const grid = host.querySelector('.grid') || (() => { const g = el('div', { class: 'grid' }); bindGridDelegation(g); host.append(g); return g; })();
   let idx = 0;
   for (const g of filtered) {
     for (const it of g.items) {
@@ -1255,6 +1325,7 @@ function renderFavorites() {
     return;
   }
   const grid = el('div', { class: 'grid' });
+  bindGridDelegation(grid);
   for (const f of list) {
     const card = createVideoCard(
       { vod_id: f.vodId, vod_name: f.vodName, vod_pic: f.vodPic, vod_remarks: '' },
@@ -1291,12 +1362,9 @@ async function locateSiteAcrossSources(siteKey, siteName) {
   if (site) return { site, switched: false, srcName: '' };
   const originIdx = state.activeIdx;
   const order = state.sources.map((s, i) => i).filter(i => i !== originIdx);
-  // 有缓存的源排前面（秒查）
-  order.sort((a, b) => {
-    const ha = !!(store.getSourceCache(state.sources[a].url) || {}).sites;
-    const hb = !!(store.getSourceCache(state.sources[b].url) || {}).sites;
-    return (ha ? 0 : 1) - (hb ? 0 : 1);
-  });
+  // 有缓存的源排前面（秒查）——预计算布尔数组，避免比较器内反复触发整表 JSON.parse
+  const hasCache = state.sources.map(s => !!(store.getSourceCache(s.url) || {}).sites);
+  order.sort((a, b) => (hasCache[a] ? 0 : 1) - (hasCache[b] ? 0 : 1));
   // 2) 其他源缓存秒查，命中直接切换
   for (const i of order) {
     const cached = store.getSourceCache(state.sources[i].url) || {};

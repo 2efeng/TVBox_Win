@@ -39,22 +39,30 @@ export function getAppearance() { return readJSON(K.APPEARANCE, {}); }
 export function saveAppearance(v) { writeJSON(K.APPEARANCE, v || {}); }
 
 // ---------- 源站点列表缓存（秒开站点列表 + 离线兜底） ----------
-export function getSourceCache(url) {
-  const map = readJSON(K.SRC_CACHE, {});
-  return map[url] || null;
+// 内存写穿层：热路径（排序比较器/跨源定位）不再每次整表 JSON.parse 数百 KB
+let _srcMap = null;
+function srcMap() {
+  if (_srcMap) return _srcMap;
+  _srcMap = readJSON(K.SRC_CACHE, {});
+  // storage 事件跨窗口同步（同源多窗口共享 localStorage）
+  window.addEventListener('storage', (e) => {
+    if (e.key === K.SRC_CACHE) _srcMap = null;   // 失效，下次读时重建
+  });
+  return _srcMap;
 }
+export function getSourceCache(url) { return srcMap()[url] || null; }
 export function setSourceCache(url, data) {
-  const map = readJSON(K.SRC_CACHE, {});
+  const map = srcMap();
   map[url] = { ...data, updatedAt: data.updatedAt || Date.now() };
   try {
     writeJSON(K.SRC_CACHE, map);
   } catch (e) {
     // 超出 localStorage 配额：只保留当前源的缓存
-    try { writeJSON(K.SRC_CACHE, { [url]: map[url] }); } catch (e2) {}
+    try { writeJSON(K.SRC_CACHE, { [url]: map[url] }); _srcMap = { [url]: map[url] }; } catch (e2) {}
   }
 }
 export function deleteSourceCache(url) {
-  const map = readJSON(K.SRC_CACHE, {});
+  const map = srcMap();
   if (map[url]) { delete map[url]; writeJSON(K.SRC_CACHE, map); }
 }
 export function getActiveSourceIdx() {

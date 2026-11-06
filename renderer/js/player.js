@@ -496,10 +496,13 @@ async function loadSubFromUrl(url, name) {
   }
 }
 
-function loadExternalSubTracks(subs) {
-  (subs || []).slice(0, 4).forEach((s, i) => {
-    loadSubFromUrl(s.url, s.name || `外挂字幕${i + 1}`);
-  });
+async function loadExternalSubTracks(subs) {
+  // 串行加载、首条成功即挂载（原并发下"最终显示哪条"取决于网络完成顺序）
+  const list = (subs || []).slice(0, 4);
+  for (let i = 0; i < list.length; i++) {
+    const ok = await loadSubFromUrl(list[i].url, list[i].name || `外挂字幕${i + 1}`);
+    if (ok) return;
+  }
 }
 
 // 本地字幕
