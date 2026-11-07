@@ -24,7 +24,8 @@
     "asar": true,
     "asarUnpack": [
       "backend/**",
-      "lib/**"
+      "lib/**",
+      "tools/**"
     ],
     "files": [
       "main/**",
