@@ -8,7 +8,7 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win nsis --x64 && electron-builder --win portable --x64 -c.files=[\"main/**\",\"renderer/**\",\"backend/**\",\"lib/**\",\"drpy-corpus/**\",\"tools/**\",\"package.json\"]"
+    "dist": "electron-builder --win nsis --x64 && node scripts/build-portable.js"
   },
   "devDependencies": {
     "electron": "^45.2.1",
