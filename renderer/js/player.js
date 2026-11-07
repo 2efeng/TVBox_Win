@@ -1160,6 +1160,54 @@ function downloadCurrent() {
 }
 
 // ===================== 启动 =====================
+// ===================== 线路优选（按已登录网盘） =====================
+// 线路名 → 网盘 provider 键（与设置中心 /api/status 的 providers 对齐）
+const LINE_PAN_MAP = [
+  [/夸克|quark/i, 'quark'],
+  [/UC|uc网盘/i, 'uc'],
+  [/115/i, 'pan115'],
+  [/百度|baidu/i, 'baidu'],
+  [/天翼|189/i, 'pan189'],
+  [/移动|139/i, 'new139'],
+  [/123/i, 'pan123'],
+  [/迅雷|thunder/i, 'thunder'],
+  [/光鸭|guangya/i, 'guangya'],
+];
+let _panLoginCache = null;   // { at, set } 已登录 provider 集合
+async function panLoginSet() {
+  if (_panLoginCache && Date.now() - _panLoginCache.at < 600000) return _panLoginCache.set;
+  const set = new Set();
+  try {
+    const r = await safeFetchJson('/website/api/status', null, 8000);
+    const provs = (r && r.data && r.data.providers) || {};
+    for (const [k, v] of Object.entries(provs)) {
+      if (v && v.login) set.add(k);
+    }
+  } catch (e) { /* 状态拿不到就不排序（保持原顺序） */ }
+  _panLoginCache = { at: Date.now(), set };
+  return set;
+}
+/**
+ * 已登录网盘线路排前、未登录网盘线路殿后，其余居中；组内保持原顺序。
+ * 站点线路第 0 条常是未登录的网盘（如 115），点开即失败——优选后
+ * 默认线路就是已登录网盘（如夸克/百度），符合"哪个网盘的资源用哪个网盘的 cookie"。
+ */
+async function preferLinesByLogin(lines) {
+  if (!lines || lines.length <= 1) return lines;
+  const loggedIn = await panLoginSet();
+  if (!loggedIn.size) return lines;
+  const rank = (line) => {
+    for (const [re, prov] of LINE_PAN_MAP) {
+      if (re.test(line.name || '')) return loggedIn.has(prov) ? 0 : 2;
+    }
+    return 1;   // 非网盘线路（抖音专线等）
+  };
+  return lines
+    .map((l, i) => ({ l, i, r: rank(l) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.l);
+}
+
 async function bootstrap() {  window.__bootDone = true;
   initAppearanceSync();   // 主题色/背景/动效开关与主界面一致并实时跟随
   danmu.enabled = danmuCfg.on;
@@ -1181,6 +1229,9 @@ async function bootstrap() {  window.__bootDone = true;
       S.vod = { ...S.vod, ...vod, vod_name: payload.vodName || vod.vod_name || S.vod.vod_name };
       S.lines = parseLines(vod);
       if (!S.lines.length) return fatal('该影片没有可用播放线路');
+      // 线路优选：已登录网盘的线路排前（哪个网盘的资源用哪个网盘的 cookie），
+      // 未知/免登录线路居中，未登录网盘线路殿后；同组内保持站点原始顺序
+      S.lines = await preferLinesByLogin(S.lines);
       // 续播决策：payload.resume > 本地历史 > 第一集
       let resume = payload.resume || null;
       if (!resume) {
@@ -1190,7 +1241,13 @@ async function bootstrap() {  window.__bootDone = true;
         }
       }
       if (resume) {
-        S.lineIndex = resume.lineIndex; S.epIndex = resume.epIndex;
+        // 先按线路名定位（线路优选可能调整了顺序），找不到再退回记录的下标
+        let li = resume.lineIndex || 0;
+        if (resume.lineName) {
+          const byName = S.lines.findIndex(l => l.name === resume.lineName);
+          if (byName >= 0) li = byName;
+        }
+        S.lineIndex = li; S.epIndex = resume.epIndex;
         toast(`已从上次位置继续（${fmtTime(resume.currentTime)}）`, 'ok');
         selectEp(S.lineIndex, S.epIndex, resume.currentTime || 0, false);
       } else {
