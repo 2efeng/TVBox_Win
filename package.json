@@ -33,6 +33,7 @@
       "backend/**",
       "lib/**",
       "drpy-corpus/**",
+      "data/**",
       "package.json",
       "tools/**"
     ],
