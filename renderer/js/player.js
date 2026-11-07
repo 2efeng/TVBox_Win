@@ -180,7 +180,7 @@ async function doSelect(startSeek) {
   if (gen !== S.gen) return;
 
   if (!data || !data.url || typeof data.url !== 'string' || !/^https?:/i.test(data.url)) {
-    const msg = (data && (data.error || data.msg)) || '未返回可播放地址';
+    const msg = (data && (data.message || data.error || data.msg)) || '未返回可播放地址';
     return fail('parse', String(msg));
   }
 
