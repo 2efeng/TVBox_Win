@@ -30,7 +30,7 @@ const state = {
 };
 
 const content = $('#content');
-let appVersion = 'TVBox Win v1.5.6';
+let appVersion = 'TVBox Win v1.5.7';
 
 // ===================== 服务状态 =====================
 let svcTimer = 0;
@@ -1391,6 +1391,20 @@ async function locateSiteAcrossSources(siteKey, siteName) {
 }
 
 async function openFavorite(f) {
+  // 分享播放收藏（siteKey=push）：同 resumeFromHistory，直接走 push 引擎
+  if (f.siteKey === 'push') {
+    launchPlayerWindow({
+      mode: 'detail',
+      vodId: f.vodId,
+      vod: { vod_id: f.vodId, vod_name: f.vodName || '', vod_pic: f.vodPic || '' },
+      vodName: f.vodName || '分享播放',
+      siteKey: 'push', siteName: '分享播放',
+      initUrl: '/api/spider/push/init',
+      detailUrl: '/api/spider/push/detail',
+      playUrl: '/api/spider/push/play'
+    });
+    return;
+  }
   const res = await locateSiteAcrossSources(f.siteKey, f.siteName);
   if (!res) {
     toast(`站点「${f.siteName || f.siteKey}」不在任何已配置的源中（可能已被源更新移除）`, 'err', 4200);
@@ -1437,6 +1451,26 @@ function renderHistory() {
 }
 
 async function resumeFromHistory(h) {
+  // 分享播放条目（siteKey=push）：站点不在任何源里，直接走 push 引擎续播，
+  // 不做跨源定位（否则会去搜遍所有源最后报"不在任何已配置的源中"）
+  if (h.siteKey === 'push') {
+    launchPlayerWindow({
+      mode: 'detail',
+      vodId: h.vodId,
+      vod: { vod_id: h.vodId, vod_name: h.vodName || '', vod_pic: h.vodPic || '' },
+      vodName: h.vodName || '分享播放',
+      siteKey: 'push', siteName: '分享播放',
+      initUrl: '/api/spider/push/init',
+      detailUrl: '/api/spider/push/detail',
+      playUrl: '/api/spider/push/play',
+      resume: {
+        lineIndex: h.lineIndex || 0,
+        epIndex: h.epIndex || 0,
+        startSeek: h.currentTime ?? h.startSeek ?? 0
+      }
+    });
+    return;
+  }
   const res = await locateSiteAcrossSources(h.siteKey, h.siteName);
   if (!res) {
     toast(`「${h.siteName || h.siteKey}」不在任何已配置的源中（可能已被源更新移除）`, 'err', 4200);
