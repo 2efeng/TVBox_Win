@@ -570,6 +570,103 @@ function forwardToBackend(req, res, targetPath) {
   else req.pipe(proxyReq);
 }
 
+/* ===================== 后端推流的原始 socket 转发 =====================
+ * 后端的多线程推流响应会带 Content-Disposition 等含非 ASCII 字符的头
+ * （中文文件名），Node HTTP 客户端解析器直接拒绝（Invalid header value
+ * char）→ 表现为 502「Backend unreachable」。此路由绕过 Node 解析器：
+ * 裸 socket 收发 + 头清洗（文件名头重编码为 filename*，其余非法头丢弃），
+ * chunked 响应自行解码后交由本端 HTTP 服务重新分帧。
+ */
+const net = require('net');
+function rawForwardToBackend(req, res) {
+  const sock = net.connect(BACKEND_PORT, '127.0.0.1');
+  let phase = 'head';           // head → body
+  let buf = Buffer.alloc(0);
+  let status = 200;
+  let outHeaders = [];
+  let chunked = false;
+  let chunkRemain = 0;          // >0：当前 chunk 剩余；-1：非 chunked 直通
+  let trailer = false;
+
+  const cleanup = () => { try { sock.destroy(); } catch (e) {} };
+  res.on('close', cleanup);
+  res.on('error', cleanup);
+  sock.on('error', () => {
+    if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'text/plain' }); res.end('proxy error'); }
+    cleanup();
+  });
+
+  sock.on('connect', () => {
+    const lines = [`${req.method} ${req.url} HTTP/1.1`, `Host: 127.0.0.1:${BACKEND_PORT}`, 'Connection: close'];
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (['connection', 'host', 'content-length', 'accept-encoding'].includes(k)) continue;
+      lines.push(`${k}: ${Array.isArray(v) ? v.join(', ') : v}`);
+    }
+    sock.write(lines.join('\r\n') + '\r\n\r\n');
+  });
+
+  const emitRaw = (data) => {
+    if (chunkRemain === -1) { if (!res.write(data)) sock.pause(); return; }
+    // chunked 解码
+    let pos = 0;
+    while (pos < data.length) {
+      if (chunkRemain > 0) {
+        const take = Math.min(chunkRemain, data.length - pos);
+        if (!res.write(data.subarray(pos, pos + take))) sock.pause();
+        chunkRemain -= take;
+        pos += take;
+      } else if (!trailer) {
+        // 找 chunk 大小行
+        const nl = data.indexOf('\r\n', pos);
+        if (nl < 0) { buf = Buffer.concat([Buffer.alloc(0), data.subarray(pos)]); chunkRemain = 0; return; }
+        const sizeStr = data.subarray(pos, nl).toString('latin1').split(';')[0].trim();
+        const size = parseInt(sizeStr, 16);
+        if (!Number.isFinite(size)) { trailer = true; pos = data.length; break; }
+        if (size === 0) { trailer = true; pos = nl + 4 <= data.length ? data.length : pos; try { res.end(); } catch (e) {} cleanup(); return; }
+        chunkRemain = size;
+        pos = nl + 2;
+      } else { pos = data.length; }
+    }
+  };
+
+  res.on('drain', () => { if (!sock.destroyed) sock.resume(); });
+
+  sock.on('data', (d) => {
+    if (phase === 'body') return emitRaw(d);
+    buf = Buffer.concat([buf, d]);
+    const idx = buf.indexOf('\r\n\r\n');
+    if (idx < 0) return;
+    const head = buf.slice(0, idx).toString('latin1');
+    const lines = head.split('\r\n');
+    status = parseInt((lines[0] || '').split(' ')[1], 10) || 200;
+    for (let i = 1; i < lines.length; i++) {
+      const ci = lines[i].indexOf(':');
+      if (ci <= 0) continue;
+      const name = lines[i].slice(0, ci).trim();
+      let val = lines[i].slice(ci + 1).trim();
+      if (/^(connection|transfer-encoding|keep-alive|content-length)$/i.test(name)) {
+        if (/^transfer-encoding$/i.test(name) && /chunked/i.test(val)) chunked = true;
+        continue;
+      }
+      // 头清洗：非 ASCII（如中文文件名）——文件名头重编码，其余丢弃
+      if (/[^\x20-\x7E]/.test(val)) {
+        if (/^content-disposition$/i.test(name)) {
+          const m = val.match(/filename="?([^";]*)"?:?/i);
+          if (m) val = `attachment; filename*=UTF-8''${encodeURIComponent(Buffer.from(m[1], 'latin1').toString('utf8'))}`;
+          else continue;
+        } else continue;
+      }
+      outHeaders.push([name, val]);
+    }
+    phase = 'body';
+    chunkRemain = chunked ? 0 : -1;
+    res.writeHead(status, outHeaders);
+    const rest = buf.slice(idx + 4);
+    if (rest.length) emitRaw(rest);
+    else if (!chunked) { /* 直通模式无 body 则等待 */ }
+  });
+}
+
 // ===================== 静态文件 =====================
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -760,6 +857,10 @@ function createHandler() {
       if (pathname.startsWith('/website/api/') && !isLocalRequest(req)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ error: 'Forbidden' }));
+      }
+      // 后端推流路由走原始 socket 转发（响应头含中文文件名，Node 解析器会拒收）
+      if (pathname.startsWith('/spider/push/proxy/')) {
+        return rawForwardToBackend(req, res);
       }
       return forwardToBackend(req, res, pathname);
     }
