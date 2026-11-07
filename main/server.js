@@ -803,7 +803,7 @@ function createHandler() {
 // ===================== 启停 =====================
 function startServer(opts = {}) {
   DATA_ROOT = (opts && opts.dataRoot) || DATA_ROOT;
-  extEngine.init({ backendUrl: BACKEND_URL });
+  extEngine.init({ backendUrl: BACKEND_URL, dataRoot: DATA_ROOT });
   pruneRespCache();
   // 常驻场景下缓存目录持续增长：每小时清一次（unref 不阻止退出）
   setInterval(pruneRespCache, 3600e3).unref();

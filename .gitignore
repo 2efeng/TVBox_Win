@@ -9,3 +9,4 @@ appFlags.json
 *.log
 resp_cache/
 .claude/
+jar_cache/

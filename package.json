@@ -33,7 +33,8 @@
       "lib/**",
       "drpy-corpus/**",
       "data/**",
-      "package.json"
+      "package.json",
+      "tools/**"
     ],
     "compression": "normal",
     "win": {
