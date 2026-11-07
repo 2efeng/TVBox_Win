@@ -63,13 +63,22 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
 
   const parsedUrl = new URL(targetUrl);
   const clientLib = parsedUrl.protocol === 'https:' ? https : http;
+  // 本地后端推流地址（夸克等网盘原画多线程代理）：Chrome 播放器会「首发-
+  // 中止-跳尾取 moov」，前一会话收尾期间下一个请求可能排队——放宽超时并
+  // 允许超时重试一次，避免 demuxer 拿不到 moov 报 data source error
+  const isSelfBackendProxy = /^127\.0\.0\.1$/.test(parsedUrl.hostname) && /\/spider\/push\/proxy\//.test(parsedUrl.pathname);
+  const upstreamTimeout = isSelfBackendProxy ? 45000 : UPSTREAM_TIMEOUT;
+  const DBG = (msg) => { try { require('fs').appendFileSync(require('path').join(DATA_ROOT, 'logs', 'stream-debug.log'), `[${new Date().toISOString()}] ${msg}\n`); } catch (e) {} };
+  const reqTag = 'st-' + Math.random().toString(36).slice(2, 8);
+  DBG(`${reqTag} start range=${req.headers.range || '-'} self=${isSelfBackendProxy} to=${upstreamTimeout} url=${targetUrl.slice(0, 90)}`);
 
-  const proxyReq = clientLib.request(targetUrl, {
+  const makeAttempt = () => clientLib.request(targetUrl, {
     method: 'GET',
     agent: upstreamAgents[parsedUrl.protocol.replace(':', '')],
-    timeout: UPSTREAM_TIMEOUT,
+    timeout: upstreamTimeout,
     headers: { ...headers, host: parsedUrl.host }
   }, (proxyRes) => {
+    DBG(`${reqTag} response ${proxyRes.statusCode} ct=${proxyRes.headers['content-type'] || ''} cl=${proxyRes.headers['content-length'] || '-'} cr=${(proxyRes.headers['content-range'] || '-').slice(0, 40)}`);
     if ([301, 302, 303, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {
       if (redirectDepth >= 5) {
         if (!res.headersSent) {
@@ -158,6 +167,16 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
     if (proxyRes.headers['content-length']) resHeaders['Content-Length'] = proxyRes.headers['content-length'];
     if (proxyRes.headers['content-range']) resHeaders['Content-Range'] = proxyRes.headers['content-range'];
     if (proxyRes.headers['accept-ranges']) resHeaders['Accept-Ranges'] = proxyRes.headers['accept-ranges'];
+    // 206 必须带 Content-Length：上游 chunked 流没有时从 Content-Range 计算
+    if (proxyRes.statusCode === 206 && resHeaders['Content-Range'] && !resHeaders['Content-Length']) {
+      const m = resHeaders['Content-Range'].match(/bytes\s+(\d+)-(\d+)\/(\d+)/i);
+      if (m) resHeaders['Content-Length'] = String(Number(m[2]) - Number(m[1]) + 1);
+    }
+    if (proxyRes.statusCode === 206 && !resHeaders['Content-Length'] && resHeaders['Content-Range']) {
+      // 无法计算时退化为 200（Chrome 对无 CL 的 206 会中止）
+      delete resHeaders['Content-Range'];
+      proxyRes.statusCode = 200;
+    }
 
     res.writeHead(proxyRes.statusCode, resHeaders);
 
@@ -303,21 +322,46 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
     proxyRes.pipe(res);
   });
 
-  proxyReq.on('error', (err) => {
-    if (!res.headersSent) {
-      res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
-      res.end(`Proxy Error: ${err.message}`);
-    }
-  });
-  proxyReq.on('timeout', () => {
-    proxyReq.destroy();
-    if (!res.headersSent) {
-      res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
-      res.end('Proxy Error: upstream timeout');
-    }
-  });
+  let proxyReq = null;
+  let timedOutRetries = 0;
+  let retrying = false;   // 超时→destroy 会派生 socket error；重试期间 error 处理器不得写 502
 
-  const cleanup = () => { if (!proxyReq.destroyed) proxyReq.destroy(); };
+  const bindProxyEvents = () => {
+    proxyReq.on('error', (err) => {
+      DBG(`${reqTag} upstream error${retrying ? ' (retrying, suppressed)' : ''}: ${err.message}`);
+      if (retrying) return;   // 超时引发的挂断：重试已接管，不能提前 502
+      if (!res.headersSent) {
+        res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+        res.end(`Proxy Error: ${err.message}`);
+      }
+    });
+    proxyReq.on('timeout', () => {
+      DBG(`${reqTag} timeout (retry=${timedOutRetries})`);
+      retrying = true;
+      proxyReq.destroy();
+      // 本地后端推流：前一会话收尾导致排队时重试通常即成功
+      if (isSelfBackendProxy && !res.headersSent && timedOutRetries < 2) {
+        timedOutRetries++;
+        setTimeout(() => {
+          if (res.headersSent || res.writableEnded || res.destroyed) { retrying = false; return; }
+          proxyReq = makeAttempt();
+          retrying = false;
+          bindProxyEvents();
+          proxyReq.end();
+        }, 500);   // 半秒退避：给后端会话收尾时间
+        return;
+      }
+      retrying = false;
+      if (!res.headersSent) {
+        res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+        res.end('Proxy Error: upstream timeout');
+      }
+    });
+  };
+  proxyReq = makeAttempt();
+  bindProxyEvents();
+
+  const cleanup = () => { if (!proxyReq.destroyed) proxyReq.destroy(); DBG(`${reqTag} client-close`); };
   res.on('close', () => { if (!res.writableEnded) cleanup(); });
   req.on('error', cleanup);
   res.on('error', cleanup);
@@ -644,12 +688,14 @@ function rawForwardToBackend(req, res) {
       if (ci <= 0) continue;
       const name = lines[i].slice(0, ci).trim();
       let val = lines[i].slice(ci + 1).trim();
-      if (/^(connection|transfer-encoding|keep-alive|content-length)$/i.test(name)) {
-        if (/^transfer-encoding$/i.test(name) && /chunked/i.test(val)) chunked = true;
-        continue;
+      if (/^(connection|keep-alive)$/i.test(name)) continue;
+      if (/^transfer-encoding$/i.test(name)) {
+        if (/chunked/i.test(val)) chunked = true;
+        continue;   // 分帧由本端重新控制：有 Content-Length 时直通，否则本端分帧
       }
-      // 头清洗：非 ASCII（如中文文件名）——文件名头重编码，其余丢弃
-      if (/[^\x20-\x7E]/.test(val)) {
+      // Content-Length 保留透传：206 + Content-Range + Content-Length 才是
+      // Chromium 媒体栈接受的合法分块响应（缺 Content-Length 会 ERR_ABORTED）
+      if (/^[^\x20-\x7E]/.test(val) || /[\x00-\x08\x0a-\x1f\x7f]/.test(val)) {
         if (/^content-disposition$/i.test(name)) {
           const m = val.match(/filename="?([^";]*)"?:?/i);
           if (m) val = `attachment; filename*=UTF-8''${encodeURIComponent(Buffer.from(m[1], 'latin1').toString('utf8'))}`;
@@ -660,6 +706,16 @@ function rawForwardToBackend(req, res) {
     }
     phase = 'body';
     chunkRemain = chunked ? 0 : -1;
+    // Chromium 媒体栈要求 206 必须带 Content-Length（上游 fastify 是 chunked 流
+    // 不带 CL，会导致 video 元素 ERR_ABORTED→stalled 无限等待）；
+    // 从 Content-Range 计算补齐。本端显式 CL 后 Node 走 identity 分帧，
+    // 与解块后的字节数严格一致。
+    if (status === 206) {
+      const crHeader = outHeaders.find(h => /^content-range$/i.test(h[0]));
+      const hasCL = outHeaders.some(h => /^content-length$/i.test(h[0]));
+      const m = crHeader && crHeader[1].match(/bytes\s+(\d+)-(\d+)\/(\d+)/i);
+      if (m && !hasCL) outHeaders.push(['Content-Length', String(Number(m[2]) - Number(m[1]) + 1)]);
+    }
     res.writeHead(status, outHeaders);
     const rest = buf.slice(idx + 4);
     if (rest.length) emitRaw(rest);
@@ -877,6 +933,12 @@ function createHandler() {
     }
     if (pathname === '/player' || pathname === '/player.html') {
       return serveStatic(res, path.join(RENDERER_DIR, 'player.html'));
+    }
+    // 根级其他 .html（如 /selftest.html 自检页）：存在于 renderer 即直出
+    if (pathname.endsWith('.html')) {
+      const safe = path.normalize(pathname).replace(/^(\.\.[\/\\])+/, '');
+      const f = path.join(RENDERER_DIR, safe);
+      if (f.startsWith(RENDERER_DIR) && fs.existsSync(f)) return serveStatic(res, f);
     }
 
     // ---- renderer 静态资源 ----
