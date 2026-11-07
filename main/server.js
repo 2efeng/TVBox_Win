@@ -63,13 +63,26 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
 
   const parsedUrl = new URL(targetUrl);
   const clientLib = parsedUrl.protocol === 'https:' ? https : http;
+  const DBG = (msg) => { try { require('fs').appendFileSync(require('path').join(DATA_ROOT, 'logs', 'stream-debug.log'), `[${new Date().toISOString()}] ${msg}\n`); } catch (e) {} };
+  const reqTag = 'st-' + Math.random().toString(36).slice(2, 8);
+  // 后端推流地址（任意蜘蛛 /spider/<x>/proxy/，如 muou 网盘原画多线程代理）：
+  // 响应头含中文文件名会被 Node HTTP 解析器拒收（实测 muou 站夸克原画
+  // 100% 复现 Invalid header value char → 502 → 播放器跳极速线）。
+  // 改走原始 socket 转发（头清洗 + 206 补 CL + 超时重试）。
+  if (isBackendProxyStreamUrl(targetUrl)) {
+    DBG(`${reqTag} start raw-backend-stream range=${req.headers.range || '-'} url=${targetUrl.slice(0, 90)}`);
+    return rawBackendStream(res, {
+      method: req.method,
+      pathWithQuery: parsedUrl.pathname + parsedUrl.search,
+      srcHeaders: { range: req.headers.range, 'user-agent': req.headers['user-agent'] },
+      port: Number(parsedUrl.port) || BACKEND_PORT
+    });
+  }
   // 本地后端推流地址（夸克等网盘原画多线程代理）：Chrome 播放器会「首发-
   // 中止-跳尾取 moov」，前一会话收尾期间下一个请求可能排队——放宽超时并
   // 允许超时重试一次，避免 demuxer 拿不到 moov 报 data source error
   const isSelfBackendProxy = /^127\.0\.0\.1$/.test(parsedUrl.hostname) && /\/spider\/push\/proxy\//.test(parsedUrl.pathname);
   const upstreamTimeout = isSelfBackendProxy ? 45000 : UPSTREAM_TIMEOUT;
-  const DBG = (msg) => { try { require('fs').appendFileSync(require('path').join(DATA_ROOT, 'logs', 'stream-debug.log'), `[${new Date().toISOString()}] ${msg}\n`); } catch (e) {} };
-  const reqTag = 'st-' + Math.random().toString(36).slice(2, 8);
   DBG(`${reqTag} start range=${req.headers.range || '-'} self=${isSelfBackendProxy} to=${upstreamTimeout} url=${targetUrl.slice(0, 90)}`);
 
   const makeAttempt = () => clientLib.request(targetUrl, {
@@ -621,33 +634,67 @@ function forwardToBackend(req, res, targetPath) {
  * 裸 socket 收发 + 头清洗（文件名头重编码为 filename*，其余非法头丢弃），
  * chunked 响应自行解码后交由本端 HTTP 服务重新分帧。
  */
+/* ===================== 后端推流的原始 socket 转发（通用版） =====================
+ * 后端各蜘蛛（push/muou/…）的推流响应会带 Content-Disposition 等含非 ASCII 字符
+ * 的头（中文文件名），Node HTTP 客户端解析器直接拒绝（Invalid header value
+ * char）→ 表现为 502。此函数绕过 Node 解析器：裸 socket 收发 + 头清洗
+ * （文件名头重编码为 filename*，其余非法头丢弃）+ chunked 解码重新分帧 +
+ * 206 自动补 Content-Length + 响应头超时重试（后端多线程会话偶发 wedge）。
+ * 两个入口共用：
+ *   - 网关路由 /spider/<name>/proxy/（直连访问后端推流）
+ *   - handleStreamProxy 的目标 URL 指向后端推流地址时（如 /api/stream 包装
+ *     http://127.0.0.1:9989/spider/muou/proxy/quark/...）
+ */
 const net = require('net');
-function rawForwardToBackend(req, res) {
-  const sock = net.connect(BACKEND_PORT, '127.0.0.1');
-  let phase = 'head';           // head → body
+function rawBackendStream(res, opts) {
+  const { method = 'GET', pathWithQuery, srcHeaders = {}, port = BACKEND_PORT } = opts;
+  let sock = null;
+  let phase = 'head';
   let buf = Buffer.alloc(0);
   let status = 200;
   let outHeaders = [];
   let chunked = false;
-  let chunkRemain = 0;          // >0：当前 chunk 剩余；-1：非 chunked 直通
+  let chunkRemain = 0;
   let trailer = false;
+  let headerTimer = null;
+  let retried = false;
 
-  const cleanup = () => { try { sock.destroy(); } catch (e) {} };
+  const attempt = () => {
+    sock = net.connect(port, '127.0.0.1');
+    // 响应头超时：后端多线程会话在前一会话收尾期间可能排队 45s+
+    headerTimer = setTimeout(() => {
+      if (phase !== 'head') return;
+      try { sock.destroy(); } catch (e) {}
+    }, 45000);
+
+    sock.on('error', () => {
+      clearTimeout(headerTimer);
+      if (phase === 'head' && !retried && !res.headersSent) {
+        retried = true;
+        setTimeout(attempt, 500);
+        return;
+      }
+      if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'text/plain' }); res.end('proxy error'); }
+      cleanup();
+    });
+
+    sock.on('connect', () => {
+      const lines = [`${method} ${pathWithQuery} HTTP/1.1`, `Host: 127.0.0.1:${port}`, 'Connection: close'];
+      for (const [k, v] of Object.entries(srcHeaders)) {
+        if (['connection', 'host', 'content-length', 'accept-encoding'].includes(k)) continue;
+        if (v == null) continue;
+        lines.push(`${k}: ${Array.isArray(v) ? v.join(', ') : v}`);
+      }
+      sock.write(lines.join('\r\n') + '\r\n\r\n');
+    });
+
+    sock.on('data', onData);
+  };
+
+  const cleanup = () => { clearTimeout(headerTimer); try { sock && sock.destroy(); } catch (e) {} };
   res.on('close', cleanup);
   res.on('error', cleanup);
-  sock.on('error', () => {
-    if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'text/plain' }); res.end('proxy error'); }
-    cleanup();
-  });
-
-  sock.on('connect', () => {
-    const lines = [`${req.method} ${req.url} HTTP/1.1`, `Host: 127.0.0.1:${BACKEND_PORT}`, 'Connection: close'];
-    for (const [k, v] of Object.entries(req.headers)) {
-      if (['connection', 'host', 'content-length', 'accept-encoding'].includes(k)) continue;
-      lines.push(`${k}: ${Array.isArray(v) ? v.join(', ') : v}`);
-    }
-    sock.write(lines.join('\r\n') + '\r\n\r\n');
-  });
+  res.on('drain', () => { if (sock && !sock.destroyed) sock.resume(); });
 
   const emitRaw = (data) => {
     if (chunkRemain === -1) { if (!res.write(data)) sock.pause(); return; }
@@ -660,23 +707,21 @@ function rawForwardToBackend(req, res) {
         chunkRemain -= take;
         pos += take;
       } else if (!trailer) {
-        // 找 chunk 大小行
         const nl = data.indexOf('\r\n', pos);
-        if (nl < 0) { buf = Buffer.concat([Buffer.alloc(0), data.subarray(pos)]); chunkRemain = 0; return; }
+        if (nl < 0) return;
         const sizeStr = data.subarray(pos, nl).toString('latin1').split(';')[0].trim();
         const size = parseInt(sizeStr, 16);
         if (!Number.isFinite(size)) { trailer = true; pos = data.length; break; }
-        if (size === 0) { trailer = true; pos = nl + 4 <= data.length ? data.length : pos; try { res.end(); } catch (e) {} cleanup(); return; }
+        if (size === 0) { trailer = true; try { res.end(); } catch (e) {} cleanup(); return; }
         chunkRemain = size;
         pos = nl + 2;
       } else { pos = data.length; }
     }
   };
 
-  res.on('drain', () => { if (!sock.destroyed) sock.resume(); });
-
-  sock.on('data', (d) => {
+  const onData = (d) => {
     if (phase === 'body') return emitRaw(d);
+    clearTimeout(headerTimer);
     buf = Buffer.concat([buf, d]);
     const idx = buf.indexOf('\r\n\r\n');
     if (idx < 0) return;
@@ -691,11 +736,10 @@ function rawForwardToBackend(req, res) {
       if (/^(connection|keep-alive)$/i.test(name)) continue;
       if (/^transfer-encoding$/i.test(name)) {
         if (/chunked/i.test(val)) chunked = true;
-        continue;   // 分帧由本端重新控制：有 Content-Length 时直通，否则本端分帧
+        continue;
       }
-      // Content-Length 保留透传：206 + Content-Range + Content-Length 才是
-      // Chromium 媒体栈接受的合法分块响应（缺 Content-Length 会 ERR_ABORTED）
-      if (/^[^\x20-\x7E]/.test(val) || /[\x00-\x08\x0a-\x1f\x7f]/.test(val)) {
+      // 头清洗：非 ASCII（如中文文件名）——文件名头重编码，其余丢弃
+      if (/[^\x20-\x7E]/.test(val) || /[\x00-\x08\x0a-\x1f\x7f]/.test(val)) {
         if (/^content-disposition$/i.test(name)) {
           const m = val.match(/filename="?([^";]*)"?:?/i);
           if (m) val = `attachment; filename*=UTF-8''${encodeURIComponent(Buffer.from(m[1], 'latin1').toString('utf8'))}`;
@@ -706,10 +750,8 @@ function rawForwardToBackend(req, res) {
     }
     phase = 'body';
     chunkRemain = chunked ? 0 : -1;
-    // Chromium 媒体栈要求 206 必须带 Content-Length（上游 fastify 是 chunked 流
-    // 不带 CL，会导致 video 元素 ERR_ABORTED→stalled 无限等待）；
-    // 从 Content-Range 计算补齐。本端显式 CL 后 Node 走 identity 分帧，
-    // 与解块后的字节数严格一致。
+    // 206 必须带 Content-Length（Chromium 媒体栈要求；fastify chunked 流不带时
+    // 从 Content-Range 计算补齐）
     if (status === 206) {
       const crHeader = outHeaders.find(h => /^content-range$/i.test(h[0]));
       const hasCL = outHeaders.some(h => /^content-length$/i.test(h[0]));
@@ -719,8 +761,24 @@ function rawForwardToBackend(req, res) {
     res.writeHead(status, outHeaders);
     const rest = buf.slice(idx + 4);
     if (rest.length) emitRaw(rest);
-    else if (!chunked) { /* 直通模式无 body 则等待 */ }
-  });
+  };
+
+  attempt();
+}
+
+/** 判定：目标 URL 是否为后端推流地址（任意蜘蛛的 /spider/<x>/proxy/ 路径） */
+function isBackendProxyStreamUrl(u) {
+  try {
+    const p = new URL(u);
+    const isLoopback = p.hostname === '127.0.0.1' || p.hostname === 'localhost';
+    const isBackendPort = Number(p.port) === BACKEND_PORT || Number(p.port) === PORT;
+    return isLoopback && isBackendPort && /\/spider\/[^/]+\/proxy\//.test(p.pathname);
+  } catch (e) { return false; }
+}
+
+/** 网关直连路由入口（保留原函数名） */
+function rawForwardToBackend(req, res) {
+  rawBackendStream(res, { method: req.method, pathWithQuery: req.url, srcHeaders: req.headers });
 }
 
 // ===================== 静态文件 =====================
