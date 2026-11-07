@@ -142,6 +142,7 @@ async function doSelect(startSeek) {
   S.canplayed = false;
   S.linesTried.add(S.lineIndex);
   clearTimeout(S.watchdog);
+  clearTimeout(S.slowHintTimer);
   showLoad(true, '正在解析播放直链…');
   $('#endedOverlay').classList.add('hidden');
   $('#startOverlay').classList.add('hidden');
@@ -150,12 +151,21 @@ async function doSelect(startSeek) {
   updateTitle();
   renderSidePanel();
 
-  // 看门狗：90 秒
+  // 看门狗：网盘原画多线程推流（GB 级 4K 文件）冷启动实测 40~70s（含一次
+  // 网关超时重试），给 150s；普通流 90s
+  const isPanProxy = /\/api\/stream\?url=http%3A%2F%2F127\.0\.0\.1%3A\d+%2Fspider%2Fpush%2Fproxy%2F/.test(S.curProxyBase) ||
+    /\/spider\/push\/proxy\//.test(S.curProxyBase);
   S.watchdog = setTimeout(() => {
     if (gen === S.gen && !S.canplayed) {
       fail('timeout', '加载超时');
     }
-  }, 90000);
+  }, isPanProxy ? 150000 : 90000);
+  // 冷启动提示（20s 后仍无画面时安抚，避免用户以为卡死）
+  if (isPanProxy) {
+    S.slowHintTimer = setTimeout(() => {
+      if (gen === S.gen && !S.canplayed) showLoad(true, '大文件冷启动中（4K 原画通常 30~60 秒），请稍候…');
+    }, 20000);
+  }
 
   const line = currentLine(), ep = currentEp();
   if (!line || !ep) return;
@@ -189,6 +199,7 @@ function mountStream(gen, startSeek, useHls, extSubs) {
     S.canplayed = true;
     S.autoRetryUsed = false;   // 播放成功：下一集/换线重置，恢复一次自动重试额度
     clearTimeout(S.watchdog);
+    clearTimeout(S.slowHintTimer);
     showLoad(false);
     if (startSeek > 0 && isFinite(video.duration)) {
       try { video.currentTime = Math.min(startSeek, Math.max(0, video.duration - 5)); } catch (e) {}
@@ -267,6 +278,7 @@ function destroyHls() {
 function fail(kind, msg) {
   if (S.gen <= 0) return;
   clearTimeout(S.watchdog);
+  clearTimeout(S.slowHintTimer);
   const line = currentLine();
   const ep = currentEp();
   const pos = video.currentTime || 0;
