@@ -1,7 +1,7 @@
 {
   "name": "tvbox-win",
   "productName": "TVBox Win",
-  "version": "1.5.5",
+  "version": "1.5.6",
   "description": "TVBox 影视聚合 Windows 桌面版（Electron 内嵌双引擎服务，独立 exe 单文件运行）",
   "main": "main/main.js",
   "author": "TVBox Win",
@@ -65,7 +65,8 @@
       "differentialPackage": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "TVBox Win"
+      "shortcutName": "TVBox Win",
+      "include": "build/installer.nsh"
     },
     "portable": {
       "artifactName": "TVBoxWin-Portable.exe"
