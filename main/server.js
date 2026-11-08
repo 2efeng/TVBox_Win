@@ -5,7 +5,7 @@
  * 路由总览：
  *   /api/stream            流代理（Range / 302 跟随 / M3U8 重写 / audio_track 音轨二进制改写）
  *   /api/media_tracks      MP4/MKV/HLS 音轨与字幕嗅探
- *   /api/subtitle/embed    MKV 内嵌字幕轨提取
+ *   /api/subtitle/embed    MKV / MP4 内嵌文字字幕轨提取
  *   /api/fetch_source      外部订阅/字幕文本抓取
  *   /api/ext/*             外部 TVBox 源引擎（CMS / AppYs / drpy-js / lives / dex 桥）
  *   /api/*                 其余剥离 /api 前缀反代后端引擎（9989）
