@@ -637,7 +637,7 @@ function renderSubMenu() {
 async function extractEmbeddedSubtitle(track) {
   const raw = currentRawUrl();
   if (!raw) return;
-  toast('正在提取内嵌字幕，大文件可能需要一两分钟…', '', 4000);
+  toast('正在提取内嵌字幕…MKV 大文件需流式扫描全片，几分钟属正常，请勿关闭', '', 6000);
   try {
     const u = `/api/subtitle/embed?url=${encodeURIComponent(raw)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader))}&track=${track.trackId}`;
     const out = await safeFetchJson(u, null, 300000);
