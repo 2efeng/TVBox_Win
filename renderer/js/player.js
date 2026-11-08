@@ -637,10 +637,15 @@ function renderSubMenu() {
 async function extractEmbeddedSubtitle(track) {
   const raw = currentRawUrl();
   if (!raw) return;
-  toast('正在提取内嵌字幕…MKV 大文件需流式扫描全片，几分钟属正常，请勿关闭', '', 6000);
+  toast('正在提取内嵌字幕…MKV 大文件需流式扫描全片（可长达十几分钟），请勿关闭', '', 8000);
+  // 周期安抚提示：提取期间每 75s 提醒一次仍在进行（4.9GB 实测约 10.6 分钟）
+  const reassure = setInterval(() => {
+    toast('仍在提取字幕（服务端全片扫描中）…完成后自动挂载', '', 6000);
+  }, 75000);
   try {
     const u = `/api/subtitle/embed?url=${encodeURIComponent(raw)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader))}&track=${track.trackId}`;
-    const out = await safeFetchJson(u, null, 300000);
+    // 提取器截止 20 分钟：客户端超时留到 25 分钟，避免渲染层先放弃
+    const out = await safeFetchJson(u, null, 1500000);
     if (out && out.text) {
       applySubtitle(`内嵌 · ${out.name || track.name || '轨道'}`, out.text);
       renderSubMenu();
