@@ -12,7 +12,9 @@
 ;   2. customUnInstall（本版及以后版本的卸载器，删除文件之前）：
 ;      同样先把 data 移到同级备份 —— 卸载也保留数据
 ;   3. customInstall（新文件解压完成后）：
-;      把备份恢复回 $INSTDIR\data —— 完成原地升级
+;      把备份恢复回 $INSTDIR\data —— 完成原地升级；
+;      换目录升级时备份落在旧目录旁而非新目录旁，用 customInit 写进
+;      注册表的旧目录位置找回来（实测 1.5.16 升级装进子目录后数据搁浅）
 ;
 ; 全新安装（无旧版本）不会清空目标目录，data 天然安全，无需处理。
 
@@ -25,6 +27,14 @@
   ${EndIf}
 !macroend
 
+!macro TVBOX_RESTORE_DATA BACKUP_DIR
+  ${If} ${FileExists} "${BACKUP_DIR}"
+    ${IfNot} ${FileExists} "$INSTDIR\data"
+      Rename "${BACKUP_DIR}" "$INSTDIR\data"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro customInit
   Push $R9
   ReadRegStr $R9 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
@@ -33,6 +43,8 @@
   ${EndIf}
   ${If} $R9 != ""
     !insertmacro TVBOX_BACKUP_DATA "$R9"
+    ; 记下旧安装目录：换目录升级时备份在旧目录旁，customInstall 要能找回
+    WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir" "$R9"
   ${EndIf}
   Pop $R9
 !macroend
@@ -42,9 +54,26 @@
 !macroend
 
 !macro customInstall
-  ${If} ${FileExists} "$INSTDIR\..\TVBoxWin-Data"
-    ${IfNot} ${FileExists} "$INSTDIR\data"
-      Rename "$INSTDIR\..\TVBoxWin-Data" "$INSTDIR\data"
+  Push $R9
+  Push $R0
+  ; 优先新目录同级（原地升级）
+  ${IfNot} ${FileExists} "$INSTDIR\data"
+    !insertmacro TVBOX_RESTORE_DATA "$INSTDIR\..\TVBoxWin-Data"
+  ${EndIf}
+  ; 仍无 data：从 customInit 记录的旧目录同级找回（换目录升级）
+  ${IfNot} ${FileExists} "$INSTDIR\data"
+    ReadRegStr $R9 HKCU "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir"
+    ReadRegStr $R0 HKLM "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir"
+    ${If} $R9 == ""
+    ${AndIf} $R0 != ""
+      StrCpy $R9 "$R0"
+    ${EndIf}
+    ${If} $R9 != ""
+      !insertmacro TVBOX_RESTORE_DATA "$R9\..\TVBoxWin-Data"
+      DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir"
+      DeleteRegValue HKLM "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir"
     ${EndIf}
   ${EndIf}
+  Pop $R0
+  Pop $R9
 !macroend
