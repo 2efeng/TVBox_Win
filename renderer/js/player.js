@@ -65,6 +65,8 @@ const S = {
   lastAutoRetryGen: -1,
   autoRetryUsed: false,
   linesTried: new Set(),
+  audioBadLines: new Set(),   // 因音轨不可解码（无声）被自动放弃过的线路名（下标在详情刷新后会错位）
+  audioAutoOff: false,        // 用户手动切回被放弃线路（要原画画质）：本片停用自动换线
   curProxyBase: '',
   curHeader: {},
   canplayed: false,
@@ -132,7 +134,14 @@ function currentEp() { const l = currentLine(); return l && l.eps[S.epIndex]; }
 
 function selectEp(li, ei, startSeek, isUserAction = true) {
   if (!S.lines[li] || !S.lines[li].eps[ei]) { toast('线路/集数不存在', 'err'); return; }
-  if (isUserAction) { S.linesTried.clear(); S.autoRetryUsed = false; }
+  if (isUserAction) {
+    S.linesTried.clear(); S.autoRetryUsed = false;
+    if (S.audioBadLines.has(S.lines[li].name)) {
+      S.audioAutoOff = true;
+    } else {
+      S.audioBadLines.clear(); S.audioAutoOff = false;
+    }
+  }
   S.lineIndex = li; S.epIndex = ei;
   doSelect(startSeek || 0);
 }
@@ -307,7 +316,7 @@ function fail(kind, msg) {
   // 切换下一条未尝试线路
   const nextLi = findNextUntriedLine();
   if (nextLi >= 0) {
-    const epIdx = Math.min(S.epIndex, S.lines[nextLi].eps.length - 1);
+    S.epIndex = Math.min(S.epIndex, S.lines[nextLi].eps.length - 1);
     toast(`切换到线路：${S.lines[nextLi].name}`, '', 2200);
     S.lineIndex = nextLi;
     doSelect(pos > 3 ? pos : S.startSeek);
@@ -325,7 +334,7 @@ function fail(kind, msg) {
 function failAfterRetry(kind, msg) {
   const nextLi = findNextUntriedLine();
   if (nextLi >= 0) {
-    const epIdx = Math.min(S.epIndex, S.lines[nextLi].eps.length - 1);
+    S.epIndex = Math.min(S.epIndex, S.lines[nextLi].eps.length - 1);
     S.lineIndex = nextLi;
     doSelect(0);
     return;
@@ -351,13 +360,68 @@ async function refreshLinesFromDetail() {
 }
 
 // ===================== 媒体轨（音轨 / 内嵌字幕） =====================
+// Chromium 不带 AC-3/E-AC-3(Dolby)/DTS/TrueHD 专有音频解码器：这类音轨被静默丢弃，
+// 画面正常播放但完全无声，且不触发 error 事件——必须主动嗅探编码给用户提示
+function isUndecodableAudio(codec) {
+  const s = String(codec || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return /^(AC3|EAC3|DTS|TRUEHD|MLP)/.test(s);
+}
+// 网盘线路命名约定：「极速/转码」线为网盘实时转码（H.264+AAC，浏览器可解）；
+// 「原画/原盘」线为原盘直链（4K WEB-DL 常配 EAC3/DTS 音轨，浏览器解不了）
+function lineProvider(name) { return String(name || '').replace(/\(.*$/, '').replace(/(原画|原盘|原代|极速|转码).*$/, '').trim(); }
+function isTranscodeLine(name) {
+  const n = String(name || '');
+  // 「极速原画」是多线程原画直链（音轨仍不可解），要排除
+  return /极速|转码/.test(n) && !/原画|原盘|原代/.test(n);
+}
+function pickTranscodeLineIdx() {
+  const prov = lineProvider(S.lines[S.lineIndex] && S.lines[S.lineIndex].name);
+  let fallback = -1;
+  for (let i = 0; i < S.lines.length; i++) {
+    if (i === S.lineIndex || S.audioBadLines.has(S.lines[i].name) || !S.lines[i].eps.length) continue;
+    if (!isTranscodeLine(S.lines[i].name)) continue;
+    if (prov && S.lines[i].name.startsWith(prov)) return i;   // 同网盘优先：夸克原画 → 夸克极速
+    if (fallback < 0) fallback = i;
+  }
+  return fallback;
+}
+function autoSwitchToDecodableLine(badCodecs) {
+  if (S.audioAutoOff) return false;
+  const target = pickTranscodeLineIdx();
+  if (target < 0) return false;
+  const curEpName = currentEp() && currentEp().name;
+  const pos = video.currentTime || 0;
+  S.audioBadLines.add(currentLine().name);
+  S.audioIdx = -1;
+  toast(`音轨 ${badCodecs.join('、')} 无法解码（无声），自动切换到转码线路：${S.lines[target].name}`, '', 3200);
+  let ei = curEpName ? S.lines[target].eps.findIndex((e2) => e2.name === curEpName) : -1;
+  if (ei < 0) ei = Math.min(S.epIndex, S.lines[target].eps.length - 1);
+  S.lineIndex = target;
+  S.epIndex = ei;
+  doSelect(pos > 3 ? pos : 0);
+  return true;
+}
 async function fetchMediaTracks() {
   try {
-    const u = `/api/media_tracks?url=${encodeURIComponent(currentRawUrl())}&headers=${encodeURIComponent(JSON.stringify(S.curHeader))}`;
+    const gen = S.gen;
+    const rawUrl0 = currentRawUrl();
+    const u = `/api/media_tracks?url=${encodeURIComponent(rawUrl0)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader))}`;
     const meta = await safeFetchJson(u, null, 25000);
+    // 嗅探最长 25s：期间用户换集/换线（gen 变）或直链已变时，旧结果作废，
+    // 否则会拿旧线路的轨道数据覆盖/误判新线路，甚至把用户刚选的线路拉黑
+    if (gen !== S.gen || currentRawUrl() !== rawUrl0) return;
     S.audioTracks = (meta && meta.audioTracks) || [];
     S.embeddedSubs = (meta && meta.subtitleTracks) || [];
     $('#btnAudio').classList.toggle('hidden', S.audioTracks.length < 2);
+    const badCodecs = [...new Set(S.audioTracks.filter((t) => isUndecodableAudio(t.codec)).map((t) => t.codec).filter(Boolean))];
+    if (badCodecs.length) {
+      if (S.audioTracks.every((t) => isUndecodableAudio(t.codec))) {
+        if (autoSwitchToDecodableLine(badCodecs)) return;   // 已换线重挂载，丢弃本次嗅探的旧线路结果
+        toast(`音轨为 ${badCodecs.join('、')}，浏览器无法解码：画面正常但没有声音。本资源没有可自动切换的转码线路，可手动换极速/转码线路（如 夸克极速）`, 'err', 6500);
+      } else {
+        toast(`检测到不可解码音轨（${badCodecs.join('、')}），若无声请按 A 或音轨菜单切换`, '', 4500);
+      }
+    }
     if (S.embeddedSubs.length) {
       $('#btnSub').classList.add('active');
       showOsd(`检测到 ${S.embeddedSubs.length} 条内嵌字幕轨`);
@@ -666,11 +730,13 @@ function renderAudioMenu() {
     return;
   }
   S.audioTracks.forEach((t, i) => {
+    const bad = isUndecodableAudio(t.codec);
     menu.append(el('div', {
       class: `cm-item ${i === S.audioIdx ? 'active' : ''}`,
       onclick: () => { switchAudioTrack(i); closeMenus(); }
     }, el('span', { class: 'grow' }, t.name || t.desc || `音轨 ${i + 1}`),
-      el('span', { class: 'muted', style: { fontSize: '11px' } }, `${t.lang || ''} ${t.codec || ''}`)));
+      el('span', { class: 'muted', style: { fontSize: '11px' }, title: bad ? '浏览器无法解码此音轨（无声）' : null },
+        `${t.lang || ''} ${t.codec || ''}${bad ? ' ⚠无声' : ''}`)));
   });
 }
 
