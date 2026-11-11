@@ -6,6 +6,7 @@
  */
 const childProcess = require('child_process');
 const http = require('http');
+const net = require('net');
 const path = require('path');
 const fs = require('fs');
 
@@ -69,6 +70,92 @@ function startLogRotation(dataDir) {
   logRotateTimer.unref();
 }
 
+/**
+ * 出网代理解析（async，每次 spawn 重探，结果仅本次使用）：
+ *   1. 环境变量 TVBOX_OUTBOUND_PROXY（off/none/0 = 强制关闭）
+ *   2. Windows 系统代理（ProxyEnable=1 时取 ProxyServer）
+ *   3. 常见本机代理端口功能探测（对 drive.quark.cn:443 发 CONNECT，2xx 才认）
+ * 部分 ISP/网络下网盘 API 直连 TLS 被掐断而本机代理是通的（实测
+ * 2026-11-10 起 drive-pc.quark.cn 直连握手失败），后端 bundle 的 HTTP
+ * 客户端不认 HTTP(S)_PROXY 环境变量，只能注入 proxy-preload 接管。
+ */
+function readSystemProxy() {
+  return new Promise((resolve) => {
+    childProcess.exec(
+      'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /v ProxyServer',
+      { encoding: 'utf8', timeout: 3000, windowsHide: true },
+      (err, out) => {
+        if (err) return resolve(null);
+        try {
+          const enabled = /ProxyEnable\s+REG_DWORD\s+0x1/i.test(out);
+          const m = out.match(/ProxyServer\s+REG_SZ\s+(\S+)/);
+          if (enabled && m) {
+            const addr = m[1].includes('=') ? m[1].split(';').map((s) => s.split('=')).find(([k]) => /^https?$/i.test(k || '')) : null;
+            const hostPort = addr ? addr[1] : m[1];
+            if (hostPort && /^\d+\.\d+\.\d+\.\d+:\d+$|^\[?[^\]]+\]?:\d+$/.test(hostPort)) return resolve(`http://${hostPort}`);
+          }
+        } catch (e) {}
+        resolve(null);
+      }
+    );
+  });
+}
+
+function testProxyViaConnect(proxyUrl, testHost, testPort, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(proxyUrl); } catch (e) { return resolve(false); }
+    const req = http.request({
+      host: u.hostname, port: Number(u.port) || 80, method: 'CONNECT',
+      path: `${testHost}:${testPort}`, headers: { Host: `${testHost}:${testPort}` }
+    });
+    req.setTimeout(timeoutMs, () => { req.destroy(); resolve(false); });
+    req.once('connect', (res) => { req.destroy(); resolve(res.statusCode === 200); });
+    req.once('error', () => resolve(false));
+    req.end();
+  });
+}
+
+/** 直连可达性探测（网盘 API host 握手是否能完成） */
+function testDirectTls(host, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ host, port: 443 });
+    const done = (ok) => { try { sock.destroy(); } catch (e) {} resolve(ok); };
+    sock.setTimeout(timeoutMs, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
+const PROXY_PROBE_PORTS = ['7897', '7890', '7899', '10809', '7891'];
+async function resolveOutboundProxy() {
+  const envSet = String(process.env.TVBOX_OUTBOUND_PROXY || '').trim();
+  if (/^(off|none|0)$/i.test(envSet)) return null;
+  if (envSet) return envSet;
+
+  const testHost = 'drive-pc.quark.cn';
+  // 直连本身通（正常网络）就不过代理，避免画蛇添足
+  if (await testDirectTls(testHost)) return null;
+
+  const candidates = [];
+  const sys = await readSystemProxy();
+  if (sys) candidates.push(sys);
+  for (const p of PROXY_PROBE_PORTS) candidates.push(`http://127.0.0.1:${p}`);
+  for (const c of candidates) {
+    if (await testProxyViaConnect(c, testHost, 443)) {
+      console.log(`[BackendBridge] 出网代理: ${c}（直连 ${testHost} 不通，代理可用）`);
+      return c;
+    }
+  }
+  return null;
+}
+
+let resolvedProxy;   // undefined=未解析 null=不用代理 string=代理地址
+function preloadScript() {
+  return path.join(__dirname, '..', 'lib', 'proxy-preload.js')
+    .replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
+}
+
 function spawnBackend() {
   if (stopping) return;
   startCount++;
@@ -76,19 +163,33 @@ function spawnBackend() {
   try { fs.mkdirSync(path.join(dataDir, 'vod_cache'), { recursive: true }); } catch (e) {}
   try { fs.mkdirSync(path.join(dataDir, 'data'), { recursive: true }); } catch (e) {}
 
+  resolveOutboundProxy().then((proxy) => { resolvedProxy = proxy; doSpawn(); })
+    .catch(() => { resolvedProxy = null; doSpawn(); });
+}
+
+function doSpawn() {
+  if (stopping) return;   // 代理解析期间应用正在退出：不再拉起
+  const dataDir = opts.dataRoot;
   const spawnedAt = Date.now();
+  const env = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: '1',
+    PORT: String(BACKEND_PORT),
+    HOST: '127.0.0.1',
+    NODE_PATH: dataDir
+  };
+  if (resolvedProxy) {
+    // 只在需要时注入 --require（保留用户已有的 NODE_OPTIONS）
+    env.TVBOX_OUTBOUND_PROXY = resolvedProxy;
+    env.NO_PROXY = `${env.NO_PROXY ? env.NO_PROXY + ',' : ''}localhost,127.0.0.1,::1`;
+    env.NODE_OPTIONS = `${env.NODE_OPTIONS ? env.NODE_OPTIONS + ' ' : ''}--require "${preloadScript()}"`;
+  }
   // ELECTRON_RUN_AS_NODE=1：打包后 process.execPath 是 electron.exe，
   // 加此变量使其以纯 Node 模式运行后端脚本（dev/prod 行为一致）
   proc = childProcess.spawn(process.execPath, [backendScript()], {
     cwd: dataDir,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: '1',
-      PORT: String(BACKEND_PORT),
-      HOST: '127.0.0.1',
-      NODE_PATH: dataDir
-    }
+    env
   });
 
   console.log(`[BackendBridge] backend spawned (#${startCount}) port=${BACKEND_PORT}`);
