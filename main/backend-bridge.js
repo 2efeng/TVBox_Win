@@ -177,6 +177,11 @@ const BUILTIN_HOST_ALIAS = {
   // 服务器 198.44.181.178 按 IP 过滤非家宽出口，需路由可直达时才可用
   '123.666291.xyz': '333.333291.xyz'
 };
+// 真连旁路域名后缀：不走系统 DNS（Clash fake-ip → TUN 节点出境被站点
+// 按 IP 拒），由预载 DoH 解析真实 IP 直连（配合 OS 静态路由走物理网卡）。
+// 注意轮换交替更换二级域：123.666291 / 333.333291 / 666.666291 分属
+// 666291.xyz 与 333291.xyz 两个注册域，都要列上
+const BUILTIN_DIRECT_BYPASS = ['333291.xyz', '666291.xyz', 'muoua.top'];
 function readHostAlias(dataDir) {
   const merged = { ...BUILTIN_HOST_ALIAS };
   try {
@@ -189,6 +194,17 @@ function readHostAlias(dataDir) {
     }
   } catch (e) {}
   return Object.entries(merged).map(([o, n]) => `${o}=${n}`).join(',');
+}
+function readDirectBypass(dataDir) {
+  const list = [...BUILTIN_DIRECT_BYPASS];
+  try {
+    const f = path.join(dataDir, 'direct-bypass.json');
+    if (fs.existsSync(f)) {
+      const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (Array.isArray(j)) for (const v of j) if (typeof v === 'string' && v.trim()) list.push(v.trim().toLowerCase());
+    }
+  } catch (e) {}
+  return [...new Set(list)].join(',');
 }
 
 function spawnBackend() {
@@ -215,6 +231,8 @@ function doSpawn() {
   };
   const hostAlias = readHostAlias(dataDir);
   if (hostAlias) env.TVBOX_HOST_ALIAS = hostAlias;
+  const directBypass = readDirectBypass(dataDir);
+  if (directBypass) env.TVBOX_DIRECT_BYPASS = directBypass;
   if (resolvedProxy) {
     env.TVBOX_OUTBOUND_PROXY = resolvedProxy;
     env.NO_PROXY = `${env.NO_PROXY ? env.NO_PROXY + ',' : ''}localhost,127.0.0.1,::1`;
@@ -224,8 +242,8 @@ function doSpawn() {
   // --require 作为进程参数而非 NODE_OPTIONS 传递：NODE_OPTIONS 的解析器
   // 会吃掉路径里的反斜杠（实测 E:\Tools\... → E:Tools...，预载加载失败
   // 后端崩溃循环），spawn 的 argv 不经解析、含空格路径也安全
-  // 域名别名与代理相互独立：有任一项就要注入预载
-  const needPreload = !!resolvedProxy || !!hostAlias;
+  // 域名别名/真连旁路/代理相互独立：有任一项就要注入预载
+  const needPreload = !!resolvedProxy || !!hostAlias || !!directBypass;
   const args = needPreload ? ['--require', preloadScript(), backendScript()] : [backendScript()];
   proc = childProcess.spawn(process.execPath, args, {
     cwd: dataDir,
