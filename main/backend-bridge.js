@@ -7,6 +7,7 @@
 const childProcess = require('child_process');
 const http = require('http');
 const net = require('net');
+const tls = require('tls');
 const path = require('path');
 const fs = require('fs');
 
@@ -116,13 +117,13 @@ function testProxyViaConnect(proxyUrl, testHost, testPort, timeoutMs = 1500) {
   });
 }
 
-/** 直连可达性探测（网盘 API host 握手是否能完成） */
-function testDirectTls(host, timeoutMs = 1500) {
+/** 直连 TLS 握手可达性——必须真握手：本故障模式恰是 TCP 通、TLS 握手被重置 */
+function testDirectTls(host, timeoutMs = 2500) {
   return new Promise((resolve) => {
-    const sock = net.connect({ host, port: 443 });
-    const done = (ok) => { try { sock.destroy(); } catch (e) {} resolve(ok); };
+    let settled = false;
+    const done = (ok) => { if (settled) return; settled = true; try { sock.destroy(); } catch (e) {} resolve(ok); };
+    const sock = tls.connect({ host, port: 443, servername: host }, () => done(true));
     sock.setTimeout(timeoutMs, () => done(false));
-    sock.once('connect', () => done(true));
     sock.once('error', () => done(false));
   });
 }
@@ -133,20 +134,22 @@ async function resolveOutboundProxy() {
   if (/^(off|none|0)$/i.test(envSet)) return null;
   if (envSet) return envSet;
 
+  // 代理优先：网盘直连阻断是间歇性的（实测同一天内通断反复），只在
+  // spawn 时探测一次直连会撞上「探测时通、播放时断」。只要本机有可用
+  // 代理就一直走它（Clash 规则模式对网盘要么走可用节点要么其直连，
+  // 两种都优于裸直连）；没有可用代理才裸直连。
   const testHost = 'drive-pc.quark.cn';
-  // 直连本身通（正常网络）就不过代理，避免画蛇添足
-  if (await testDirectTls(testHost)) return null;
-
   const candidates = [];
   const sys = await readSystemProxy();
   if (sys) candidates.push(sys);
   for (const p of PROXY_PROBE_PORTS) candidates.push(`http://127.0.0.1:${p}`);
   for (const c of candidates) {
     if (await testProxyViaConnect(c, testHost, 443)) {
-      console.log(`[BackendBridge] 出网代理: ${c}（直连 ${testHost} 不通，代理可用）`);
+      console.log(`[BackendBridge] 出网代理: ${c}（网盘域名走此代理）`);
       return c;
     }
   }
+  if (await testDirectTls(testHost)) console.log('[BackendBridge] 无可用本机代理，网盘域名直连');
   return null;
 }
 
