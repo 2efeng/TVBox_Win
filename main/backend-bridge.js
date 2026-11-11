@@ -173,8 +173,9 @@ function preloadScript() {
 // 内置已知失效项；<dataRoot>/host-alias.json（{"旧域名":"新域名"}）可
 // 增改——站点再换域名时改数据文件即可，无需重新打包
 const BUILTIN_HOST_ALIAS = {
-  '123.666291.xyz': 'www.wogg.one',   // 玩偶哥哥旧轮换域已死，现活域 wogg.one
-  'www.wogg.net': 'www.wogg.one'
+  // 玩偶哥哥(muou)轮换域名：供应商远程配置（墨迹图床假JPG）当前值——
+  // 服务器 198.44.181.178 按 IP 过滤非家宽出口，需路由可直达时才可用
+  '123.666291.xyz': '333.333291.xyz'
 };
 function readHostAlias(dataDir) {
   const merged = { ...BUILTIN_HOST_ALIAS };
