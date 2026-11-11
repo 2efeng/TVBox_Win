@@ -424,7 +424,7 @@ async function autoSwitchToDecodableLine(badCodecs) {
         ok = true;
         try {
           const u2 = `/api/media_tracks?url=${encodeURIComponent(data.url)}&headers=${encodeURIComponent(JSON.stringify(data.header || {}))}`;
-          const m2 = await safeFetchJson(u2, null, 25000);
+          const m2 = await safeFetchJson(u2, null, 45000);
           if (m2 && Array.isArray(m2.audioTracks) && m2.audioTracks.length && m2.audioTracks.every((t) => isUndecodableAudio(t.codec))) ok = false;
         } catch (e3) { /* 嗅探失败不阻断：转码线通常为 AAC */ }
       }
@@ -446,7 +446,7 @@ async function fetchMediaTracks() {
     const gen = S.gen;
     const rawUrl0 = currentRawUrl();
     const u = `/api/media_tracks?url=${encodeURIComponent(rawUrl0)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader))}`;
-    const meta = await safeFetchJson(u, null, 25000);
+    const meta = await safeFetchJson(u, null, 45000);
     // 嗅探最长 25s：期间用户换集/换线（gen 变）或直链已变时，旧结果作废，
     // 否则会拿旧线路的轨道数据覆盖/误判新线路，甚至把用户刚选的线路拉黑
     if (gen !== S.gen || currentRawUrl() !== rawUrl0) return;
