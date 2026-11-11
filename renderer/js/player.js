@@ -155,6 +155,7 @@ function selectEp(li, ei, startSeek, isUserAction = true) {
 async function doSelect(startSeek) {
   const gen = ++S.gen;
   S.canplayed = false;
+  ExtAudio.stop();   // 换流/换集/换线：旧流的外置音频立即停
   S.linesTried.add(S.lineIndex);
   clearTimeout(S.watchdog);
   clearTimeout(S.slowHintTimer);
@@ -503,6 +504,9 @@ async function fetchMediaTracks() {
         } else {
           toast(`音轨为 ${badCodecs.join('、')}，浏览器无法解码：画面正常但没有声音。本资源没有可自动切换的转码线路，可手动换极速/转码线路（如 夸克极速）`, 'err', 6500);
         }
+        // 兜底：本地 ffmpeg 解码（EAC3/DTS → PCM + Web Audio）——无论上面
+        // 哪种提示，只要还停在这条不可解码线路上，就启用本地解码出声
+        if (!isHlsUrl(currentRawUrl() || '')) ExtAudio.start();
       } else {
         toast(`检测到不可解码音轨（${badCodecs.join('、')}），若无声请按 A 或音轨菜单切换`, '', 4500);
       }
@@ -550,6 +554,133 @@ function switchAudioTrack(idx) {
 function cycleAudioTrack() {
   if (S.audioTracks.length < 2) return;
   switchAudioTrack((S.audioIdx + 1) % S.audioTracks.length);
+}
+
+// ===================== 外置音频引擎（EAC3/DTS/AC3 本地解码） =====================
+// 浏览器解不了的音轨：网关用 ffmpeg 把音轨转 PCM 裸流，这里用 Web Audio
+// 与 <video> 同步播放（视频轨仍走原画元素；元素本身无声，不会双音）。
+// 同步策略：锚点对齐 + 周期漂移校验，漂移>0.3s 或 seek/pause 后重开流
+const ExtAudio = {
+  on: false, gen: 0, ctrl: null, ctx: null, gain: null,
+  nextStart: 0, anchorCtxT: 0, anchorVidT: 0, srcs: [], syncTimer: 0,
+  async start() {
+    if (ExtAudio.on) return;
+    const raw = currentRawUrl();
+    if (!raw || isHlsUrl(raw)) return;
+    ExtAudio.on = true;
+    ExtAudio.gen++;
+    try { ExtAudio.ctx = ExtAudio.ctx || new AudioContext(); } catch (e) { ExtAudio.on = false; return; }
+    if (ExtAudio.ctx.state === 'suspended') { try { await ExtAudio.ctx.resume(); } catch (e) {} }
+    if (!ExtAudio.gain) { ExtAudio.gain = ExtAudio.ctx.createGain(); ExtAudio.gain.connect(ExtAudio.ctx.destination); }
+    ExtAudio.gain.gain.value = video.volume;
+    toast('已启用本地音频解码（EAC3 → PCM）', '', 3200);
+    ExtAudio.stream(Math.max(0, (video.currentTime || 0) - 0.3), ExtAudio.gen);
+    ExtAudio.syncTimer = setInterval(() => ExtAudio.checkSync(), 2500);
+  },
+  async stream(ss, gen) {
+    if (!ExtAudio.on || gen !== ExtAudio.gen) return;
+    const raw = currentRawUrl();
+    const myCtrl = ExtAudio.ctrl = new AbortController();
+    const signal = myCtrl.signal;
+    try {
+      const u = `/api/audio_pcm?url=${encodeURIComponent(raw)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader))}&ss=${ss.toFixed(3)}`;
+      const r = await fetch(u, { signal });
+      if (!r.ok || String(r.headers.get('content-type') || '').includes('json')) {
+        const j = await r.json().catch(() => ({}));
+        toast(`本地音频解码不可用：${j.error || 'HTTP ' + r.status}`, '', 4000);
+        ExtAudio.stop(); return;
+      }
+      const reader = r.body.getReader();
+      const ctx = ExtAudio.ctx;
+      ExtAudio.anchorCtxT = ctx.currentTime;
+      ExtAudio.anchorVidT = ss;
+      ExtAudio.nextStart = 0;
+      let carry = new Uint8Array(0);
+      const MIN_BYTES = 48000 * 4;   // 攒 1s 再调度，减少碎片 AudioBuffer
+      while (ExtAudio.on && gen === ExtAudio.gen) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (carry.length + value.length < MIN_BYTES) {
+          const m = new Uint8Array(carry.length + value.length);
+          m.set(carry); m.set(value, carry.length); carry = m; continue;
+        }
+        const all = new Uint8Array(carry.length + value.length);
+        all.set(carry); all.set(value, carry.length);
+        const usable = all.length - (all.length % 4);
+        carry = all.slice(usable);
+        ExtAudio.feed(all, usable);
+      }
+      // 流自然结束（到片尾）——正常结束，不报错
+    } catch (e) {
+      if (signal.aborted || !ExtAudio.on || gen !== ExtAudio.gen) return;
+      // 网络闪断：3s 后从当前位置重开（一次），仍失败则停
+      toast('音频流中断，重试…', '', 2500);
+      setTimeout(() => {
+        if (ExtAudio.on && gen === ExtAudio.gen) {
+          ExtAudio.killSrcs();
+          ExtAudio.stream(Math.max(0, (video.currentTime || 0) - 0.3), gen);
+        }
+      }, 3000);
+    }
+  },
+  feed(all, usable) {
+    const ctx = ExtAudio.ctx;
+    const n = Math.floor(usable / 4);
+    const buf = ctx.createBuffer(2, n, 48000);
+    const L = buf.getChannelData(0), R = buf.getChannelData(1);
+    for (let i = 0, o = 0; i < n; i++, o += 4) {
+      let l = all[o] | (all[o + 1] << 8); if (l & 0x8000) l -= 0x10000;
+      let r = all[o + 2] | (all[o + 3] << 8); if (r & 0x8000) r -= 0x10000;
+      L[i] = l / 32768; R[i] = r / 32768;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = video.playbackRate;
+    const when = ExtAudio.nextStart || (ctx.currentTime + 0.12);
+    ExtAudio.nextStart = when + buf.duration;
+    src.connect(ExtAudio.gain);
+    src.start(when);
+    ExtAudio.srcs.push(src);
+    src.onended = () => { const i = ExtAudio.srcs.indexOf(src); if (i >= 0) ExtAudio.srcs.splice(i, 1); };
+  },
+  checkSync() {
+    if (!ExtAudio.on || !ExtAudio.ctx) return;
+    // 缓冲耗尽（追赶播放进度）：重开流补齐
+    if (ExtAudio.nextStart && ExtAudio.nextStart < ExtAudio.ctx.currentTime + 0.05) {
+      ExtAudio.resync(); return;
+    }
+    const expV = ExtAudio.anchorVidT + (ExtAudio.ctx.currentTime - ExtAudio.anchorCtxT) * video.playbackRate;
+    if (Math.abs(video.currentTime - expV) > 0.3) ExtAudio.resync();
+  },
+  resync() {
+    if (!ExtAudio.on) return;
+    if (ExtAudio.ctrl) { try { ExtAudio.ctrl.abort(); } catch (e) {} }
+    ExtAudio.killSrcs();
+    ExtAudio.stream(Math.max(0, (video.currentTime || 0) - 0.3), ExtAudio.gen);
+  },
+  killSrcs() {
+    for (const s of ExtAudio.srcs) { try { s.stop(); } catch (e) {} }
+    ExtAudio.srcs = [];
+    ExtAudio.nextStart = 0;
+  },
+  stop() {
+    if (!ExtAudio.on && !ExtAudio.ctx) return;
+    ExtAudio.on = false;
+    ExtAudio.gen++;
+    if (ExtAudio.ctrl) { try { ExtAudio.ctrl.abort(); } catch (e) {} }
+    clearInterval(ExtAudio.syncTimer);
+    ExtAudio.killSrcs();
+    if (ExtAudio.ctx) { try { ExtAudio.ctx.suspend(); } catch (e) {} }
+  }
+};
+// <video> 事件联动（seek/暂停/倍速/音量）
+function extAudioHookVideo() {
+  video.addEventListener('seeked', () => { if (ExtAudio.on) ExtAudio.resync(); });
+  video.addEventListener('pause', () => { if (ExtAudio.on && ExtAudio.ctx) { try { ExtAudio.ctx.suspend(); } catch (e) {} } });
+  video.addEventListener('play', () => { if (ExtAudio.on && ExtAudio.ctx) { try { ExtAudio.ctx.resume(); } catch (e) {} ExtAudio.resync(); } });
+  video.addEventListener('ratechange', () => { if (ExtAudio.on) ExtAudio.resync(); });
+  video.addEventListener('volumechange', () => { if (ExtAudio.on && ExtAudio.gain) ExtAudio.gain.gain.value = video.volume; });
+  video.addEventListener('ended', () => ExtAudio.stop());
 }
 
 // ===================== 字幕系统 =====================
@@ -1371,6 +1502,7 @@ async function preferLinesByLogin(lines) {
 
 async function bootstrap() {  window.__bootDone = true;
   initAppearanceSync();   // 主题色/背景/动效开关与主界面一致并实时跟随
+  extAudioHookVideo();    // EAC3/DTS 本地解码的视频事件联动
   danmu.enabled = danmuCfg.on;
   danmu.speed = danmuCfg.speed;
   danmu.scale = danmuCfg.scale;

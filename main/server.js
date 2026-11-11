@@ -18,6 +18,7 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const childProcess = require('child_process');
 const { inspectMediaTracks, swapMp4AudioTrack, swapMkvAudioTrack } = require('../lib/media-inspector');
 const { extractSubtitleTrack } = require('../lib/mkv-sub-extractor');
 const extEngine = require('../lib/ext-source-engine');
@@ -435,6 +436,65 @@ function handleFetchUrl(req, res, targetUrl, redirectDepth = 0) {
 // 引擎冷启动（远程配置就绪前）未就绪时，立即返回上次缓存的数据（stale 直出），
 // 用户界面秒开无感等待；引擎就绪后自动回到实时数据（fresh）。
 let DATA_ROOT = '.';
+
+// ---------- ffmpeg 本地音频解码组件 ----------
+// EAC3/DTS/AC3 浏览器解不了：ffmpeg 把音轨转 PCM 裸流，Web Audio 播放。
+// 获取顺序：系统 PATH → <dataRoot>/tools/ffmpeg.exe → npmmirror 镜像自动下载
+let ffmpegPathCache = undefined;   // undefined=未查，null=不可用，string=路径
+function ensureFfmpeg() {
+  if (ffmpegPathCache !== undefined) return Promise.resolve(ffmpegPathCache);
+  const local = path.join(DATA_ROOT, 'tools', 'ffmpeg.exe');
+  const tryDownload = () => new Promise((resolve) => {
+    try { fs.mkdirSync(path.dirname(local), { recursive: true }); } catch (e) {}
+    const tmp = local + '.download';
+    console.log('[AudioPCM] 正在下载 ffmpeg（约 81MB，npmmirror 镜像）…');
+    // 镜像 302 到 CDN：跟随最多 5 跳
+    const getWithRedirect = (url, hops, cb) => {
+      if (hops <= 0) return cb(new Error('too many redirects'));
+      const mod = url.startsWith('https') ? https : http;
+      const rq = mod.get(url, { timeout: 120000 }, (r) => {
+        if ([301, 302, 303, 307, 308].includes(r.statusCode) && r.headers.location) {
+          r.resume();
+          return getWithRedirect(new URL(r.headers.location, url).href, hops - 1, cb);
+        }
+        cb(null, r);
+      });
+      rq.on('timeout', () => { rq.destroy(); cb(new Error('timeout')); });
+      rq.on('error', (e) => cb(e));
+    };
+    getWithRedirect('https://registry.npmmirror.com/-/binary/ffmpeg-static/b6.0/ffmpeg-win32-x64', 5, (err, r) => {
+      if (err || !r || r.statusCode !== 200) {
+        try { if (r) r.resume(); } catch (e2) {}
+        console.log('[AudioPCM] 下载失败: ' + (err ? err.message : 'HTTP ' + (r && r.statusCode)));
+        return resolve(null);
+      }
+      const out = fs.createWriteStream(tmp);
+      r.pipe(out);
+      out.on('finish', () => out.close(() => {
+        try { fs.renameSync(tmp, local); } catch (e) { try { fs.copyFileSync(tmp, local); fs.unlinkSync(tmp); } catch (e2) {} }
+        childProcess.exec(local + ' -version', { timeout: 15000, windowsHide: true }, (err2) => {
+          if (err2) { try { fs.unlinkSync(local); } catch (e) {} return resolve(null); }
+          console.log('[AudioPCM] ffmpeg 就绪: ' + local);
+          resolve(local);
+        });
+      }));
+      r.on('error', () => { try { out.close(); fs.unlinkSync(tmp); } catch (e) {} resolve(null); });
+    });
+  });
+  return new Promise((resolve) => {
+    childProcess.exec('where ffmpeg', { timeout: 5000, windowsHide: true }, (err, out) => {
+      if (!err && /ffmpeg.exe/i.test(out || '')) {
+        const p = String(out || '').split(/\r?\n/)[0].trim();
+        console.log('[AudioPCM] ffmpeg(系统): ' + p);
+        ffmpegPathCache = p; return resolve(p);
+      }
+      if (fs.existsSync(local)) {
+        ffmpegPathCache = local; return resolve(local);
+      }
+      tryDownload().then((p) => { ffmpegPathCache = p; resolve(p); });
+    });
+  });
+}
 const RESP_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 
 function respCacheDir() { return path.join(DATA_ROOT, 'resp_cache'); }
@@ -911,6 +971,45 @@ function createHandler() {
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
           res.end(JSON.stringify({ error: err.message || String(err) }));
         });
+      return;
+    }
+
+    if (pathname === '/api/audio_pcm') {
+      // 本地音频解码：ffmpeg 把不可解码音轨（EAC3/DTS/AC3）转成 PCM 裸流，
+      // 渲染层用 Web Audio 与 <video> 同步播放（视频轨仍走原画）
+      const target = searchParams.get('url');
+      if (!target) {
+        res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        return res.end(JSON.stringify({ error: 'Missing url parameter' }));
+      }
+      const ss = Math.max(0, Number(searchParams.get('ss') || 0) || 0);
+      ensureFfmpeg().then((ff) => {
+        if (!ff) {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify({ error: 'ffmpeg 不可用' }));
+        }
+        // ffmpeg 直连网关的 /api/stream（本地回环，Range 可寻址 → -ss 输入端快进）
+        const inner = `http://127.0.0.1:${PORT}/api/stream?url=${encodeURIComponent(target)}&headers=${encodeURIComponent(searchParams.get('headers') || '{}')}`;
+        const args = [
+          '-hide_banner', '-loglevel', 'error',
+          ...(ss > 0 ? ['-ss', String(ss)] : []),
+          '-i', inner,
+          '-map', '0:a:0', '-ac', '2', '-ar', '48000',
+          '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1'
+        ];
+        const child = childProcess.spawn(ff, args, { windowsHide: true });
+        child.stderr.on('data', (c) => { try { console.log(`[AudioPCM] ffmpeg: ${String(c).trim().slice(0, 200)}`); } catch (e) {} });
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store'
+        });
+        child.stdout.on('data', (c) => { if (!res.destroyed && !res.write(c)) { child.stdout.pause(); res.once('drain', () => child.stdout.resume()); } });
+        child.stdout.on('end', () => { if (!res.destroyed) res.end(); });
+        child.on('error', (e) => { try { res.end(); } catch (e2) {} });
+        child.on('exit', () => { if (!res.destroyed && !res.writableEnded) res.end(); });
+        res.on('close', () => { try { child.kill(); } catch (e) {} });
+      });
       return;
     }
 

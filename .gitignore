@@ -13,3 +13,4 @@ jar_cache/
 bypass-route.ps1
 bypass-routes.json
 bypass-task-result.txt
+tools/ffmpeg.exe
