@@ -67,8 +67,10 @@ const S = {
   linesTried: new Set(),
   audioBadLines: new Set(),   // 因音轨不可解码（无声）被自动放弃过的线路名（下标在详情刷新后会错位）
   audioAutoOff: false,        // 用户手动切回被放弃线路（要原画画质）：本片停用自动换线
-  audioSwitchTried: new Set(),// 本轮自动换线验证失败的转码线名（解析失败/音轨仍不可解）
+  audioSwitchTried: new Set(),// 已确认不可用（音轨仍不可解/连续起播失败）的转码线名
   audioSwitchCtx: null,       // 自动换线前现场 {lineIndex,epIndex,pos}：目标线路失败时回退
+  audioSwitchCooldown: new Map(), // 瞬时失败（解析超时等）的转码线名→冷却到期时间戳
+  audioSwitchFailCount: 0,    // 本集连续起播失败次数（≥2 才停用自动换线）
   curProxyBase: '',
   curHeader: {},
   canplayed: false,
@@ -144,6 +146,7 @@ function selectEp(li, ei, startSeek, isUserAction = true) {
       S.audioBadLines.clear(); S.audioAutoOff = false;
     }
     S.audioSwitchTried.clear(); S.audioSwitchCtx = null;
+    S.audioSwitchCooldown.clear(); S.audioSwitchFailCount = 0;
   }
   S.lineIndex = li; S.epIndex = ei;
   doSelect(startSeek || 0);
@@ -210,6 +213,7 @@ function mountStream(gen, startSeek, useHls, extSubs) {
     if (gen !== S.gen || S.canplayed) return;
     S.canplayed = true;
     S.audioSwitchCtx = null;   // 自动换线已成功起播：失败回退现场作废
+    S.audioSwitchFailCount = 0;   // 起播成功：连续失败计数归零
     S.autoRetryUsed = false;   // 播放成功：下一集/换线重置，恢复一次自动重试额度
     clearTimeout(S.watchdog);
     clearTimeout(S.slowHintTimer);
@@ -290,15 +294,23 @@ function destroyHls() {
 
 function fail(kind, msg) {
   if (S.gen <= 0) return;
-  // 自动换线切过去的转码线失败：回退原线路（静音可播优先于彻底失败），
-  // 本片停用自动换线，避免在多条转码线间来回死循环
+  // 自动换线切过去的转码线失败：回退原线路（静音可播优先于彻底失败）。
+  // 起播失败多为冷启动超时等瞬时原因——首次冷却 2 分钟后自动重试，
+  // 连续 2 次才停用自动换线（避免在多条转码线间来回死循环）
   if (S.audioSwitchCtx && S.audioSwitchCtx.lineIndex !== S.lineIndex) {
     const ctx = S.audioSwitchCtx;
+    const failedName = currentLine().name;
     S.audioSwitchCtx = null;
-    S.audioBadLines.add(currentLine().name);
-    S.audioAutoOff = true;
-    S.audioSwitchTried.add(currentLine().name);
-    toast('转码线路播放失败，已回退原线路（无声播放）', '', 3200);
+    S.audioSwitchFailCount++;
+    if (S.audioSwitchFailCount >= 2) {
+      S.audioBadLines.add(failedName);
+      S.audioAutoOff = true;
+      S.audioSwitchTried.add(failedName);
+      toast(`转码线路（${failedName}）连续起播失败，本集保持原线路静音播放`, '', 3600);
+    } else {
+      S.audioSwitchCooldown.set(failedName, Date.now() + 120000);
+      toast(`转码线路（${failedName}）起播失败，稍后自动重试；先回退原线路`, '', 3600);
+    }
     S.lineIndex = ctx.lineIndex;
     S.epIndex = ctx.epIndex;
     doSelect(ctx.pos);
@@ -393,12 +405,17 @@ function isTranscodeLine(name) {
   return /极速|转码/.test(n) && !/原画|原盘|原代/.test(n);
 }
 function pickTranscodeLineIdx() {
+  const now = Date.now();
   const prov = lineProvider(S.lines[S.lineIndex] && S.lines[S.lineIndex].name);
   let fallback = -1;
   for (let i = 0; i < S.lines.length; i++) {
-    if (i === S.lineIndex || S.audioBadLines.has(S.lines[i].name) || S.audioSwitchTried.has(S.lines[i].name) || !S.lines[i].eps.length) continue;
-    if (!isTranscodeLine(S.lines[i].name)) continue;
-    if (prov && S.lines[i].name.startsWith(prov)) return i;   // 同网盘优先：夸克原画 → 夸克极速
+    const nm = S.lines[i].name;
+    const cd = S.audioSwitchCooldown.get(nm);
+    if (cd && cd > now) continue;   // 瞬时失败冷却中：跳过但可重试
+    if (cd && cd <= now) S.audioSwitchCooldown.delete(nm);
+    if (i === S.lineIndex || S.audioBadLines.has(nm) || S.audioSwitchTried.has(nm) || !S.lines[i].eps.length) continue;
+    if (!isTranscodeLine(nm)) continue;
+    if (prov && nm.startsWith(prov)) return i;   // 同网盘优先：夸克原画 → 夸克极速
     if (fallback < 0) fallback = i;
   }
   return fallback;
@@ -415,8 +432,11 @@ async function autoSwitchToDecodableLine(badCodecs) {
     let ei = curEpName ? tgt.eps.findIndex((e2) => e2.name === curEpName) : -1;
     if (ei < 0) ei = Math.min(S.epIndex, tgt.eps.length - 1);
     // 先验证再切换：转码线解析失败（夸克转码对部分源不生效）时直接换下一个，
-    // 否则会把本可静音播放的资源带进容灾阶梯，最终「全部线路失败」
+    // 否则会把本可静音播放的资源带进容灾阶梯，最终「全部线路失败」。
+    // 失败分两类：解析超时/异常=瞬时（120s 冷却后可重试——慢隧道下解析
+    // 偶发超时，永久拉黑会让整集卡在无声）；确认音轨不可解=永久跳过
     let ok = false;
+    let resolveErr = false;
     toast(`正在尝试转码线路：${tgt.name}…`, '', 2400);
     try {
       const data = await safeFetchJson(payload.playUrl, { flag: tgt.name, id: tgt.eps[ei].id }, 60000);
@@ -427,10 +447,24 @@ async function autoSwitchToDecodableLine(badCodecs) {
           const m2 = await safeFetchJson(u2, null, 45000);
           if (m2 && Array.isArray(m2.audioTracks) && m2.audioTracks.length && m2.audioTracks.every((t) => isUndecodableAudio(t.codec))) ok = false;
         } catch (e3) { /* 嗅探失败不阻断：转码线通常为 AAC */ }
+      } else {
+        resolveErr = true;
       }
-    } catch (e2) {}
+    } catch (e2) { resolveErr = true; }
     if (gen !== S.gen) return true;   // 验证期间用户已换集/换线：静默放弃（不弹红提示）
-    if (!ok) { S.audioSwitchTried.add(tgt.name); continue; }
+    if (!ok) {
+      if (resolveErr) {
+        S.audioSwitchCooldown.set(tgt.name, Date.now() + 120000);
+        // 冷却中的候选都排空时安排稍后自动重试（嗅探缓存 5 分钟，代价小）
+        if (pickTranscodeLineIdx() < 0) {
+          const gen0 = S.gen, ru = currentRawUrl();
+          setTimeout(() => { if (S.gen === gen0 && currentRawUrl() === ru) fetchMediaTracks(); }, 125000);
+        }
+      } else {
+        S.audioSwitchTried.add(tgt.name);   // 确认音轨不可解：永久跳过
+      }
+      continue;
+    }
     S.audioBadLines.add(currentLine().name);
     S.audioIdx = -1;
     // 用切换当下的进度（验证可长达数分钟，期间原线路仍在静音播放；
@@ -461,8 +495,11 @@ async function fetchMediaTracks() {
     if (badCodecs.length) {
       if (S.audioTracks.every((t) => isUndecodableAudio(t.codec))) {
         if (await autoSwitchToDecodableLine(badCodecs)) return;   // 已换线重挂载/验证中用户操作，丢弃本次嗅探结果
+        const cooling = [...S.audioSwitchCooldown.values()].some((t) => t > Date.now());
         if (S.audioAutoOff || S.audioSwitchTried.size) {
           toast(`音轨 ${badCodecs.join('、')} 无法解码（无声）；转码线路尝试未成功，已保持当前线路播放`, 'err', 6500);
+        } else if (cooling) {
+          toast(`音轨 ${badCodecs.join('、')} 无法解码（无声）；转码线路暂不可达，稍后自动重试`, '', 5000);
         } else {
           toast(`音轨为 ${badCodecs.join('、')}，浏览器无法解码：画面正常但没有声音。本资源没有可自动切换的转码线路，可手动换极速/转码线路（如 夸克极速）`, 'err', 6500);
         }
