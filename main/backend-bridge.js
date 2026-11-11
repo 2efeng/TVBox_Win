@@ -182,14 +182,16 @@ function doSpawn() {
     NODE_PATH: dataDir
   };
   if (resolvedProxy) {
-    // 只在需要时注入 --require（保留用户已有的 NODE_OPTIONS）
     env.TVBOX_OUTBOUND_PROXY = resolvedProxy;
     env.NO_PROXY = `${env.NO_PROXY ? env.NO_PROXY + ',' : ''}localhost,127.0.0.1,::1`;
-    env.NODE_OPTIONS = `${env.NODE_OPTIONS ? env.NODE_OPTIONS + ' ' : ''}--require "${preloadScript()}"`;
   }
   // ELECTRON_RUN_AS_NODE=1：打包后 process.execPath 是 electron.exe，
-  // 加此变量使其以纯 Node 模式运行后端脚本（dev/prod 行为一致）
-  proc = childProcess.spawn(process.execPath, [backendScript()], {
+  // 加此变量使其以纯 Node 模式运行后端脚本（dev/prod 行为一致）。
+  // --require 作为进程参数而非 NODE_OPTIONS 传递：NODE_OPTIONS 的解析器
+  // 会吃掉路径里的反斜杠（实测 E:\Tools\... → E:Tools...，预载加载失败
+  // 后端崩溃循环），spawn 的 argv 不经解析、含空格路径也安全
+  const args = resolvedProxy ? ['--require', preloadScript(), backendScript()] : [backendScript()];
+  proc = childProcess.spawn(process.execPath, args, {
     cwd: dataDir,
     stdio: ['ignore', 'pipe', 'pipe'],
     env
