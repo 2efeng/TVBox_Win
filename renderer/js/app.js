@@ -30,7 +30,9 @@ const state = {
 };
 
 const content = $('#content');
-let appVersion = 'TVBox Win v1.5.14';
+// 留空：真实版本走 tvboxNative.getAppInfo()（app.getVersion()）——
+// 此前硬编码初值为真值，!appVersion 永不成立，左下角永远显示旧版本号
+let appVersion = '';
 
 // ===================== 服务状态 =====================
 let svcTimer = 0;
