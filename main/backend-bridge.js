@@ -102,7 +102,7 @@ function readSystemProxy() {
   });
 }
 
-function testProxyViaConnect(proxyUrl, testHost, testPort, timeoutMs = 1500) {
+function testProxyViaConnect(proxyUrl, testHost, testPort, timeoutMs = 3000) {
   return new Promise((resolve) => {
     let u;
     try { u = new URL(proxyUrl); } catch (e) { return resolve(false); }
@@ -129,28 +129,38 @@ function testDirectTls(host, timeoutMs = 2500) {
 }
 
 const PROXY_PROBE_PORTS = ['7897', '7890', '7899', '10809', '7891'];
+// 探测结果 5 分钟缓存：崩溃重启循环里每次重探最坏 ~14.5s（reg 3s +
+// 6 端口各 3s），叠在退避上会拉长「本地服务未响应」窗口
+let _proxyCache = { at: 0, val: undefined };
 async function resolveOutboundProxy() {
+  if (_proxyCache.val !== undefined && Date.now() - _proxyCache.at < 5 * 60e3) return _proxyCache.val;
+  let result = null;
   const envSet = String(process.env.TVBOX_OUTBOUND_PROXY || '').trim();
-  if (/^(off|none|0)$/i.test(envSet)) return null;
-  if (envSet) return envSet;
-
-  // 代理优先：网盘直连阻断是间歇性的（实测同一天内通断反复），只在
-  // spawn 时探测一次直连会撞上「探测时通、播放时断」。只要本机有可用
-  // 代理就一直走它（Clash 规则模式对网盘要么走可用节点要么其直连，
-  // 两种都优于裸直连）；没有可用代理才裸直连。
-  const testHost = 'drive-pc.quark.cn';
-  const candidates = [];
-  const sys = await readSystemProxy();
-  if (sys) candidates.push(sys);
-  for (const p of PROXY_PROBE_PORTS) candidates.push(`http://127.0.0.1:${p}`);
-  for (const c of candidates) {
-    if (await testProxyViaConnect(c, testHost, 443)) {
-      console.log(`[BackendBridge] 出网代理: ${c}（网盘域名走此代理）`);
-      return c;
+  if (/^(off|none|0)$/i.test(envSet)) {
+    result = null;
+  } else if (envSet) {
+    result = envSet;
+  } else {
+    // 代理优先：网盘直连阻断是间歇性的（实测同一天内通断反复），只在
+    // spawn 时探测一次直连会撞上「探测时通、播放时断」。只要本机有可用
+    // 代理就一直走它（Clash 规则模式对网盘要么走可用节点要么其直连，
+    // 两种都优于裸直连）；没有可用代理才裸直连。
+    const testHost = 'drive-pc.quark.cn';
+    const candidates = [];
+    const sys = await readSystemProxy();
+    if (sys) candidates.push(sys);
+    for (const p of PROXY_PROBE_PORTS) candidates.push(`http://127.0.0.1:${p}`);
+    for (const c of candidates) {
+      if (await testProxyViaConnect(c, testHost, 443)) {
+        console.log(`[BackendBridge] 出网代理: ${c}（网盘域名走此代理）`);
+        result = c;
+        break;
+      }
     }
+    if (!result && await testDirectTls(testHost)) console.log('[BackendBridge] 无可用本机代理，网盘域名直连');
   }
-  if (await testDirectTls(testHost)) console.log('[BackendBridge] 无可用本机代理，网盘域名直连');
-  return null;
+  _proxyCache = { at: Date.now(), val: result };
+  return result;
 }
 
 let resolvedProxy;   // undefined=未解析 null=不用代理 string=代理地址

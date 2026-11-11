@@ -433,7 +433,10 @@ async function autoSwitchToDecodableLine(badCodecs) {
     if (!ok) { S.audioSwitchTried.add(tgt.name); continue; }
     S.audioBadLines.add(currentLine().name);
     S.audioIdx = -1;
-    S.audioSwitchCtx = { lineIndex: S.lineIndex, epIndex: S.epIndex, pos: pos > 3 ? pos : 0 };
+    // 用切换当下的进度（验证可长达数分钟，期间原线路仍在静音播放；
+    // 入口时刻的进度会丢掉这段已看内容）
+    const posNow = video.currentTime || 0;
+    S.audioSwitchCtx = { lineIndex: S.lineIndex, epIndex: S.epIndex, pos: posNow > 3 ? posNow : 0 };
     toast(`音轨 ${badCodecs.join('、')} 无法解码（无声），已切换到转码线路：${tgt.name}`, '', 3200);
     S.lineIndex = target;
     S.epIndex = ei;
@@ -447,7 +450,7 @@ async function fetchMediaTracks() {
     const rawUrl0 = currentRawUrl();
     const u = `/api/media_tracks?url=${encodeURIComponent(rawUrl0)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader))}`;
     const meta = await safeFetchJson(u, null, 45000);
-    // 嗅探最长 25s：期间用户换集/换线（gen 变）或直链已变时，旧结果作废，
+    // 嗅探最长 45s（隧道下慢流）：期间用户换集/换线（gen 变）或直链已变时，旧结果作废，
     // 否则会拿旧线路的轨道数据覆盖/误判新线路，甚至把用户刚选的线路拉黑
     if (gen !== S.gen || currentRawUrl() !== rawUrl0) return;
     S.audioTracks = (meta && meta.audioTracks) || [];
@@ -457,7 +460,11 @@ async function fetchMediaTracks() {
     if (badCodecs.length) {
       if (S.audioTracks.every((t) => isUndecodableAudio(t.codec))) {
         if (await autoSwitchToDecodableLine(badCodecs)) return;   // 已换线重挂载/验证中用户操作，丢弃本次嗅探结果
-        toast(`音轨为 ${badCodecs.join('、')}，浏览器无法解码：画面正常但没有声音。本资源没有可自动切换的转码线路，可手动换极速/转码线路（如 夸克极速）`, 'err', 6500);
+        if (S.audioAutoOff || S.audioSwitchTried.size) {
+          toast(`音轨 ${badCodecs.join('、')} 无法解码（无声）；转码线路尝试未成功，已保持当前线路播放`, 'err', 6500);
+        } else {
+          toast(`音轨为 ${badCodecs.join('、')}，浏览器无法解码：画面正常但没有声音。本资源没有可自动切换的转码线路，可手动换极速/转码线路（如 夸克极速）`, 'err', 6500);
+        }
       } else {
         toast(`检测到不可解码音轨（${badCodecs.join('、')}），若无声请按 A 或音轨菜单切换`, '', 4500);
       }
