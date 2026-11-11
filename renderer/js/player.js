@@ -193,7 +193,7 @@ async function doSelect(startSeek) {
 
   if (!data || !data.url || typeof data.url !== 'string' || !/^https?:/i.test(data.url)) {
     const msg = (data && (data.message || data.error || data.msg)) || '未返回可播放地址';
-    return fail('parse', String(msg));
+  return fail('parse', String(msg));
   }
 
   S.curHeader = data.header || {};
@@ -449,9 +449,10 @@ async function fetchMediaTracks() {
     const gen = S.gen;
     const rawUrl0 = currentRawUrl();
     const u = `/api/media_tracks?url=${encodeURIComponent(rawUrl0)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader))}`;
-    const meta = await safeFetchJson(u, null, 45000);
-    // 嗅探最长 45s（隧道下慢流）：期间用户换集/换线（gen 变）或直链已变时，旧结果作废，
-    // 否则会拿旧线路的轨道数据覆盖/误判新线路，甚至把用户刚选的线路拉黑
+    const meta = await safeFetchJson(u, null, 120000);
+    // 嗅探最长 120s：要拉 512KB~2.6MB 元数据经代理隧道，45s 在慢网络下
+    // 实测会超时且静默——字幕菜单空、用户零提示。期间换集/换线（gen 变）
+    // 或直链已变时旧结果作废，否则会拿旧线路的轨道数据覆盖/误判新线路
     if (gen !== S.gen || currentRawUrl() !== rawUrl0) return;
     S.audioTracks = (meta && meta.audioTracks) || [];
     S.embeddedSubs = (meta && meta.subtitleTracks) || [];
@@ -474,7 +475,12 @@ async function fetchMediaTracks() {
       showOsd(`检测到 ${S.embeddedSubs.length} 条内嵌字幕轨`);
       renderSubMenu();
     }
-  } catch (e) { /* 静默 */ }
+  } catch (e) {
+    // 嗅探失败不静默：提示 + 60s 后在同一直链上自动重试（换集/换线守卫）
+    toast('轨道嗅探失败（网络较慢），字幕/音轨稍后自动重试', '', 3200);
+    const gen0 = S.gen, ru = currentRawUrl();
+    setTimeout(() => { if (S.gen === gen0 && currentRawUrl() === ru) fetchMediaTracks(); }, 60000);
+  }
 }
 function currentRawUrl() {
   // 从代理 URL 还原原始直链
