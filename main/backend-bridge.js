@@ -169,6 +169,27 @@ function preloadScript() {
     .replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
 }
 
+// 站点域名别名：后端 bundle 烧死的轮换域名失效时透明改连活域名。
+// 内置已知失效项；<dataRoot>/host-alias.json（{"旧域名":"新域名"}）可
+// 增改——站点再换域名时改数据文件即可，无需重新打包
+const BUILTIN_HOST_ALIAS = {
+  '123.666291.xyz': 'www.wogg.one',   // 玩偶哥哥旧轮换域已死，现活域 wogg.one
+  'www.wogg.net': 'www.wogg.one'
+};
+function readHostAlias(dataDir) {
+  const merged = { ...BUILTIN_HOST_ALIAS };
+  try {
+    const f = path.join(dataDir, 'host-alias.json');
+    if (fs.existsSync(f)) {
+      const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+      for (const [k, v] of Object.entries(j || {})) {
+        if (typeof k === 'string' && typeof v === 'string') merged[k.trim().toLowerCase()] = v.trim().toLowerCase();
+      }
+    }
+  } catch (e) {}
+  return Object.entries(merged).map(([o, n]) => `${o}=${n}`).join(',');
+}
+
 function spawnBackend() {
   if (stopping) return;
   startCount++;
@@ -191,6 +212,8 @@ function doSpawn() {
     HOST: '127.0.0.1',
     NODE_PATH: dataDir
   };
+  const hostAlias = readHostAlias(dataDir);
+  if (hostAlias) env.TVBOX_HOST_ALIAS = hostAlias;
   if (resolvedProxy) {
     env.TVBOX_OUTBOUND_PROXY = resolvedProxy;
     env.NO_PROXY = `${env.NO_PROXY ? env.NO_PROXY + ',' : ''}localhost,127.0.0.1,::1`;
@@ -200,7 +223,9 @@ function doSpawn() {
   // --require 作为进程参数而非 NODE_OPTIONS 传递：NODE_OPTIONS 的解析器
   // 会吃掉路径里的反斜杠（实测 E:\Tools\... → E:Tools...，预载加载失败
   // 后端崩溃循环），spawn 的 argv 不经解析、含空格路径也安全
-  const args = resolvedProxy ? ['--require', preloadScript(), backendScript()] : [backendScript()];
+  // 域名别名与代理相互独立：有任一项就要注入预载
+  const needPreload = !!resolvedProxy || !!hostAlias;
+  const args = needPreload ? ['--require', preloadScript(), backendScript()] : [backendScript()];
   proc = childProcess.spawn(process.execPath, args, {
     cwd: dataDir,
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -24,10 +24,16 @@ export const AP_ACCENTS = [
   { v: '#f87171', name: '红' },
   { v: '#fbbf24', name: '金' }
 ];
-export const AP_BGS = ['light', 'black', 'navy', 'graphite', 'pine', 'wine', 'cocoa'];
+// 背景风格仅保留：淡白 light / 暗黑 default（无类）/ 纯黑 black；
+// 'default' 不挂类，其余历史值（navy/graphite/pine/wine/cocoa）已下架
+export const AP_BGS = ['light', 'black'];
+const AP_BG_VALID = new Set(['light', 'default', 'black']);
 
 export function getAppearanceState() {
-  return { ...AP_DEFAULTS, ...(store.getAppearance() || {}) };
+  const ap = { ...AP_DEFAULTS, ...(store.getAppearance() || {}) };
+  // 历史外观值迁移：已下架的彩色背景回落到暗黑
+  if (!AP_BG_VALID.has(ap.bg)) ap.bg = 'default';
+  return ap;
 }
 
 /** 按相对亮度反算强调色填充上应使用的文字色（浅色 accent 用深字，修掉"金色白字低对比"旧病） */
