@@ -10,3 +10,6 @@ appFlags.json
 resp_cache/
 .claude/
 jar_cache/
+bypass-route.ps1
+bypass-routes.json
+bypass-task-result.txt
