@@ -215,6 +215,16 @@ function mountStream(gen, startSeek, useHls, extSubs) {
     S.canplayed = true;
     S.audioSwitchCtx = null;   // 自动换线已成功起播：失败回退现场作废
     S.audioSwitchFailCount = 0;   // 起播成功：连续失败计数归零
+    // 无声检测兜底：嗅探超时/失败时也能启用本地解码。播放 5 秒后浏览器
+    // 音频解码计数为 0 = 浏览器没解出任何音频 → 启动 ExtAudio（幂等；
+    // 有可解音轨时计数增长，绝不误触发 → 不会双声）
+    setTimeout(() => {
+      if (gen !== S.gen || !S.canplayed) return;
+      const cnt = video.webkitAudioDecodedByteCount;
+      if (typeof cnt === 'number' && cnt === 0 && !ExtAudio.on) {
+        ExtAudio.start();
+      }
+    }, 5000);
     S.autoRetryUsed = false;   // 播放成功：下一集/换线重置，恢复一次自动重试额度
     clearTimeout(S.watchdog);
     clearTimeout(S.slowHintTimer);
@@ -570,10 +580,23 @@ const ExtAudio = {
     ExtAudio.on = true;
     ExtAudio.gen++;
     try { ExtAudio.ctx = ExtAudio.ctx || new AudioContext(); } catch (e) { ExtAudio.on = false; return; }
-    if (ExtAudio.ctx.state === 'suspended') { try { await ExtAudio.ctx.resume(); } catch (e) {} }
+    // Chromium autoplay 政策：无用户手势创建的 AudioContext 会被挂起——
+    // PCM 调度全进去也不响（实测「原画有画面没声音」的主因）。立即尝试
+    // resume；仍挂起则挂用户手势（点画面/按键即恢复）并引导提示
+    if (ExtAudio.ctx.state === 'suspended') {
+      try { await ExtAudio.ctx.resume(); } catch (e) {}
+    }
+    if (ExtAudio.ctx.state === 'suspended') {
+      const kick = () => { if (ExtAudio.ctx && ExtAudio.ctx.state === 'suspended') ExtAudio.ctx.resume().catch(() => {}); };
+      video.addEventListener('click', kick);
+      video.addEventListener('keydown', kick);
+      ExtAudio.gestureKick = kick;
+      toast('已启用本地音频解码：点击一次画面即可听到声音', '', 6000);
+    } else {
+      toast('已启用本地音频解码（EAC3 → PCM）', '', 3200);
+    }
     if (!ExtAudio.gain) { ExtAudio.gain = ExtAudio.ctx.createGain(); ExtAudio.gain.connect(ExtAudio.ctx.destination); }
     ExtAudio.gain.gain.value = video.volume;
-    toast('已启用本地音频解码（EAC3 → PCM）', '', 3200);
     ExtAudio.stream(Math.max(0, (video.currentTime || 0) - 0.3), ExtAudio.gen);
     ExtAudio.syncTimer = setInterval(() => ExtAudio.checkSync(), 2500);
   },
