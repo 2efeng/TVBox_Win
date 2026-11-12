@@ -580,25 +580,24 @@ const ExtAudio = {
     ExtAudio.on = true;
     ExtAudio.gen++;
     try { ExtAudio.ctx = ExtAudio.ctx || new AudioContext(); } catch (e) { ExtAudio.on = false; return; }
-    // Chromium autoplay 政策：无用户手势创建的 AudioContext 会被挂起——
-    // PCM 调度全进去也不响（实测「原画有画面没声音」的主因）。立即尝试
-    // resume；仍挂起则挂用户手势（点画面/按键即恢复）并引导提示
+    // Chromium autoplay 政策：无用户手势创建的 AudioContext 会被挂起，
+    // 且 resume() 的 promise 此时可能永不 settle（实测引擎卡死在起跑线、
+    // 后续全不执行）——手势监听先行 + 超时竞速，绝不阻塞
+    const kick = () => { if (ExtAudio.ctx && ExtAudio.ctx.state === 'suspended') ExtAudio.ctx.resume().catch(() => {}); };
+    video.addEventListener('click', kick);
+    video.addEventListener('keydown', kick);
+    ExtAudio.gestureKick = kick;
     if (ExtAudio.ctx.state === 'suspended') {
-      try { await ExtAudio.ctx.resume(); } catch (e) {}
-    }
-    if (ExtAudio.ctx.state === 'suspended') {
-      const kick = () => { if (ExtAudio.ctx && ExtAudio.ctx.state === 'suspended') ExtAudio.ctx.resume().catch(() => {}); };
-      video.addEventListener('click', kick);
-      video.addEventListener('keydown', kick);
-      ExtAudio.gestureKick = kick;
+      await Promise.race([ExtAudio.ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 300))]);
       toast('已启用本地音频解码：点击一次画面即可听到声音', '', 6000);
     } else {
-    toast('已启用本地音频解码（EAC3 → PCM）', '', 3200);
+      toast('已启用本地音频解码（EAC3 → PCM）', '', 3200);
     }
     if (!ExtAudio.gain) { ExtAudio.gain = ExtAudio.ctx.createGain(); ExtAudio.gain.connect(ExtAudio.ctx.destination); }
     ExtAudio.gain.gain.value = video.volume;
     ExtAudio.stream(Math.max(0, (video.currentTime || 0) - 0.3), ExtAudio.gen);
     ExtAudio.syncTimer = setInterval(() => ExtAudio.checkSync(), 2500);
+    ExtAudio.feeds = 0;
   },
   async stream(ss, gen) {
     if (!ExtAudio.on || gen !== ExtAudio.gen) return;
