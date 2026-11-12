@@ -22,6 +22,18 @@ const childProcess = require('child_process');
 const { inspectMediaTracks, swapMp4AudioTrack, swapMkvAudioTrack } = require('../lib/media-inspector');
 const { extractSubtitleTrack } = require('../lib/mkv-sub-extractor');
 const extEngine = require('../lib/ext-source-engine');
+const bridge = require('./backend-bridge');
+// 网关主进程的嗅探器/提取器直连出网与解析侧（后端走代理）不同出口——
+// 夸克转码 CDN 直链绑定解析出口 IP，出口不一致一律 412。入口处激活
+// proxy-preload（幂等），使嗅探/提取的 CDN 请求与解析同出口
+const gatewayPreload = require('../lib/proxy-preload');
+function syncGatewayOutbound() {
+  try {
+    const info = bridge.getProxyInfo(DATA_ROOT);
+    console.log('[GW-OUT] proxy=' + (info.proxy||'无') + ' alias=' + (info.alias||'无').slice(0,40));
+    gatewayPreload.setupOutbound(info);
+  } catch (e) {}
+}
 
 const PORT = Number(process.env.TVBOX_WIN_PORT) || 8990;
 const BACKEND_PORT = Number(process.env.TVBOX_WIN_BACKEND_PORT) || 9989;
@@ -927,6 +939,7 @@ function createHandler() {
     }
 
     if (pathname === '/api/media_tracks') {
+      syncGatewayOutbound();
       const target = searchParams.get('url');
       if (!target) {
         res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
@@ -946,6 +959,7 @@ function createHandler() {
     }
 
     if (pathname === '/api/subtitle/embed') {
+      syncGatewayOutbound();
       const target = searchParams.get('url');
       const track = searchParams.get('track');
       if (!target) {
@@ -975,6 +989,7 @@ function createHandler() {
     }
 
     if (pathname === '/api/audio_pcm') {
+      syncGatewayOutbound();
       // 本地音频解码：ffmpeg 把不可解码音轨（EAC3/DTS/AC3）转成 PCM 裸流，
       // 渲染层用 Web Audio 与 <video> 同步播放（视频轨仍走原画）
       const target = searchParams.get('url');
