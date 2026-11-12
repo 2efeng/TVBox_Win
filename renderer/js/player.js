@@ -500,6 +500,7 @@ async function fetchMediaTracks() {
     // 或直链已变时旧结果作废，否则会拿旧线路的轨道数据覆盖/误判新线路
     if (gen !== S.gen || currentRawUrl() !== rawUrl0) return;
     S.audioTracks = (meta && meta.audioTracks) || [];
+    S.mediaContainer = (meta && meta.container) || '';
     S.embeddedSubs = (meta && meta.subtitleTracks) || [];
     $('#btnAudio').classList.toggle('hidden', S.audioTracks.length < 2);
     const badCodecs = [...new Set(S.audioTracks.filter((t) => isUndecodableAudio(t.codec)).map((t) => t.codec).filter(Boolean))];
@@ -961,10 +962,11 @@ function renderSubMenu() {
 async function extractEmbeddedSubtitle(track) {
   const raw = currentRawUrl();
   if (!raw) return;
-  toast('正在提取内嵌字幕…MKV 大文件需流式扫描全片（可长达十几分钟），请勿关闭', '', 8000);
+  const isMkv = /matroska|mkv/i.test(S.mediaContainer || '');
+  toast(isMkv ? '正在提取内嵌字幕…需流式扫描全片（可长达十几分钟），请勿关闭' : '正在提取内嵌字幕…约需 1-3 分钟，请稍候', '', 8000);
   // 周期安抚提示：提取期间每 75s 提醒一次仍在进行（4.9GB 实测约 10.6 分钟）
   const reassure = setInterval(() => {
-    toast('仍在提取字幕（服务端全片扫描中）…完成后自动挂载', '', 6000);
+    toast(isMkv ? '仍在提取字幕（全片扫描中）…完成后自动挂载' : '仍在提取字幕（转码样本拉取中）…完成后自动挂载', '', 6000);
   }, 75000);
   try {
     const u = `/api/subtitle/embed?url=${encodeURIComponent(raw)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader))}&track=${track.trackId}`;
