@@ -578,6 +578,14 @@ const ExtAudio = {
     if (ExtAudio.on) return;
     const raw = currentRawUrl();
     if (!raw || isHlsUrl(raw)) return;
+    if (video.readyState < 3) {
+      // 视频缓冲饥饿时不抢会话（PCM 与视频是两条夸克会话，实测并发时视频被
+      // 饿死 22s+）——等视频 playing 后再启动本地解码
+      const go = () => { video.removeEventListener('playing', go); video.removeEventListener('canplay', go); ExtAudio.start(); };
+      video.addEventListener('playing', go);
+      video.addEventListener('canplay', go);
+      return;
+    }
     ExtAudio.on = true;
     ExtAudio.gen++;
     try { ExtAudio.ctx = ExtAudio.ctx || new AudioContext(); } catch (e) { ExtAudio.on = false; return; }
@@ -636,6 +644,14 @@ const ExtAudio = {
         // 慢冷启动下数据到达时视频早已走过 ss——过期批次直接丢弃，
         // 直到追上视频当前位置才开始调度（修复：漂移超限→重开流→更慢
         // 的死循环，实测原画冷启动 10-30s 必触发）
+        if (video.readyState < 3) {
+          // 视频缓冲不足：主动断 PCM 让路，playing 后重开（当前视频位置续播）
+          try { myCtrl.abort(); } catch (e) {}
+          ExtAudio.killSrcs();
+          const go2 = () => { video.removeEventListener('playing', go2); ExtAudio.resync(); };
+          video.addEventListener('playing', go2);
+          return;
+        }
         const pts = ss + streamBytes / BYTES_PER_SEC;
         const vnow = video.currentTime || 0;
         const stale = pts + usable / BYTES_PER_SEC < vnow - 0.15;
@@ -724,9 +740,7 @@ function extAudioHookVideo() {
   const hold = () => { if (!ExtAudio.on || ExtAudio.hold) return; ExtAudio.hold = true; ExtAudio.holdRetry && clearTimeout(ExtAudio.holdRetry); if (ExtAudio.ctrl) { try { ExtAudio.ctrl.abort(); } catch (e) {} } ExtAudio.killSrcs(); };
   const release = () => { if (!ExtAudio.on || !ExtAudio.hold) return; ExtAudio.coolUntil = Date.now() + 10000; cool && clearTimeout(cool); cool = setTimeout(() => { ExtAudio.hold = false; ExtAudio.resync(); }, 10000); };
   video.addEventListener('seeked', () => { if (ExtAudio.on) ExtAudio.resync(); });
-  video.addEventListener('waiting', hold);
   video.addEventListener('stalled', hold);
-  video.addEventListener('playing', release);
   video.addEventListener('pause', () => { if (ExtAudio.on && ExtAudio.ctx) { try { ExtAudio.ctx.suspend(); } catch (e) {} } });
   video.addEventListener('play', () => { if (ExtAudio.on && ExtAudio.ctx) { try { ExtAudio.ctx.resume(); } catch (e) {} ExtAudio.resync(); } });
   video.addEventListener('ratechange', () => { if (ExtAudio.on) ExtAudio.resync(); });
