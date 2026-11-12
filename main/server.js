@@ -948,7 +948,8 @@ function createHandler() {
       let headers = {};
       const hStr = searchParams.get('headers');
       if (hStr) { try { headers = JSON.parse(hStr); } catch (e) {} }
-      inspectMediaTracks(target, headers).then(meta => {
+      const viaStream = 'http://127.0.0.1:' + PORT + '/api/stream?url=' + encodeURIComponent(target) + '&headers=' + encodeURIComponent(JSON.stringify(headers));
+      inspectMediaTracks(viaStream, headers).then(meta => {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
         res.end(JSON.stringify(meta));
       }).catch(err => {
@@ -976,7 +977,8 @@ function createHandler() {
       let headers = {};
       const hStr = searchParams.get('headers');
       if (hStr) { try { headers = JSON.parse(hStr); } catch (e) {} }
-      extractSubtitleTrack(target, headers, track != null && track !== '' ? Number(track) : null)
+      const viaStream2 = 'http://127.0.0.1:' + PORT + '/api/stream?url=' + encodeURIComponent(target) + '&headers=' + encodeURIComponent(JSON.stringify(headers));
+      extractSubtitleTrack(viaStream2, headers, track != null && track !== '' ? Number(track) : null)
         .then(out => {
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
           res.end(JSON.stringify(out));
