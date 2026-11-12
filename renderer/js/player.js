@@ -593,7 +593,7 @@ const ExtAudio = {
       ExtAudio.gestureKick = kick;
       toast('已启用本地音频解码：点击一次画面即可听到声音', '', 6000);
     } else {
-      toast('已启用本地音频解码（EAC3 → PCM）', '', 3200);
+    toast('已启用本地音频解码（EAC3 → PCM）', '', 3200);
     }
     if (!ExtAudio.gain) { ExtAudio.gain = ExtAudio.ctx.createGain(); ExtAudio.gain.connect(ExtAudio.ctx.destination); }
     ExtAudio.gain.gain.value = video.volume;
@@ -615,10 +615,10 @@ const ExtAudio = {
       }
       const reader = r.body.getReader();
       const ctx = ExtAudio.ctx;
-      ExtAudio.anchorCtxT = ctx.currentTime;
-      ExtAudio.anchorVidT = ss;
       ExtAudio.nextStart = 0;
       let carry = new Uint8Array(0);
+      let streamBytes = 0;            // 本流已消费的 PCM 字节（推算 pts 用）
+      const BYTES_PER_SEC = 48000 * 4; // s16le 48k 立体声
       const MIN_BYTES = 48000 * 4;   // 攒 1s 再调度，减少碎片 AudioBuffer
       while (ExtAudio.on && gen === ExtAudio.gen) {
         const { done, value } = await reader.read();
@@ -631,7 +631,16 @@ const ExtAudio = {
         all.set(carry); all.set(value, carry.length);
         const usable = all.length - (all.length % 4);
         carry = all.slice(usable);
-        ExtAudio.feed(all, usable);
+        // 本批 PCM 的媒体位置（秒）= ss + 已流过字节 / 字节率。
+        // 慢冷启动下数据到达时视频早已走过 ss——过期批次直接丢弃，
+        // 直到追上视频当前位置才开始调度（修复：漂移超限→重开流→更慢
+        // 的死循环，实测原画冷启动 10-30s 必触发）
+        const pts = ss + streamBytes / BYTES_PER_SEC;
+        const vnow = video.currentTime || 0;
+        const stale = pts + usable / BYTES_PER_SEC < vnow - 0.15;
+        streamBytes += usable;
+        if (stale) continue;
+        ExtAudio.feed(all, usable, pts);
       }
       // 流自然结束（到片尾）——正常结束，不报错
     } catch (e) {
@@ -646,7 +655,7 @@ const ExtAudio = {
       }, 3000);
     }
   },
-  feed(all, usable) {
+  feed(all, usable, pts) {
     const ctx = ExtAudio.ctx;
     const n = Math.floor(usable / 4);
     const buf = ctx.createBuffer(2, n, 48000);
@@ -659,7 +668,17 @@ const ExtAudio = {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = video.playbackRate;
-    const when = ExtAudio.nextStart || (ctx.currentTime + 0.12);
+    // 调度目标：视频走到本批 pts 的那一刻。冷启动后首批到达时视频已
+    // 越过 ss——旧 anchor 对齐会把「10 秒前的声音」立即播出（严重不同
+    // 步）；现在按 pts 对齐，首批延迟 = 距离 pts 的播放时间差
+    const rate = video.playbackRate || 1;
+    const delaySec = (pts - (video.currentTime || 0)) / rate;
+    let when;
+    if (delaySec > 0.05) {
+      when = ctx.currentTime + Math.min(delaySec, 30);
+    } else {
+      when = ctx.currentTime + 0.12;
+    }
     ExtAudio.nextStart = when + buf.duration;
     src.connect(ExtAudio.gain);
     src.start(when);
@@ -667,16 +686,14 @@ const ExtAudio = {
     src.onended = () => { const i = ExtAudio.srcs.indexOf(src); if (i >= 0) ExtAudio.srcs.splice(i, 1); };
   },
   checkSync() {
-    if (!ExtAudio.on || !ExtAudio.ctx) return;
+    if (!ExtAudio.on || !ExtAudio.ctx || ExtAudio.ctx.state !== 'running') return;
     // 缓冲耗尽（追赶播放进度）：重开流补齐
     if (ExtAudio.nextStart && ExtAudio.nextStart < ExtAudio.ctx.currentTime + 0.05) {
       ExtAudio.resync(); return;
     }
-    const expV = ExtAudio.anchorVidT + (ExtAudio.ctx.currentTime - ExtAudio.anchorCtxT) * video.playbackRate;
-    if (Math.abs(video.currentTime - expV) > 0.3) ExtAudio.resync();
   },
   resync() {
-    if (!ExtAudio.on) return;
+    if (!ExtAudio.on || video.paused) return;
     if (ExtAudio.ctrl) { try { ExtAudio.ctrl.abort(); } catch (e) {} }
     ExtAudio.killSrcs();
     ExtAudio.stream(Math.max(0, (video.currentTime || 0) - 0.3), ExtAudio.gen);

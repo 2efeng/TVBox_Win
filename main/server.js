@@ -1009,6 +1009,7 @@ function createHandler() {
         const inner = `http://127.0.0.1:${PORT}/api/stream?url=${encodeURIComponent(target)}&headers=${encodeURIComponent(searchParams.get('headers') || '{}')}`;
         const args = [
           '-hide_banner', '-loglevel', 'error',
+          '-re',   // 实时读取：PCM 按播放速度产出（~190KB/s），不与视频流抢会话带宽
           ...(ss > 0 ? ['-ss', String(ss)] : []),
           '-i', inner,
           '-map', '0:a:0', '-ac', '2', '-ar', '48000',
