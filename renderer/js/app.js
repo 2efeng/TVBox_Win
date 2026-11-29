@@ -1134,6 +1134,7 @@ async function performSearch(kw) {
   if (!kw) return;
   store.addSearchHistory(kw);
   searchFilterAlias = '';   // 新搜索重置源筛选，避免旧筛选把新结果过滤成空
+  searchChipsSig = '';
   switchView('search');
   $('#searchInput').value = kw;
   $('#searchHead').innerHTML = '';
@@ -1212,6 +1213,7 @@ async function performSearch(kw) {
 }
 
 let searchFilterAlias = '';
+let searchChipsSig = '', searchChipsBuiltAt = 0;   // chips 重建签名/上次构建时间
 function renderSearchResults(kw, groups, failCount, poolSize, doneCount, settled) {
   const head = $('#searchHead');
   const host = $('#searchGridHost');
@@ -1222,26 +1224,41 @@ function renderSearchResults(kw, groups, failCount, poolSize, doneCount, settled
       ? `共 ${list.length} 部 · 覆盖 ${poolSize} 个源${failCount ? ` · ${failCount} 个源未响应` : ''}`
       : `正在搜索… 已完成 ${doneCount}/${poolSize} 个源 · 已找到 ${list.length} 部`));
 
-  // 源筛选 chips
+  // 源筛选 chips：结果累积期间每 350ms 重渲染一次，70 源时是每秒 2~3 次
+  // 的「销毁+重建 70 按钮 + O(源×组×条目) 计数」——按签名跳过未变化的重建
+  // （结果数在变的时段由进度文案承担反馈），2s 强制刷新一次计数
   const chips = $('#srcChips');
   const aliases = new Set();
   for (const g of list) for (const it of g.items) aliases.add(it.site.name || it.site.key);
+  const aliasSig = [...aliases].sort().join('|');
+  const chipsStale = !searchChipsSig || searchChipsSig !== aliasSig || Date.now() - searchChipsBuiltAt > 2000 || settled;
   if (aliases.size > 1) {
     chips.classList.remove('hidden');
-    chips.innerHTML = '';
-    chips.append(el('button', {
-      class: `chip ${!searchFilterAlias ? 'active' : ''}`,
-      onclick: () => { searchFilterAlias = ''; renderSearchResults(kw, groups, failCount, poolSize, doneCount, settled); }
-    }, `全部源`));
-    for (const a of aliases) {
-      const count = list.reduce((n, g) => n + g.items.filter(it => (it.site.name || it.site.key) === a).length, 0);
+    if (chipsStale) {
+      searchChipsSig = aliasSig;
+      searchChipsBuiltAt = Date.now();
+      chips.innerHTML = '';
       chips.append(el('button', {
-        class: `chip ${searchFilterAlias === a ? 'active' : ''}`,
-        onclick: () => { searchFilterAlias = a; renderSearchResults(kw, groups, failCount, poolSize, doneCount, settled); }
-      }, `${a} (${count})`));
+        class: `chip ${!searchFilterAlias ? 'active' : ''}`,
+        onclick: () => { searchFilterAlias = ''; renderSearchResults(kw, groups, failCount, poolSize, doneCount, settled); }
+      }, `全部源`));
+      for (const a of aliases) {
+        const count = list.reduce((n, g) => n + g.items.filter(it => (it.site.name || it.site.key) === a).length, 0);
+        chips.append(el('button', {
+          class: `chip ${searchFilterAlias === a ? 'active' : ''}`,
+          onclick: () => { searchFilterAlias = a; renderSearchResults(kw, groups, failCount, poolSize, doneCount, settled); }
+        }, `${a} (${count})`));
+      }
+    } else {
+      // 只同步选中态
+      [...chips.children].forEach((btn, i) => {
+        if (i === 0) btn.classList.toggle('active', !searchFilterAlias);
+        else btn.classList.toggle('active', btn.textContent.startsWith(searchFilterAlias + ' ('));
+      });
     }
   } else {
     chips.classList.add('hidden');
+    searchChipsSig = '';
   }
 
   // 增量渲染（首帧清掉骨架屏；筛选源变化时全量重绘——增量逻辑只适配"只增不减"）
@@ -1523,9 +1540,13 @@ store.onBroadcast(({ type, data }) => {
     }
   }
 });
+// 播放期间另一窗口每 5s 写一次进度 → storage 事件风暴：徽标更新防抖
+let badgeTimer = 0;
 window.addEventListener('storage', (e) => {
-  if (e.key === 'tvbox_play_history') updateBadges();
-  if (e.key === 'tvboxw_favorites') updateBadges();
+  if (e.key === 'tvbox_play_history' || e.key === 'tvboxw_favorites') {
+    clearTimeout(badgeTimer);
+    badgeTimer = setTimeout(updateBadges, 800);
+  }
 });
 
 // ===================== 刷新 / 快捷键 =====================

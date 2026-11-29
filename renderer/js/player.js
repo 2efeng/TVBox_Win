@@ -109,6 +109,26 @@ function fatal(msg) {
   $('#fatalBox').classList.remove('hidden');
 }
 $('#btnFatalClose').addEventListener('click', () => window.close());
+// 致命错误的两个出口：一键重试（清线路尝试记录，保留进度从头轮询线路）
+// 与复制诊断（站点/线路/集数 + 错误原文，可直接发给维护者排查）
+$('#btnFatalRetry').addEventListener('click', () => {
+  $('#fatalBox').classList.add('hidden');
+  S.linesTried.clear();
+  S.autoRetryUsed = false;
+  S.audioSwitchTried.clear();
+  S.audioAutoOff = false;
+  selectEp(S.lineIndex, S.epIndex, video.currentTime || S.startSeek || 0, false);
+});
+$('#btnFatalCopy').addEventListener('click', async () => {
+  const ep = currentEp(), line = currentLine();
+  const info = `TVBox Win 播放失败诊断
+错误：${$('#fatalText').textContent}
+站点：${S.siteName || S.siteKey || ''}  线路：${(line && line.name) || ''}  集：${(ep && ep.name) || ''}
+时间：${new Date().toLocaleString()}
+（详细直链与引擎响应见日志目录 play-debug.log）`;
+  try { await navigator.clipboard.writeText(info); toast('诊断信息已复制', 'ok'); }
+  catch (e) { toast('复制失败，请手动选择文本', 'err'); }
+});
 $('#btnClose').addEventListener('click', () => window.close());
 
 // ===================== 播放诊断日志 =====================
@@ -208,19 +228,40 @@ async function doSelect(startSeek) {
   if (!line || !ep) return;
 
   let data;
-  try {
-    data = await safeFetchJson(payload.playUrl, { flag: line.name, id: ep.id }, 60000, undefined);
-  } catch (e) {
+  // 同集重播/自动重试复用近期解析结果：转存+取直链在夸克限流期实测
+  // 30~50s（占「等 1 分钟」的大头，session.create→首个流请求 47s），
+  // 而直链令牌有效期约 2~3h——30min 内复用直接挂流，10s 内起播。
+  // 失效（令牌过期/会话被回收）由 fail() 清缓存走全量重解析兜底
+  const playKey = `${payload.playUrl}|${line.name}|${ep.id}`;
+  if (!S.playCache) S.playCache = new Map();
+  const cachedPlay = S.playCache.get(playKey);
+  if (cachedPlay && Date.now() - cachedPlay.at < 30 * 60e3) {
+    data = cachedPlay.data;
+    S.lastPlayCacheKey = playKey;
+    showLoad(true, '复用近期解析结果，直接起播…');
+  } else {
+    try {
+      data = await safeFetchJson(payload.playUrl, { flag: line.name, id: ep.id }, 60000, undefined);
+    } catch (e) {
+      if (gen !== S.gen) return;
+      S.lastPlayResp = null;   // 请求都没成功：无响应体可记
+      return fail('parse', `解析请求失败：${e.name === 'AbortError' ? '超时' : e.message || e}`);
+    }
     if (gen !== S.gen) return;
-    S.lastPlayResp = null;   // 请求都没成功：无响应体可记
-    return fail('parse', `解析请求失败：${e.name === 'AbortError' ? '超时' : e.message || e}`);
   }
-  if (gen !== S.gen) return;
 
   if (!data || !data.url || typeof data.url !== 'string' || !/^https?:/i.test(data.url)) {
     const msg = (data && (data.message || data.error || data.msg)) || '未返回可播放地址';
     S.lastPlayResp = data || null;   // 引擎响应摘录随 fail() 落诊断日志
   return fail('parse', String(msg));
+  }
+  // 解析成功：写入复用缓存（上限 8 条，FIFO）
+  S.playCache.set(playKey, { at: Date.now(), data });
+  S.lastPlayCacheKey = playKey;
+  while (S.playCache.size > 8) {
+    const oldest = S.playCache.keys().next().value;
+    S.playCache.delete(oldest);
+    if (S.lastPlayCacheKey === oldest) S.lastPlayCacheKey = null;
   }
 
   S.curHeader = data.header || {};
@@ -343,6 +384,12 @@ function destroyHls() {
 function fail(kind, msg) {
   if (S.gen <= 0) return;
   logDiag({ event: 'play_fail', kind, msg: String(msg || ''), ...playDiagContext(), resp: S.lastPlayResp });
+  // 本次流播放失败：其解析结果视为可疑（令牌过期/会话被回收/wedge），
+  // 清出复用缓存让下次重试走全量重解析拿新会话
+  if (S.lastPlayCacheKey && S.playCache && S.playCache.has(S.lastPlayCacheKey)) {
+    S.playCache.delete(S.lastPlayCacheKey);
+  }
+  S.lastPlayCacheKey = null;
   // 自动换线切过去的转码线失败：回退原线路（静音可播优先于彻底失败）。
   // 起播失败多为冷启动超时等瞬时原因——首次冷却 2 分钟后自动重试，
   // 连续 2 次才停用自动换线（避免在多条转码线间来回死循环）
@@ -377,7 +424,7 @@ function fail(kind, msg) {
     toast('播放链接疑似过期，正在刷新选集…', '', 2600);
     refreshLinesFromDetail(true).then((ok) => {
       if (ok) doSelect(pos > 3 ? pos : S.startSeek);
-      else failAfterRetry(kind, msg);
+      else failAfterRetry(kind, msg, pos);
     });
     return;
   }
@@ -410,12 +457,12 @@ function fail(kind, msg) {
       : '本地服务未响应，请确认 TVBox Win 应用正在运行。');
   })();
 }
-function failAfterRetry(kind, msg) {
+function failAfterRetry(kind, msg, pos = 0) {
   const nextLi = findNextUntriedLine();
   if (nextLi >= 0) {
     S.epIndex = Math.min(S.epIndex, S.lines[nextLi].eps.length - 1);
     S.lineIndex = nextLi;
-    doSelect(0);
+    doSelect(pos > 3 ? pos : 0);   // 换线保留播放位置（原实现回 0 重看）
     return;
   }
   fatal(`播放失败：${msg}`);
@@ -514,7 +561,7 @@ async function autoSwitchToDecodableLine(badCodecs) {
         // 冷却中的候选都排空时安排稍后自动重试（嗅探缓存 5 分钟，代价小）
         if (pickTranscodeLineIdx() < 0) {
           const gen0 = S.gen, ru = currentRawUrl();
-          setTimeout(() => { if (S.gen === gen0 && currentRawUrl() === ru) fetchMediaTracks(); }, 125000);
+          setTimeout(() => { if (S.gen === gen0 && currentRawUrl() === ru) fetchMediaTracks(true); }, 125000);
         }
       } else {
         S.audioSwitchTried.add(tgt.name);   // 确认音轨不可解：永久跳过
@@ -534,17 +581,48 @@ async function autoSwitchToDecodableLine(badCodecs) {
     return true;
   }
 }
-async function fetchMediaTracks() {
+async function fetchMediaTracks(force = false) {
   try {
     const gen = S.gen;
     const rawUrl0 = currentRawUrl();
+    if (!rawUrl0) return;
+    // 嗅探结果缓存（按直链）：自动重试/重播同一集时 rawUrl 不变，无需重复
+    // 拉 0.5~2.6MB 元数据（限流期这段同样被拖慢）。换集/换线/切音轨
+    // 直链都会变 → 自然换 key，10 分钟过期
+    if (!S.tracksCache) S.tracksCache = new Map();
+    if (!force) {
+      const hit = S.tracksCache.get(rawUrl0);
+      if (hit && Date.now() - hit.at < 10 * 60e3) {
+        await applyMediaTracks(hit.meta, gen, rawUrl0);
+        return;
+      }
+    }
     const u = `/api/media_tracks?url=${encodeURIComponent(rawUrl0)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader))}`;
     const meta = await safeFetchJson(u, null, 120000);
     // 嗅探最长 120s：要拉 512KB~2.6MB 元数据经代理隧道，45s 在慢网络下
     // 实测会超时且静默——字幕菜单空、用户零提示。期间换集/换线（gen 变）
     // 或直链已变时旧结果作废，否则会拿旧线路的轨道数据覆盖/误判新线路
     if (gen !== S.gen || currentRawUrl() !== rawUrl0) return;
-    S.audioTracks = (meta && meta.audioTracks) || [];
+    S.tracksCache.set(rawUrl0, { at: Date.now(), meta });
+    while (S.tracksCache.size > 6) S.tracksCache.delete(S.tracksCache.keys().next().value);
+    if (S.sniffFails) delete S.sniffFails[rawUrl0];   // 成功：清失败计数
+    await applyMediaTracks(meta, gen, rawUrl0);
+  } catch (e) {
+    // 嗅探失败不静默：提示 + 60s 后在同一直链上自动重试（换集/换线守卫，
+    // force 绕过缓存）。连续失败封顶 3 次——每次重试都要拉 0.5~2.6MB，
+    // 无限重试会与视频流抢带宽（实测反馈被感知为缓冲）
+    S.sniffFails = S.sniffFails || {};
+    const fails = (S.sniffFails[rawUrl0] || 0) + 1;
+    S.sniffFails[rawUrl0] = fails;
+    toast(`轨道嗅探失败（网络较慢），字幕/音轨稍后自动重试${fails >= 3 ? '（已多次失败，暂停自动重试）' : ''}`, '', 3200);
+    if (fails >= 3) return;
+    const gen0 = S.gen, ru = currentRawUrl();
+    setTimeout(() => { if (S.gen === gen0 && currentRawUrl() === ru) fetchMediaTracks(true); }, 60000);
+  }
+}
+async function applyMediaTracks(meta, gen, rawUrl0) {
+  if (gen !== S.gen || currentRawUrl() !== rawUrl0) return;
+  S.audioTracks = (meta && meta.audioTracks) || [];
     S.mediaContainer = (meta && meta.container) || '';
     S.embeddedSubs = (meta && meta.subtitleTracks) || [];
     $('#btnAudio').classList.toggle('hidden', S.audioTracks.length < 2);
@@ -584,12 +662,6 @@ async function fetchMediaTracks() {
       showOsd(`检测到 ${S.embeddedSubs.length} 条内嵌字幕轨`);
       renderSubMenu();
     }
-  } catch (e) {
-    // 嗅探失败不静默：提示 + 60s 后在同一直链上自动重试（换集/换线守卫）
-    toast('轨道嗅探失败（网络较慢），字幕/音轨稍后自动重试', '', 3200);
-    const gen0 = S.gen, ru = currentRawUrl();
-    setTimeout(() => { if (S.gen === gen0 && currentRawUrl() === ru) fetchMediaTracks(); }, 60000);
-  }
 }
 function currentRawUrl() {
   // 从代理 URL 还原原始直链
@@ -879,7 +951,10 @@ function toVTT(text) {
 }
 
 function clearSubTracks() {
-  for (const t of video.querySelectorAll('track')) t.remove();
+  for (const t of video.querySelectorAll('track')) {
+    try { if (t.src && t.src.startsWith('blob:')) URL.revokeObjectURL(t.src); } catch (e) {}
+    t.remove();
+  }
 }
 
 function applySubtitle(name, subText) {
@@ -962,12 +1037,19 @@ stage.addEventListener('drop', async (e) => {
   }
 });
 
+// 记忆字幕解析缓存：subMemoryKey 按影片粒度，连播同片每集都会走
+// restoreRememberedSub——400KB 级 JSON.parse 每集重复一次纯浪费
+let subVttMemo = new Map();
 function restoreRememberedSub() {
   if (!S.siteKey || !S.vodId) return;
   try {
-    const raw = localStorage.getItem(subMemoryKey());
+    const key = subMemoryKey();
+    const raw = localStorage.getItem(key);
     if (raw) {
-      const { name, vtt } = JSON.parse(raw);
+      let name, vtt;
+      const memo = subVttMemo.get(key);
+      if (memo) { ({ name, vtt } = memo); }
+      else { ({ name, vtt } = JSON.parse(raw)); if (subVttMemo.size > 3) subVttMemo.clear(); subVttMemo.set(key, { name, vtt }); }
       clearSubTracks();
       const blob = new Blob([vtt], { type: 'text/vtt' });
       const track = document.createElement('track');
@@ -1026,7 +1108,7 @@ function renderSubMenu() {
   menu.innerHTML = '';
   menu.append(el('div', { class: 'cm-title' }, '字幕',
     el('span', { class: 'grow' }),
-    el('span', { style: { cursor: 'pointer' }, onclick: () => { clearSubTracks(); updateSubBtn('none'); try { localStorage.removeItem(subMemoryKey()); } catch (e) {} renderSubMenu(); } }, '关闭字幕')));
+    el('span', { style: { cursor: 'pointer' }, onclick: () => { clearSubTracks(); updateSubBtn('none'); try { localStorage.removeItem(subMemoryKey()); } catch (e) {} subVttMemo.delete(subMemoryKey()); renderSubMenu(); } }, '关闭字幕')));
   // 内嵌轨
   if (S.embeddedSubs.length) {
     menu.append(el('div', { class: 'cm-note' }, `内嵌字幕轨 ${S.embeddedSubs.length} 条（点击提取并加载）`));
@@ -1230,8 +1312,10 @@ $('#btnPrev').addEventListener('click', prevEpisode);
 const progressWrap = $('#progressWrap');
 let dragging = false;
 let dragRatio = -1;
+let dragRect = null;   // 拖动期间缓存 rect：每事件 getBoundingClientRect
+                       // 会强制同步重排（拖动最高 120Hz）
 function eventRatio(e) {
-  const rect = progressWrap.getBoundingClientRect();
+  const rect = (dragging && dragRect) ? dragRect : progressWrap.getBoundingClientRect();
   return Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
 }
 // 拖动期间只更新预览、绝不写 video.currentTime：每次赋值都是一次真实
@@ -1245,7 +1329,7 @@ function updateDragPreview(ratio) {
   $('#pgKnob').style.left = pct + '%';
   const tip = $('#pgTip');
   tip.textContent = fmtTime(ratio * video.duration);
-  tip.style.left = `${ratio * progressWrap.getBoundingClientRect().width}px`;
+  tip.style.left = `${ratio * ((dragging && dragRect) ? dragRect : progressWrap.getBoundingClientRect()).width}px`;
   tip.classList.remove('hidden');
 }
 function commitSeek(ratio) {
@@ -1255,6 +1339,7 @@ function commitSeek(ratio) {
 progressWrap.addEventListener('pointerdown', (e) => {
   if (!isFinite(video.duration) || video.duration <= 0) return;
   dragging = true;
+  dragRect = progressWrap.getBoundingClientRect();   // 拖动期间复用，避免每事件同步重排
   dragRatio = eventRatio(e);
   progressWrap.setPointerCapture(e.pointerId);
   updateDragPreview(dragRatio);
@@ -1273,6 +1358,7 @@ progressWrap.addEventListener('pointerleave', () => { if (!dragging) $('#pgTip')
 const endDrag = () => {
   if (!dragging) return;
   dragging = false;
+  dragRect = null;
   $('#pgTip').classList.add('hidden');
   commitSeek(dragRatio);
   dragRatio = -1;
@@ -1297,13 +1383,30 @@ function updateProgressUI() {
   }
 }
 video.addEventListener('timeupdate', () => {
-  if (!dragging) updateProgressUI();   // 拖动中预览接管 UI，避免播放位置回拉滑块
+  if (!dragging) updateProgressUI();
   // 进度节流保存（5s）
   if (!S.histTimer || Date.now() - S.histTimer > 5000) {
     S.histTimer = Date.now();
     saveProgress();
   }
 });
+
+// 起播后卡死兜底：canplay 后原 150s 看门狗已撤——推流会话 wedge/上游停摆
+// 时播放态连续 45s 无帧推进，此前会永久黑屏 0:00 无任何恢复（实测反馈）
+// → 走 fail('timeout') 既有的自动重试/换线流程。暂停/拖动 seek 中不判定
+let lastTimeAdvance = Date.now();
+video.addEventListener('timeupdate', () => { lastTimeAdvance = Date.now(); });
+setInterval(() => {
+  if (!S.canplayed || video.paused || video.seeking) return;
+  if (Date.now() - lastTimeAdvance > 45000) {
+    lastTimeAdvance = Date.now();   // 防 fail 处理期间重复触发
+    // 网盘推流会话 wedge（实测同一 chunk 反复 incomplete）是会话内部卡死，
+    // 重试同线大概率复现（新会话也躲不开账号级限流）——直接换线（如夸克
+    // 极速转码 HLS），恢复时间 ~90s → ~45s
+    if (/\/spider\/[^/]+\/proxy\//.test(S.curProxyBase || '')) S.autoRetryUsed = true;
+    fail('timeout', '画面长时间无响应');
+  }
+}, 5000);
 video.addEventListener('progress', updateProgressUI);
 
 // 慢定位提示：网盘原画 seek 需要新建上游会话，长距离跳转 3s+ 无响应时

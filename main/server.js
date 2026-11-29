@@ -541,10 +541,13 @@ function cacheKey(method, urlPathWithQuery, body) {
 
 function readRespCache(key) {
   try {
-    // 新格式：<key>.bin（原始字节）+ <key>.meta.json（时间/类型）；不再 base64 膨胀 33%
-    const meta = JSON.parse(fs.readFileSync(path.join(respCacheDir(), key + '.meta.json'), 'utf8'));
+    // 新格式：<key>.bin（原始字节）+ <key>.meta.json（时间/类型）。
+    // 只急读极小的 meta；.bin（可达 2MB）惰性加载——正常路径（后端健康）
+    // 下 buf 根本不会被用到，原来每次请求都同步双读纯浪费
+    const dir = respCacheDir();
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, key + '.meta.json'), 'utf8'));
     if (!meta) return null;
-    return { t: meta.t, ct: meta.ct, buf: fs.readFileSync(path.join(respCacheDir(), key + '.bin')) };
+    return { t: meta.t, ct: meta.ct, buf: null, _bin: path.join(dir, key + '.bin') };
   } catch (e) {
     try {
       // 旧格式（base64 JSON）兼容读取，命中后自然被新写覆盖
@@ -553,6 +556,13 @@ function readRespCache(key) {
       return { t: o.t, ct: o.ct, buf: Buffer.from(o.b64, 'base64') };
     } catch (e2) { return null; }
   }
+}
+// 惰性取 .bin：仅在 stale 兜底分支真正需要时读取
+function respCacheBuf(cached) {
+  if (!cached) return null;
+  if (cached.buf || !cached._bin) return cached.buf;
+  try { cached.buf = fs.readFileSync(cached._bin); } catch (e) { return null; }
+  return cached.buf;
 }
 
 function writeRespCache(key, ct, buf) {
@@ -571,37 +581,41 @@ function writeRespCache(key, ct, buf) {
   } catch (e) { /* 缓存失败不影响主流程 */ }
 }
 
-function pruneRespCache() {
+async function pruneRespCache() {
+  // 全异步：缓存目录可达 3000 条 × 2 文件，同步版在启动/每小时清扫时是
+  // 数千次同步 syscall（主进程可见卡顿，且恰好压在播放流量上）
   try {
     const dir = respCacheDir();
-    if (!fs.existsSync(dir)) return;
+    let entries;
+    try { entries = await fs.promises.readdir(dir); } catch (e) { return; }
+    const all = entries.filter(f => f.endsWith('.json') || f.endsWith('.bin'));
     const cutoff = Date.now() - 7 * 86400e3;
-    const all = fs.readdirSync(dir).filter(f => f.endsWith('.json') || f.endsWith('.bin'));
     for (const f of all) {
       try {
         const p = path.join(dir, f);
-        if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+        const st = await fs.promises.stat(p);
+        if (st.mtimeMs < cutoff) await fs.promises.unlink(p);
       } catch (e) {}
     }
     // 同名孤儿清理：.bin 与 .meta.json 必须成对
     const bins = new Set(all.filter(f => f.endsWith('.bin')));
-    for (const j of all.filter(f => f.endsWith('.meta.json'))) {
+    const metas = all.filter(f => f.endsWith('.meta.json'));
+    for (const j of metas) {
       const k = j.replace(/\.meta\.json$/, '');
-      if (!bins.has(k + '.bin')) { try { fs.unlinkSync(path.join(dir, j)); } catch (e) {} }
+      if (!bins.has(k + '.bin')) { try { await fs.promises.unlink(path.join(dir, j)); } catch (e) {} }
       bins.delete(k + '.bin');
     }
-    for (const orphan of bins) { try { fs.unlinkSync(path.join(dir, orphan)); } catch (e) {} }
-    const surviving = all.filter(f => f.endsWith('.meta.json'));
-    if (surviving.length > 3000) {
-      const sorted = surviving.map(f => {
-        try { return { f, m: fs.statSync(path.join(dir, f)).mtimeMs }; } catch (e) { return { f, m: 0 }; }
-      }).sort((a, b) => a.m - b.m);
-      for (let i = 0; i < sorted.length - 3000; i++) {
-        const base = sorted[i].f.replace(/\.meta\.json$/, '');
-        try {
-          fs.unlinkSync(path.join(dir, base + '.meta.json'));
-          fs.unlinkSync(path.join(dir, base + '.bin'));
-        } catch (e) {}
+    for (const orphan of bins) { try { await fs.promises.unlink(path.join(dir, orphan)); } catch (e) {} }
+    if (metas.length > 3000) {
+      const withM = [];
+      for (const f of metas) {
+        try { const st = await fs.promises.stat(path.join(dir, f)); withM.push({ f, m: st.mtimeMs }); } catch (e) { withM.push({ f, m: 0 }); }
+      }
+      withM.sort((a, b) => a.m - b.m);
+      for (let i = 0; i < withM.length - 3000; i++) {
+        const base = withM[i].f.replace(/\.meta\.json$/, '');
+        try { await fs.promises.unlink(path.join(dir, base + '.meta.json')); } catch (e) {}
+        try { await fs.promises.unlink(path.join(dir, base + '.bin')); } catch (e) {}
       }
     }
   } catch (e) {}
@@ -641,12 +655,14 @@ function cachedForward(req, res, backendPath) {
           });
           res.end(buf);
         } else if (upRes.statusCode >= 500 && cached) {
+          const stale = respCacheBuf(cached);
+          if (!stale) return;
           res.writeHead(200, {
             'Content-Type': cached.ct || 'application/json; charset=utf-8',
             'Access-Control-Allow-Origin': '*',
             'X-Cache': 'stale-5xx'
           });
-          res.end(cached.buf);
+          res.end(stale);
         } else {
           res.writeHead(upRes.statusCode || 200, {
             'Content-Type': upRes.headers['content-type'] || 'application/json; charset=utf-8',
@@ -659,14 +675,15 @@ function cachedForward(req, res, backendPath) {
       upRes.on('error', () => { try { res.destroy(); } catch (e) {} });
     });
     upReq.on('error', () => {
-      // 引擎未就绪/不可达：stale 直出（界面秒开的关键路径）
-      if (cached) {
+      // 引擎未就绪/不可达：stale 直出（界面秒开的关键路径）——此时才惰性读 .bin
+      const stale = respCacheBuf(cached);
+      if (stale) {
         res.writeHead(200, {
           'Content-Type': cached.ct || 'application/json; charset=utf-8',
           'Access-Control-Allow-Origin': '*',
           'X-Cache': 'stale'
         });
-        res.end(cached.buf);
+        res.end(stale);
       } else if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'application/json', 'access-control-allow-origin': '*' });
         res.end(JSON.stringify({ error: 'Backend unreachable', message: '引擎启动中，且暂无本地缓存' }));
@@ -754,6 +771,62 @@ function rawBackendStream(res, opts) {
   let trailer = false;
   let headerTimer = null;
   let retried = false;
+  // 响应体停摆检测：推流会话 wedge 时会「头到了、体再无字节」（实测起播后
+  // seek 永久黑屏 0:00，原实现此阶段无任何超时）。连续 30s 零字节且非
+  // 背压暂停 → 掐断上下游，转成媒体层错误让播放器走自动重试/换线恢复
+  let lastBodyData = 0;
+  let bodyBackpressured = false;
+  let bodyTimer = null;
+  // ---------- 推流字节缓存 ----------
+  // Chromium 的媒体探测模式必然产生「被中止的开式请求」（读到 256KB~1MB
+  // 足量后掐断再按需取段），而推流会话被中止后会卡死响应槽位（实测其后
+  // 请求饥饿 30s~永久 → 黑屏 0:00）。对策：
+  //   1. 开式请求统一改写为有界请求（bytes=X-Y，Y=X+2MB）——有界请求
+  //      完整结束、从不中止（实测 5/5 即时成功）
+  //   2. 播放器读足量后中止有界响应时，网关「脱离客户端」继续把该请求
+  //      拉完写入缓存（不掐后端槽位）
+  //   3. 与缓存重叠的后续区间直接本地 206 服务（后端零接触，瞬时返回）
+  const crm0 = /^bytes=(\d+)-(\d*)/i.exec(String(srcHeaders.range || ''));
+  const reqStart = crm0 ? Number(crm0[1]) : null;
+  const reqEnd = crm0 && crm0[2] ? Number(crm0[2]) : null;
+  let entry = pushStreamCache.get(pathWithQuery);
+  if (reqStart != null && entry) {
+    const run = entry.runs.find(r => r.start <= reqStart && reqStart < r.start + r.filled);
+    if (run) {
+      const availEnd = run.start + run.filled;
+      const deliverEnd = reqEnd != null ? Math.min(reqEnd + 1, availEnd) : availEnd;
+      const fullCovered = reqEnd == null || reqEnd + 1 <= availEnd;
+      if (fullCovered && deliverEnd > reqStart) {
+        if (!run.buf) run.buf = Buffer.concat(run.parts);
+        res.writeHead(206, {
+          'Content-Type': entry.contentType || 'video/mp4',
+          'Content-Range': `bytes ${reqStart}-${deliverEnd - 1}/${entry.total || '*'}`,
+          'Content-Length': String(deliverEnd - reqStart),
+          'Accept-Ranges': 'bytes',
+          'Access-Control-Allow-Origin': '*'
+        });
+        res.end(run.buf.subarray(reqStart - run.start, deliverEnd - run.start));
+        entry.at = Date.now();
+        return;
+      }
+    }
+  }
+  // 未命中缓存：走后端，并注册捕获 run（本次响应体 → 缓存，供后续区间复用）
+  let run = null;
+  if (reqStart != null) {
+    if (!entry) {
+      entry = { total: 0, contentType: '', runs: [], at: Date.now() };
+      pushStreamCache.set(pathWithQuery, entry);
+      while (pushStreamCache.size > 6) pushStreamCache.delete(pushStreamCache.keys().next().value);
+    }
+    entry.at = Date.now();
+    for (const [k, v] of pushStreamCache) if (Date.now() - v.at > 30 * 60e3) pushStreamCache.delete(k);
+    const boundEnd = reqEnd != null ? reqEnd + 1 : reqStart + PUSH_BOUNDED_CHUNK;
+    run = { start: reqStart, parts: [], filled: 0, bound: boundEnd - reqStart, done: false, buf: null };
+    entry.runs.unshift(run);
+    while (entry.runs.length > 2) entry.runs.pop();
+  }
+  let detached = false;   // 客户端已中止：后台继续拉完入缓存，不再写 res
 
   const attempt = () => {
     sock = net.connect(port, '127.0.0.1');
@@ -775,31 +848,76 @@ function rawBackendStream(res, opts) {
     });
 
     sock.on('connect', () => {
+      // 开式（bytes=X-）→ 有界（bytes=X-Y）改写：见 PUSH_BOUNDED_CHUNK 注释
+      let range = srcHeaders.range;
+      const om = /^bytes=(\d+)-$/i.exec(String(range || ''));
+      if (om) {
+        const start = Number(om[1]);
+        const end = entry.total ? Math.min(start + PUSH_BOUNDED_CHUNK, entry.total) - 1 : start + PUSH_BOUNDED_CHUNK - 1;
+        if (end >= start) range = `bytes=${start}-${end}`;
+      }
       const lines = [`${method} ${pathWithQuery} HTTP/1.1`, `Host: 127.0.0.1:${port}`, 'Connection: close'];
       for (const [k, v] of Object.entries(srcHeaders)) {
+        if (k === 'range') continue;   // Range 用上方改写后的值
         if (['connection', 'host', 'content-length', 'accept-encoding'].includes(k)) continue;
         if (v == null) continue;
         lines.push(`${k}: ${Array.isArray(v) ? v.join(', ') : v}`);
       }
+      if (range) lines.push(`Range: ${range}`);
       sock.write(lines.join('\r\n') + '\r\n\r\n');
     });
 
     sock.on('data', onData);
+    sock.on('end', () => {
+      // 后端响应自然结束（有界请求完成/连接关闭）：缓存收尾 + 客户端收尾
+      if (run && !run.done) { run.done = true; run.buf = Buffer.concat(run.parts); }
+      if (!detached && !res.writableEnded) { try { res.end(); } catch (e) {} }
+      cleanup();
+    });
   };
 
-  const cleanup = () => { clearTimeout(headerTimer); try { sock && sock.destroy(); } catch (e) {} };
-  res.on('close', cleanup);
-  res.on('error', cleanup);
-  res.on('drain', () => { if (sock && !sock.destroyed) sock.resume(); });
+  const cleanup = () => {
+    clearTimeout(headerTimer);
+    clearInterval(bodyTimer);
+    try { sock && sock.destroy(); } catch (e) {}
+  };
+  res.on('close', () => {
+    // 客户端中止（读到足量后的必然行为）：若 run 仍在捕获中 → 脱离客户端
+    // 后台拉完入缓存（不掐后端槽位——那正是会话卡死的根源）；否则照旧清理
+    if (phase === 'body' && run && !run.done && run.filled < run.bound) { detached = true; return; }
+    cleanup();
+  });
+  res.on('error', () => {
+    if (phase === 'body' && run && !run.done && run.filled < run.bound) { detached = true; return; }
+    cleanup();
+  });
+  res.on('drain', () => {
+    bodyBackpressured = false;
+    lastBodyData = Date.now();
+    if (sock && !sock.destroyed && !detached) sock.resume();
+  });
+
+  const capture = (decoded) => {
+    if (!run || run.filled >= run.bound) return;
+    const take = Math.min(decoded.length, run.bound - run.filled);
+    run.parts.push(decoded.subarray(0, take));
+    run.filled += take;
+    if (run.filled >= run.bound) { run.done = true; run.buf = Buffer.concat(run.parts); }
+  };
+  const writeBody = (decoded) => {
+    capture(decoded);
+    if (detached) return;
+    if (!res.write(decoded)) { sock.pause(); bodyBackpressured = true; }
+  };
 
   const emitRaw = (data) => {
-    if (chunkRemain === -1) { if (!res.write(data)) sock.pause(); return; }
+    if (chunkRemain === -1) { writeBody(data); return; }
     // chunked 解码
     let pos = 0;
     while (pos < data.length) {
       if (chunkRemain > 0) {
         const take = Math.min(chunkRemain, data.length - pos);
-        if (!res.write(data.subarray(pos, pos + take))) sock.pause();
+        writeBody(data.subarray(pos, pos + take));
         chunkRemain -= take;
         pos += take;
       } else if (!trailer) {
@@ -808,7 +926,13 @@ function rawBackendStream(res, opts) {
         const sizeStr = data.subarray(pos, nl).toString('latin1').split(';')[0].trim();
         const size = parseInt(sizeStr, 16);
         if (!Number.isFinite(size)) { trailer = true; pos = data.length; break; }
-        if (size === 0) { trailer = true; try { res.end(); } catch (e) {} cleanup(); return; }
+        if (size === 0) {
+          trailer = true;
+          if (run && !run.done) { run.done = true; run.buf = Buffer.concat(run.parts); }
+          if (!detached && !res.writableEnded) { try { res.end(); } catch (e) {} }
+          cleanup();
+          return;
+        }
         chunkRemain = size;
         pos = nl + 2;
       } else { pos = data.length; }
@@ -816,7 +940,7 @@ function rawBackendStream(res, opts) {
   };
 
   const onData = (d) => {
-    if (phase === 'body') return emitRaw(d);
+    if (phase === 'body') { lastBodyData = Date.now(); return emitRaw(d); }
     clearTimeout(headerTimer);
     buf = Buffer.concat([buf, d]);
     const idx = buf.indexOf('\r\n\r\n');
@@ -842,10 +966,31 @@ function rawBackendStream(res, opts) {
           else continue;
         } else continue;
       }
+      if (/^content-type$/i.test(name) && entry) entry.contentType = val;
       outHeaders.push([name, val]);
+      // 记录文件总长（供后续开式请求的有界化裁剪与缓存 206）
+      const crm = /^bytes\s+\d+-\d+\/(\d+)$/i.exec(val);
+      if (/^content-range$/i.test(name) && crm && entry) entry.total = Number(crm[1]);
     }
     phase = 'body';
     chunkRemain = chunked ? 0 : -1;
+    // 响应体停摆看门狗：30s 零字节且非背压（背压=播放器暂停/读满，属正常）
+    // → 掐断上下游，让媒体层报错、播放器走自动重试/换线（原实现体阶段
+    // 无任何超时，会话 wedge 时永久黑屏 0:00）。detached 模式只掐后端，
+    // 缓存保留已捕获部分
+    lastBodyData = Date.now();
+    clearInterval(bodyTimer);
+    bodyTimer = setInterval(() => {
+      if (phase !== 'body' || bodyBackpressured) return;
+      if (Date.now() - lastBodyData > 30000) {
+        if (run && !run.done) { run.done = true; run.buf = Buffer.concat(run.parts); }
+        if (detached) { try { sock && sock.destroy(); } catch (e) {} cleanup(); return; }
+        try { sock && sock.destroy(); } catch (e) {}
+        try { res.destroy(); } catch (e) {}
+        cleanup();
+      }
+    }, 5000);
+    if (bodyTimer.unref) bodyTimer.unref();
     // 206 必须带 Content-Length（Chromium 媒体栈要求；fastify chunked 流不带时
     // 从 Content-Range 计算补齐）
     if (status === 206) {
@@ -862,6 +1007,11 @@ function rawBackendStream(res, opts) {
   attempt();
 }
 
+// 推流字节缓存：pathWithQuery → { total, contentType, runs: [{start, parts,
+// filled, bound, done, buf}], at }。run 按顺序连续捕获响应体前 2MB；后端
+// 只需处理缓存未覆盖的区间。内存上限 ~6 路径 × 2 run × 2MB = 24MB
+const pushStreamCache = new Map();
+
 /** 判定：目标 URL 是否为后端推流地址（任意蜘蛛的 /spider/<x>/proxy/ 路径） */
 function isBackendProxyStreamUrl(u) {
   try {
@@ -871,6 +1021,14 @@ function isBackendProxyStreamUrl(u) {
     return isLoopback && isBackendPort && /\/spider\/[^/]+\/proxy\//.test(p.pathname);
   } catch (e) { return false; }
 }
+
+// 开式（bytes=X-）请求改写为有界请求的分段大小（= 每个缓存 run 的捕获
+// 上限）。实测：有界请求完整结束、从不中止（5/5 即时成功）；开式请求被
+// 播放器读到足量后中止时，推流会话会往已死 socket 持续写、缓冲塞满后
+// 永久阻塞响应槽位——其后所有请求饥饿 30s~永久（黑屏 0:00 根因）。
+// 配合 pushStreamCache：中止的有界请求脱离客户端拉完入缓存，重叠区间
+// 后续直接本地服务。播放器对短 206 会自动发起下一段请求，行为透明
+const PUSH_BOUNDED_CHUNK = 2 * 1024 * 1024;
 
 /** 网关直连路由入口（保留原函数名） */
 function rawForwardToBackend(req, res) {
@@ -1172,9 +1330,9 @@ function createHandler() {
 function startServer(opts = {}) {
   DATA_ROOT = (opts && opts.dataRoot) || DATA_ROOT;
   extEngine.init({ backendUrl: BACKEND_URL, dataRoot: DATA_ROOT, gatewayUrl: `http://127.0.0.1:${PORT}` });
-  pruneRespCache();
+  pruneRespCache().catch(() => {});   // 异步清扫：不再阻塞端口绑定前的主进程
   // 常驻场景下缓存目录持续增长：每小时清一次（unref 不阻止退出）
-  setInterval(pruneRespCache, 3600e3).unref();
+  setInterval(() => pruneRespCache().catch(() => {}), 3600e3).unref();
   return bindWithRetry(PORT, 10);
 }
 

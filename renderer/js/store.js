@@ -75,7 +75,14 @@ export function getActiveSiteKey() { return readJSON(K.ACTIVE_SITE, '') || ''; }
 export function setActiveSiteKey(k) { writeJSON(K.ACTIVE_SITE, k || ''); }
 
 // ---------- 播放历史（与原项目同格式，上限 200） ----------
-export function getHistory() { return readJSON(K.HISTORY, []); }
+// 写穿缓存：播放期间 updateHistoryProgress 每 5s 一次 + 跨窗口 storage
+// 事件触发全量重读——无缓存时等于每 5s 一次大对象 JSON.parse
+let _histCache = null, _favCache = null;
+window.addEventListener('storage', (e) => {
+  if (e.key === K.HISTORY) _histCache = null;
+  if (e.key === K.FAVS) _favCache = null;
+});
+export function getHistory() { if (!_histCache) _histCache = readJSON(K.HISTORY, []); return _histCache; }
 
 export function savePlayHistory(entry) {
   if (!entry || !entry.vodId || !entry.siteKey) return;
@@ -83,7 +90,9 @@ export function savePlayHistory(entry) {
     !(h.vodId === entry.vodId && h.siteKey === entry.siteKey));
   entry.updatedAt = Date.now();
   list.unshift(entry);
-  writeJSON(K.HISTORY, list.slice(0, 200));
+  const out = list.slice(0, 200);
+  writeJSON(K.HISTORY, out);
+  _histCache = out;
 }
 
 export function updateHistoryProgress(siteKey, vodId, currentTime, duration) {
@@ -99,12 +108,14 @@ export function updateHistoryProgress(siteKey, vodId, currentTime, duration) {
 }
 
 export function removeHistoryItem(siteKey, vodId) {
-  writeJSON(K.HISTORY, getHistory().filter(h => !(h.vodId === vodId && h.siteKey === siteKey)));
+  const out = getHistory().filter(h => !(h.vodId === vodId && h.siteKey === siteKey));
+  writeJSON(K.HISTORY, out);
+  _histCache = out;
 }
-export function clearHistory() { writeJSON(K.HISTORY, []); }
+export function clearHistory() { writeJSON(K.HISTORY, []); _histCache = []; }
 
 // ---------- 收藏 ----------
-export function getFavorites() { return readJSON(K.FAVS, []); }
+export function getFavorites() { if (!_favCache) _favCache = readJSON(K.FAVS, []); return _favCache; }
 export function isFavorite(siteKey, vodId) {
   return getFavorites().some(f => f.siteKey === siteKey && f.vodId === vodId);
 }
@@ -117,6 +128,7 @@ export function toggleFavorite(item) {
     if (list.length > 500) list.length = 500;
   }
   writeJSON(K.FAVS, list);
+  _favCache = list;
   return !exists;
 }
 

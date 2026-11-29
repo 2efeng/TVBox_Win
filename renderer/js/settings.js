@@ -727,7 +727,8 @@ $('#btnOpenLogDir').addEventListener('click', () => {
   if (window.tvboxNative && window.tvboxNative.openPath) window.tvboxNative.openPath('logs');
   else toast('请在应用内使用此按钮', 'err');
 });
-setInterval(() => { if ($('#tab-app').classList.contains('active') && !$('#ckLogAuto').checked) refreshEngineLog(); }, 15000);
+// （已移除未勾选自动刷新时的 15s 定时重读：该路径每 15s 经 IPC 读全部
+// 三个日志并整块重渲染数 MB 文本——需要新鲜日志时勾选自动刷新或点「刷新」）
 
 // ---------- 源自动更新设置 ----------
 const selSrcUpdate = $('#selSrcUpdate');

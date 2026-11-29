@@ -332,14 +332,20 @@ async function waitReady(maxMs = 20000) {
   return false;
 }
 
+let _proxyInfoCache = { at: 0, val: null };
 function getProxyInfo(dataDir) {
-  // 网关主进程激活 proxy-preload 所需的完整配置（嗅探/提取出网与解析同出口）
-  return {
+  // 网关主进程激活 proxy-preload 所需的完整配置（嗅探/提取出网与解析同出口）。
+  // 30s 备忘：media_tracks 每集都会来取——host-alias/direct-bypass 是两次
+  // existsSync+readFileSync 的同步读盘，挂在每集请求热路径上纯浪费
+  if (_proxyInfoCache.val && Date.now() - _proxyInfoCache.at < 30000) return _proxyInfoCache.val;
+  const val = {
     proxy: resolvedProxy || '',
     alias: readHostAlias(opts.dataRoot || dataDir || '.'),
     bypass: readDirectBypass(opts.dataRoot || dataDir || '.'),
     directHosts: '333.333291.xyz,666.666291.xyz,www.muoua.top'
   };
+  _proxyInfoCache = { at: Date.now(), val };
+  return val;
 }
 
 module.exports = { init, start, stop, healthCheck, waitReady, getProxyInfo, BACKEND_URL, BACKEND_PORT };
