@@ -36,6 +36,8 @@ let appVersion = '';
 
 // ===================== 服务状态 =====================
 let svcTimer = 0;
+let svcFast = false;   // 未就绪时 1s 快轮询（引擎就绪立即点亮「服务正常」，
+                       // 平均省 2.5s+；就绪后回 5s 常规节奏）
 async function pollService() {
   try {
     const r = await fetch('/health', { signal: AbortSignal.timeout(2500) });
@@ -50,6 +52,7 @@ function setSvcStatus(s) {
   dot.className = `dot ${s === 'online' ? 'online' : s === 'waiting' ? 'waiting' : ''}`;
   txt.textContent = s === 'online' ? '服务正常' : s === 'waiting' ? '引擎启动中…' : '服务离线';
   txt.dataset.state = s;
+  svcFast = s !== 'online';
   // 引擎由离线/启动中恢复上线，且源尚未加载成功 → 自动补加载
   if (s === 'online' && prev !== 'online' && !state.config && state.sources.length) {
     bootstrapSource();
@@ -1583,7 +1586,12 @@ renderSourceMenu();
 updateSourcePill();
 renderSiteMenu();
 pollService();
-svcTimer = setInterval(pollService, 5000);
+// 自适应轮询：未就绪 1s（快速点亮「服务正常」），就绪后 5s
+(async function scheduleSvc() {
+  clearTimeout(svcTimer);
+  try { await pollService(); } catch (e) {}
+  svcTimer = setTimeout(scheduleSvc, svcFast ? 1000 : 5000);
+})();
 
 // 立即加载源（不等待引擎）：源配置有本地缓存秒开；站点内容请求由网关
 // stale 缓存兜底（引擎冷启动期间也直出上次数据）；引擎上线后由 pollService 触发补加载

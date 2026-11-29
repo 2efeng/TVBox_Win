@@ -566,15 +566,16 @@ async function fetchMediaTracks() {
       } else {
         // 混合音轨（部分可解 + EAC3/DTS）：Chromium 默认播第一个音轨，
         // 第一个不可解则必然无声——自动切到首个可解码音轨（用户尚未手动
-        // 选轨、且非 HLS 时），不再让用户自己按 A 排查
+        // 选轨、且非 HLS 时），不再让用户自己按 A 排查。
+        // 其余情况（首轨本就可解/用户已手动选轨）声音无碍：不再弹提示
+        // 打扰（实测反馈被当作异常）；真无声时 5s 无声检测会自动启用
+        // 本地 ffmpeg 解码兜底，无需用户介入
         const goodIdx = S.audioTracks.findIndex((t) => !isUndecodableAudio(t.codec));
         const firstBad = S.audioTracks[0] && isUndecodableAudio(S.audioTracks[0].codec);
         if (firstBad && goodIdx > 0 && S.audioIdx < 0 && !isHlsUrl(currentRawUrl() || '')) {
           toast(`默认音轨为 ${S.audioTracks[0].codec}（浏览器无法解码、无声），已自动切换到音轨：${S.audioTracks[goodIdx].name || '#' + goodIdx}`, 'ok', 4000);
           S.audioSwitchCtx = null;   // 音轨内切换不涉换线，无回退现场
           switchAudioTrack(goodIdx);
-        } else {
-          toast(`检测到部分音轨不可解码（${badCodecs.join('、')}）；当前音轨可正常发声，如无声请在音轨菜单切换`, '', 4500);
         }
       }
     }
@@ -1696,7 +1697,28 @@ async function bootstrap() {  window.__bootDone = true;
     setLoadText('正在获取选集…');
     let data = null;
     try {
-      data = await safeFetchJson(payload.detailUrl, { id: payload.vodId }, 60000);
+      // 站点偶发限流/超时（引擎上游 25s 超时、主进程响应丢失等，实测同请求
+      // 稍后重放即恢复）：瞬时类失败（fetch 抛错或引擎 {error:"…超时…"}）
+      // 自动重试一次再定论；明确的资源类错误（资源失效等）不重试、如实上报
+      const TRANSIENT = /超时|abort|network|econn|socket|fetch/i;
+      const fetchDetail = () => safeFetchJson(payload.detailUrl, { id: payload.vodId }, 60000);
+      let transientErr = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          setLoadText('站点响应较慢，自动重试中…');
+          await new Promise(r => setTimeout(r, 2500));
+        }
+        try {
+          data = await fetchDetail();
+          if (data && data.error && TRANSIENT.test(String(data.error))) { transientErr = String(data.error); continue; }
+          transientErr = null;
+          break;
+        } catch (e1) {
+          if (!TRANSIENT.test(String(e1.message || e1))) throw e1;
+          transientErr = String(e1.message || e1);
+        }
+      }
+      if (transientErr) throw new Error(transientErr);
       // 引擎明确错误必须如实透出：原实现把 {error:"九七未返回分享链接…"}
       // 吞成通用「未获取到影片详情」，掩盖了真实原因（实测反馈）
       if (data && data.error) throw new Error(String(data.error));
@@ -1706,8 +1728,21 @@ async function bootstrap() {  window.__bootDone = true;
       S.vod = { ...S.vod, ...vod, vod_name: payload.vodName || vod.vod_name || S.vod.vod_name };
       S.lines = parseLines(vod);
       if (!S.lines.length) {
-        logDiag({ event: 'detail_fail', msg: '详情成功但没有解析出线路', site: S.siteKey || '', siteName: S.siteName || '', vod: (S.vod && S.vod.vod_name) || '', vodId: S.vodId || '', detailUrl: payload.detailUrl || '', resp: data || null });
-        return fatal('该影片没有可用播放线路');
+        // 站点页面偶发限流/反爬变体会产出 metadata-only 详情（实测同一部
+        // 片半小时内忽有忽无，重放即恢复）——等 2.5s 重拉一次再定论
+        // （引擎侧已不缓存无选集的详情，此处重试必走真实上游）
+        await new Promise(r => setTimeout(r, 2500));
+        const data2 = await safeFetchJson(payload.detailUrl, { id: payload.vodId }, 60000);
+        const vod2 = data2 && Array.isArray(data2.list) && data2.list[0];
+        if (data2 && data2.error) throw new Error(String(data2.error));
+        if (vod2) {
+          S.vod = { ...S.vod, ...vod2, vod_name: payload.vodName || vod2.vod_name || S.vod.vod_name };
+          S.lines = parseLines(vod2);
+        }
+      }
+      if (!S.lines.length) {
+        logDiag({ event: 'detail_fail', msg: '详情重试后仍无选集（站点页面可能临时限流/反爬或已改版）', site: S.siteKey || '', siteName: S.siteName || '', vod: (S.vod && S.vod.vod_name) || '', vodId: S.vodId || '', detailUrl: payload.detailUrl || '', resp: data || null });
+        return fatal('站点详情未返回选集：站点页面可能临时限流或已改版，请稍后重试，或重新搜索本片/更换站点');
       }
       // 线路优选：已登录网盘的线路排前（哪个网盘的资源用哪个网盘的 cookie），
       // 未知/免登录线路居中，未登录网盘线路殿后；同组内保持站点原始顺序
