@@ -564,7 +564,18 @@ async function fetchMediaTracks() {
         // 哪种提示，只要还停在这条不可解码线路上，就启用本地解码出声
         if (!isHlsUrl(currentRawUrl() || '')) ExtAudio.start();
       } else {
-        toast(`检测到不可解码音轨（${badCodecs.join('、')}），若无声请按 A 或音轨菜单切换`, '', 4500);
+        // 混合音轨（部分可解 + EAC3/DTS）：Chromium 默认播第一个音轨，
+        // 第一个不可解则必然无声——自动切到首个可解码音轨（用户尚未手动
+        // 选轨、且非 HLS 时），不再让用户自己按 A 排查
+        const goodIdx = S.audioTracks.findIndex((t) => !isUndecodableAudio(t.codec));
+        const firstBad = S.audioTracks[0] && isUndecodableAudio(S.audioTracks[0].codec);
+        if (firstBad && goodIdx > 0 && S.audioIdx < 0 && !isHlsUrl(currentRawUrl() || '')) {
+          toast(`默认音轨为 ${S.audioTracks[0].codec}（浏览器无法解码、无声），已自动切换到音轨：${S.audioTracks[goodIdx].name || '#' + goodIdx}`, 'ok', 4000);
+          S.audioSwitchCtx = null;   // 音轨内切换不涉换线，无回退现场
+          switchAudioTrack(goodIdx);
+        } else {
+          toast(`检测到部分音轨不可解码（${badCodecs.join('、')}）；当前音轨可正常发声，如无声请在音轨菜单切换`, '', 4500);
+        }
       }
     }
     if (S.embeddedSubs.length) {
@@ -1573,6 +1584,9 @@ function locateCurrentEp() {
 window.addEventListener('keydown', (e) => {
   const tag = document.activeElement && document.activeElement.tagName;
   if (/input|textarea/i.test(tag || '')) return;
+  // 带 Ctrl/Alt/Meta 的组合键不抢：Ctrl+C 复制、Ctrl+S 保存等系统习惯
+  // 操作不再误触单键快捷键（此前 Ctrl+C 会调出字幕菜单，实测反馈）
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
   pokeUI();
   switch (e.key) {
     case ' ': case 'k': case 'K':
@@ -1590,7 +1604,6 @@ window.addEventListener('keydown', (e) => {
     case 'f': case 'F': toggleFullscreen(); break;
     case 'a': case 'A': if (S.audioTracks.length >= 2) cycleAudioTrack(); break;
     case 'm': case 'M': setVolume(video.muted || video.volume === 0 ? 0.8 : 0); break;
-    case 'c': case 'C': toggleMenu('#subMenu', renderSubMenu); break;
     case 't': case 'T': danmuSet(!danmuCfg.on); break;
     case 's': case 'S': takeScreenshot(); break;
     case 'r': case 'R': rotate(); break;
@@ -1681,15 +1694,19 @@ async function bootstrap() {  window.__bootDone = true;
 
   if (payload.mode === 'detail') {
     setLoadText('正在获取选集…');
+    let data = null;
     try {
-      const data = await safeFetchJson(payload.detailUrl, { id: payload.vodId }, 60000);
+      data = await safeFetchJson(payload.detailUrl, { id: payload.vodId }, 60000);
+      // 引擎明确错误必须如实透出：原实现把 {error:"九七未返回分享链接…"}
+      // 吞成通用「未获取到影片详情」，掩盖了真实原因（实测反馈）
+      if (data && data.error) throw new Error(String(data.error));
       const vod = (data.list || [])[0];
-      if (!vod) throw new Error(data.msg || '未获取到影片详情');
+      if (!vod) throw new Error((data && data.msg) || '未获取到影片详情');
       // 分享播放模式下以友好名称覆盖返回的链接名
       S.vod = { ...S.vod, ...vod, vod_name: payload.vodName || vod.vod_name || S.vod.vod_name };
       S.lines = parseLines(vod);
       if (!S.lines.length) {
-        logDiag({ event: 'detail_fail', msg: '详情成功但没有解析出线路', site: S.siteKey || '', siteName: S.siteName || '', vod: (S.vod && S.vod.vod_name) || '', vodId: S.vodId || '', detailUrl: payload.detailUrl || '' });
+        logDiag({ event: 'detail_fail', msg: '详情成功但没有解析出线路', site: S.siteKey || '', siteName: S.siteName || '', vod: (S.vod && S.vod.vod_name) || '', vodId: S.vodId || '', detailUrl: payload.detailUrl || '', resp: data || null });
         return fatal('该影片没有可用播放线路');
       }
       // 线路优选：已登录网盘的线路排前（哪个网盘的资源用哪个网盘的 cookie），
@@ -1725,7 +1742,7 @@ async function bootstrap() {  window.__bootDone = true;
         selectEp(0, 0, 0, false);
       }
     } catch (e) {
-      logDiag({ event: 'detail_fail', msg: String(e.message || e), site: S.siteKey || '', siteName: S.siteName || '', vod: payload.vodName || '', vodId: payload.vodId || '', detailUrl: payload.detailUrl || '' });
+      logDiag({ event: 'detail_fail', msg: String(e.message || e), site: S.siteKey || '', siteName: S.siteName || '', vod: payload.vodName || '', vodId: payload.vodId || '', detailUrl: payload.detailUrl || '', resp: data || null });
       fatal(`选集获取失败：${e.message || e}`);
     }
   } else {
