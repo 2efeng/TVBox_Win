@@ -429,7 +429,7 @@ $('#btnAddCorpus').addEventListener('click', async () => {
     return;
   }
   try {
-    const info = await safeFetchJson('/api/ext/dex_bridge', null, 5000);
+    const info = await safeFetchJson('/api/ext/corpus_info', null, 5000);
     state.sources.push({ name: `内置 JS 源库${info && info.corpusCount ? `（${info.corpusCount} 站）` : ''}`, url: 'drpy-corpus://' });
     store.saveSources(state.sources);
     closeModal($('#addSourceOverlay'));

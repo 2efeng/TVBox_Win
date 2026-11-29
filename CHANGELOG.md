@@ -1,5 +1,55 @@
 # 更新日志
 
+## v1.5.42（2026-11-15）
+
+- **失效分享不再误报「浏览器无法解码」**：转存解析失败的分享链接选集，
+  点播时直接给出真实原因（分享可能已失效/已被取消或不含视频文件）与
+  可行动指引（复制到网盘 APP 打开或换资源），不再把分享页 HTML 当视频流
+
+## v1.5.41（2026-11-15）
+
+- **修复米搜/盘搜类网盘源播放失败**：pansoo 引擎此前把分享链接当播放地址
+  原样透传，播放器去流式拉取分享页 HTML，必然报「浏览器无法解码该资源」。
+  现 detail 阶段即调用后端推送蜘蛛「转存+解析」：文件列表直接变成选集
+  （多文件分享出多集、多线路保留），play 转发推送蜘蛛拿转存代理流——与
+  「打开分享链接」入口完全同路径；推送解析失败时回退为分享链接选集并在
+  详情中给出真实原因（资源失效/无媒体文件等），不再误报解码问题
+
+## v1.5.40（2026-11-14）
+
+- **移除「安卓 Dex 引擎」与 jar 站解析**：
+  - 删除 dex 桥（setDexBridgeState/dexBridgeEnsure/dexBridgeCall/handleDexBridgeEndpoint
+    及 /api/ext/dex_bridge 路由）；语料计数改走 /api/ext/corpus_info
+  - 删除桌面 JVM jar 运行时（lib/jar-spider-runtime.js、tools/dex2jar、
+    tools/spiderhost 及 jar_cache）；csp_* 无内置等价实现的站点标记为
+    🔒 不支持（含等价内置/语料替身的站点不受影响）
+  - 同步移除模拟器/桥接 APK 等配套产物
+
+## v1.5.39（2026-11-13）
+
+- **修复「安卓 Dex 引擎」配置在打包版中无法保存**：桥接状态文件路径按
+  `__dirname/../data` 落在只读 app.asar 内，写入必然 ENOENT——改为落
+  dataRoot/dex_bridge.json，init 时重载
+- **补记 v1.5.38 的日期笔误**（应为 2026-11-13）
+
+## v1.5.38（2026-11-13）
+
+- **修复嗷呜（aowu.json）类订阅「数据加载不出来」**，三层：
+  1. 换皮类名解封：该系订阅把内置等价爬虫类名加 `Amns` 后缀
+     （csp_DoubanAmns/csp_WoggAmns/csp_BiliAmns…），原名精确匹配的
+     内置映射整体落空、全部掉进 jar 运行时。现剥后缀再查 AppYs/PANSOO/
+     CSP_ALIAS——豆瓣/玩偶/7 个 B 站站点直接走内置引擎出数据（80 站中
+     jarhost 70→62）
+  2. 加固 jar 诊断：该订阅的 jar 是新版加固包（dex 内嵌 dalvik
+     DexClassLoader 引导 + ARM 原生库解密二段加密 payload），桌面 dex2jar
+     管线能转换但运行时必炸，此前只回报莫名的 InvocationTargetException。
+     现在错误路径上扫 class 常量池的 dalvik 引用，给出可行动文案
+     （配置安卓 Dex 引擎桥接或改用桌面适配源）
+  3. 出网重试：多 A 记录轮询站点某条线路死亡时 dns.lookup 只取一条 →
+     配置拉取整段 15s 黑超（实测网关进程稳定复现、同刻直连探测全部可达）。
+     GET 请求失败后按解析结果轮换 IP 重试（最多 2 条、单条 10s 上限；
+     POST 不重试避免重复提交）
+
 ## v1.5.6（2026-11-07）
 
 - **修复覆盖安装清空用户数据**：升级安装时 electron-builder 会先运行

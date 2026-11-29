@@ -1052,8 +1052,8 @@ function createHandler() {
     if (pathname === '/api/ext/config_raw') {
       return extEngine.handleConfigRawEndpoint(req, res, searchParams.get('url'));
     }
-    if (pathname === '/api/ext/dex_bridge') {
-      return extEngine.handleDexBridgeEndpoint(req, res);
+    if (pathname === '/api/ext/corpus_info') {
+      return extEngine.handleCorpusInfoEndpoint(req, res);
     }
     if (pathname === '/api/ext/lives.m3u') {
       return extEngine.handleLivesM3uEndpoint(req, res, searchParams.get('url'));
@@ -1141,7 +1141,7 @@ function createHandler() {
 // ===================== 启停 =====================
 function startServer(opts = {}) {
   DATA_ROOT = (opts && opts.dataRoot) || DATA_ROOT;
-  extEngine.init({ backendUrl: BACKEND_URL, dataRoot: DATA_ROOT });
+  extEngine.init({ backendUrl: BACKEND_URL, dataRoot: DATA_ROOT, gatewayUrl: `http://127.0.0.1:${PORT}` });
   pruneRespCache();
   // 常驻场景下缓存目录持续增长：每小时清一次（unref 不阻止退出）
   setInterval(pruneRespCache, 3600e3).unref();

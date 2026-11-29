@@ -13,7 +13,7 @@ TVBox_Web 的原生 Windows 桌面版本。基于 **Electron** 封装，内嵌�
 - **三类源配置**：TVBox JSON 订阅（饭太硬/肥猫等）、`.js.md5` Node 打包源、内置 drpy JS 源库
 - **内置 Node 站点**：约 94 个稳定站点（豆瓣/玩偶/多多/libvio/短剧/直播…）开箱即用
 - **内置 JS 源库**：约 280 个社区 drpy 爬虫源（vm 沙箱 + worker 执行，零安装）
-- **外部源引擎**：CMS(type 0/1) / AppYsV2V3 / drpy-js / csp 别名映射 / 安卓 Dex 引擎桥
+- **外部源引擎**：CMS(type 0/1) / AppYsV2V3 / drpy-js / csp 别名映射 / 内置 JS 语料库
 - **全网聚合搜索**：跨源并发搜索 + 按片去重分组 + 源筛选 chips
 - **直播（lives）**：M3U / TXT(`#genre#`) / JSON 直播源以虚拟站点形态复用点播播放器
 - **分类筛选**：两级 extend 筛选面板 + 无限滚动分页
@@ -166,7 +166,7 @@ GPU（NVIDIA/AMD/Intel 均可），配合内置 hls.js 1.7.4（支持 TS 封装 
 Hyper-V/WinNAT 占用可管理员执行 `net stop winnat && net start winnat`。
 
 **Q: jar 爬虫站点（🔒）能用吗？**
-与原版一致：需安卓 Dex 引擎桥（模拟器/手机启动 APK 后在源管理里填桥接地址）。
+不支持：安卓 jar 爬虫站点已移除解析（v1.5.40 起），源里会以 🔒 标记并给出说明；含等价内置实现的站点（豆瓣/玩偶/B站等）仍可用。
 
 ---
 
