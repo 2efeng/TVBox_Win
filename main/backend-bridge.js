@@ -46,6 +46,7 @@ function ensureLogStream(dataDir) {
   try {
     fs.mkdirSync(path.join(dataDir, 'logs'), { recursive: true });
     logStream = fs.createWriteStream(logFileOf(dataDir), { flags: 'a' });
+    logStream.on('error', () => {});
   } catch (e) { logStream = null; }
   return logStream;
 }
@@ -57,6 +58,13 @@ function startLogRotation(dataDir) {
       const f = logFileOf(dataDir);
       if (!fs.existsSync(f) || fs.statSync(f).size < LOG_ROTATE_BYTES) return;
       const hadProc = proc && !proc.killed;
+      // 必须先 unpipe 再 end：pipe 挂着时 end 后继续写会派生
+      // ERR_STREAM_WRITE_AFTER_END（uncaughtException 刷屏），且旧 pipe
+      // 不摘除会让下一次 pipe 变成双写
+      if (hadProc && proc) {
+        try { proc.stdout.unpipe(logStream); } catch (e) {}
+        try { proc.stderr.unpipe(logStream); } catch (e) {}
+      }
       if (logStream) { try { logStream.end(); } catch (e) {} logStream = null; }
       try { fs.copyFileSync(f, f + '.1'); } catch (e) {}
       try { fs.unlinkSync(f); } catch (e) {}
@@ -251,7 +259,8 @@ function doSpawn() {
   proc = childProcess.spawn(process.execPath, args, {
     cwd: dataDir,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env
+    env,
+    windowsHide: true   // 防 GUI 父进程给控制台子进程分配可见窗口
   });
 
   console.log(`[BackendBridge] backend spawned (#${startCount}) port=${BACKEND_PORT}`);

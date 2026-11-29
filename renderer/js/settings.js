@@ -586,7 +586,12 @@ function renderAppSrcList() {
         if (!confirm(`删除源「${s.name || s.url}」？`)) return;
         const list = store.getSources(); list.splice(i, 1); store.saveSources(list);
         store.deleteSourceCache(s.url);
-        if (store.getActiveSourceIdx() >= list.length) store.setActiveSourceIdx(list.length - 1);
+        // 删除位在活跃源之前时索引左移（与主页删除逻辑同口径），否则活跃
+        // 源静默变成另一个；并广播主界面同步刷新
+        const ai = store.getActiveSourceIdx();
+        if (i < ai) store.setActiveSourceIdx(ai - 1);
+        else if (ai >= list.length) store.setActiveSourceIdx(list.length - 1);
+        store.broadcast('config-changed', {});
         renderAppSrcList();
       } }, '删除')
     ));
@@ -607,8 +612,11 @@ $('#btnAppSrcAdd').addEventListener('click', () => {
 });
 
 function readFlags() {
-  // appFlags 经由主进程 IPC 同步（不可直读文件），本地缓存镜像
-  return JSON.parse(localStorage.getItem('tvboxw_appflags') || '{}');
+  // appFlags 经由主进程 IPC 同步（不可直读文件），本地缓存镜像。
+  // 损坏的 localStorage 不能让本函数抛错——它在模块求值早期被 gotoTab
+  // 调用，一旦抛错整个 settings.js 后续监听器全部注册不上（页面僵尸）
+  try { return JSON.parse(localStorage.getItem('tvboxw_appflags') || '{}'); }
+  catch (e) { return {}; }
 }
 function initAppSwitches() {
   (async () => {
@@ -698,7 +706,7 @@ async function refreshEngineLog() {
   try {
     const logs = await window.tvboxNative.readLog();
     const which = $('#selLogFile').value;
-    const text = (which === 'backend' ? logs.backend : logs.main) || '（暂无日志）';
+    const text = (which === 'backend' ? logs.backend : which === 'play' ? logs.play : logs.main) || '（暂无日志）';
     view.textContent = text;
     view.scrollTop = view.scrollHeight;
   } catch (e) {

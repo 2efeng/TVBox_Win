@@ -40,8 +40,12 @@ export class DanmuEngine {
   async _loadFromUrl(url, source) {
     const res = await fetch(url);
     const text = await res.text();
+    // 失败响应（404/500 的 HTML 错误页）解析结果为空数组——直接 setItems
+    // 会把已加载弹幕清空还报「成功 0 条」，必须报错并保留原弹幕
+    if (!res.ok) throw new Error(`HTTP ${res.status}（${source}）`);
     const items = parseDanmuPayload(text);
-    this.setItems(items);
+    // 解析为空（无弹幕/格式不识别）：不清空已加载弹幕，仅回报 0 条
+    if (items.length) this.setItems(items);
     return { count: items.length, source };
   }
 
@@ -72,6 +76,7 @@ export class DanmuEngine {
       const dt = Math.min(0.1, (now - this.lastTick) / 1000);
       this.lastTick = now;
       if (!this.enabled) return;
+      if (this.video.paused || this.video.seeking) return;   // 暂停时弹幕冻结
       this._emitDue();
       this._advance(dt);
     };

@@ -25,8 +25,8 @@ const state = {
   loadingHome: false,
   view: 'home',
   searchCtl: null,
-  searchCache: new Map(),
-  siteLoadGen: 0
+  siteLoadGen: 0,
+  srcLoadGen: 0
 };
 
 const content = $('#content');
@@ -141,6 +141,8 @@ function renderSourceMenu() {
           state.sources.splice(i, 1);
           store.saveSources(state.sources);
           store.deleteSourceCache(s.url);
+          // 删除位在活跃源之前时索引左移，否则活跃源会静默变成另一个
+          if (i < state.activeIdx) state.activeIdx--;
           if (state.activeIdx >= state.sources.length) state.activeIdx = state.sources.length - 1;
           store.setActiveSourceIdx(state.activeIdx);
           renderSourceMenu();
@@ -229,6 +231,10 @@ async function loadActiveSource(opts = {}) {
     showNoSourceUI();
     return false;
   }
+  // 代数守卫：慢加载（最长 60s）可能被更快的后续加载超越，旧响应
+  // 不得回头覆盖新源已渲染的界面（站点菜单/统计/pill 与数据错位）
+  const srcGen = ++state.srcLoadGen;
+  const srcStale = () => srcGen !== state.srcLoadGen;
   updateSourcePill();
   const url = src.url;
   const force = !!opts.force;
@@ -281,6 +287,7 @@ async function loadActiveSource(opts = {}) {
       throw new Error('远端返回空站点列表');
     }
     if (!sites.length) {
+      if (srcStale()) return false;
       // 该源确实没有可用站点：清掉加载占位，给出明确提示
       $('#homeNotice').innerHTML = '';
       $('#homeGridHost').innerHTML = '';
@@ -297,6 +304,7 @@ async function loadActiveSource(opts = {}) {
       renderSiteMenu();
       return false;
     }
+    if (srcStale()) return false;
     applyConfig(sites, lives, stats, warnings, url, Date.now(), false);
     store.setSourceCache(url, { sites, lives, stats, warnings, updatedAt: Date.now() });
     // 记录更新时间到源条目（设置页/自动更新判定使用）
@@ -306,6 +314,7 @@ async function loadActiveSource(opts = {}) {
     if (force) toast(`源已更新${stats && stats.total ? `（${stats.total} 站）` : ''}`, 'ok');
     return true;
   } catch (e) {
+    if (srcStale()) return false;   // 旧加载的失败不得清掉新源正在展示的内容
     const shownFromCache = showedCache || (state.config && state.config.sourceUrl === url);
     if (shownFromCache) {
       toast(`源更新失败，继续使用本地缓存：${e.message || e}`, 'err', 3200);
@@ -316,8 +325,6 @@ async function loadActiveSource(opts = {}) {
     }
     return false;
   }
-  renderSiteMenu();
-  return !!state.config && state.config.sourceUrl === url;
 }
 
 /** 应用站点配置：保持当前站点选中（后台刷新不打断浏览），否则自动挑选 */
@@ -866,7 +873,11 @@ async function loadCategory(tid, tidName, extend, append = false) {
       toast(`加载更多失败：${e.message || e}`, 'err');
     }
   } finally {
-    $('#infiniteSentinel').classList.toggle('hidden', state.page >= state.pagecount || gen !== state.siteLoadGen);
+    // 只允许当前代次的请求动 sentinel：旧请求的 finally 会把新分类
+    // 刚亮出的 sentinel 藏掉，无限滚动从此失灵（直到重选分类）
+    if (gen === state.siteLoadGen) {
+      $('#infiniteSentinel').classList.toggle('hidden', state.page >= state.pagecount);
+    }
   }
 }
 
@@ -1059,7 +1070,8 @@ function launchPlayerWindow(payload) {
 function sweepPayloads() {
   try {
     const now = Date.now();
-    for (let i = 0; i < localStorage.length; i++) {
+    // 倒序遍历：removeItem 会把后续索引前移，正序遍历每个删除后都会跳过紧邻的下一个键
+    for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i);
       if (key && key.startsWith('tvbox_popup_payload_')) {
         try {
@@ -1131,12 +1143,7 @@ async function performSearch(kw) {
   const ctl = new AbortController();
   state.searchCtl = ctl;
 
-  const cacheKey = kw;
-  const cached = state.searchCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < 60e3) {
-    renderSearchResults(kw, cached.groups, cached.failCount, cached.poolSize, undefined, true);
-    return;
-  }
+  // 搜索结果不做任何缓存（含内存/磁盘层）：时效性强，重复搜索永远实时打引擎
 
   const pool = await buildSearchPool();
   if (ctl.signal.aborted) return;
@@ -1183,23 +1190,18 @@ async function performSearch(kw) {
       pending++;
       searchOne(site).finally(() => {
         pending--;
+        if (ctl.signal.aborted) return;   // 已被新搜索中止：旧尾包不得覆盖新结果
         if (cursor >= pool.length && pending === 0) {
           if (finished) return;
           finished = true;
-          state.searchCache.set(cacheKey, { at: Date.now(), groups, failCount, poolSize: pool.length });
-          if (state.searchCache.size > 20) {
-            const firstKey = state.searchCache.keys().next().value;
-            state.searchCache.delete(firstKey);
-          }
           renderSearchResults(kw, groups, failCount, pool.length, done, true);
         } else {
           Kick();
         }
       });
     }
-    if (cursor >= pool.length && pending === 0 && !finished) {
+    if (cursor >= pool.length && pending === 0 && !finished && !ctl.signal.aborted) {
       finished = true;
-      state.searchCache.set(cacheKey, { at: Date.now(), groups, failCount, poolSize: pool.length });
       renderSearchResults(kw, groups, failCount, pool.length, done, true);
     }
   };

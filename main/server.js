@@ -27,9 +27,16 @@ const bridge = require('./backend-bridge');
 // 夸克转码 CDN 直链绑定解析出口 IP，出口不一致一律 412。入口处激活
 // proxy-preload（幂等），使嗅探/提取的 CDN 请求与解析同出口
 const gatewayPreload = require('../lib/proxy-preload');
+// 出网配置只在变化时激活一次：getProxyInfo 每次读盘（host-alias.json 等），
+// setupOutbound 会整体重建 Agent——挂在嗅探/提取请求热路径上既浪费又有
+// 旧 Agent socket 空转的副作用
+let _gwOutboundKey = null;
 function syncGatewayOutbound() {
   try {
     const info = bridge.getProxyInfo(DATA_ROOT);
+    const key = `${info.proxy}|${info.alias}|${info.bypass}|${info.directHosts}`;
+    if (key === _gwOutboundKey) return;
+    _gwOutboundKey = key;
     console.log('[GW-OUT] proxy=' + (info.proxy||'无') + ' alias=' + (info.alias||'无').slice(0,40));
     gatewayPreload.setupOutbound(info);
   } catch (e) {}
@@ -76,7 +83,12 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
 
   const parsedUrl = new URL(targetUrl);
   const clientLib = parsedUrl.protocol === 'https:' ? https : http;
-  const DBG = (msg) => { try { require('fs').appendFileSync(require('path').join(DATA_ROOT, 'logs', 'stream-debug.log'), `[${new Date().toISOString()}] ${msg}\n`); } catch (e) {} };
+  // 流代理调试日志：默认关闭——同步 appendFileSync 落在每请求热路径上
+  // （HLS 一个视频几十段），且该文件无轮转曾无限增长（实测 860KB+）。
+  // 需要诊断时设 TVBOX_STREAM_DEBUG=1 再开
+  const DBG = process.env.TVBOX_STREAM_DEBUG === '1'
+    ? (msg) => { try { fs.appendFileSync(path.join(DATA_ROOT, 'logs', 'stream-debug.log'), `[${new Date().toISOString()}] ${msg}\n`); } catch (e) {} }
+    : () => {};
   const reqTag = 'st-' + Math.random().toString(36).slice(2, 8);
   // 后端推流地址（任意蜘蛛 /spider/<x>/proxy/，如 muou 网盘原画多线程代理）：
   // 响应头含中文文件名会被 Node HTTP 解析器拒收（实测 muou 站夸克原画
@@ -106,6 +118,7 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
   }, (proxyRes) => {
     DBG(`${reqTag} response ${proxyRes.statusCode} ct=${proxyRes.headers['content-type'] || ''} cl=${proxyRes.headers['content-length'] || '-'} cr=${(proxyRes.headers['content-range'] || '-').slice(0, 40)}`);
     if ([301, 302, 303, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {
+      proxyRes.resume();   // 丢弃重定向响应体，释放 socket 可复用
       if (redirectDepth >= 5) {
         if (!res.headersSent) {
           res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
@@ -228,6 +241,22 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
       let targetScanBytes = 8 * 1024 * 1024;
       let detectedHeader = false;
 
+      // 音轨改写绝不能向响应流抛异常：截断的 moov/Tracks 会让二进制解析
+      // 抛 RangeError——不兜底则已缓冲的首部块丢失（流缺 ftyp/moov 无法
+      // 解码）或 res.end 被跳过（响应挂死）。失败一律退回原始缓冲透传
+      const trySwap = (fullBuf) => {
+        try {
+          const isEbml = fullBuf[0] === 0x1a && fullBuf[1] === 0x45 && fullBuf[2] === 0xdf && fullBuf[3] === 0xa3;
+          const out = isEbml
+            ? swapMkvAudioTrack(fullBuf, targetAudioTrack)
+            : swapMp4AudioTrack(fullBuf, targetAudioTrack);
+          return out && out.length ? out : fullBuf;
+        } catch (e) {
+          DBG(`${reqTag} audio swap failed, passthrough: ${e.message}`);
+          return fullBuf;
+        }
+      };
+
       const flushBuffered = () => {
         // 顺序写回已缓冲块（分片 + 背压，避免单次大块 write 卡事件循环）
         let i = 0;
@@ -300,12 +329,7 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
           intercepted = true;
           const fullBuf = Buffer.concat(initialChunks);
           initialChunks = null;
-          let modified;
-          if (fullBuf[0] === 0x1a && fullBuf[1] === 0x45 && fullBuf[2] === 0xdf && fullBuf[3] === 0xa3) {
-            modified = swapMkvAudioTrack(fullBuf, targetAudioTrack);
-          } else {
-            modified = swapMp4AudioTrack(fullBuf, targetAudioTrack);
-          }
+          const modified = trySwap(fullBuf);
           // 改写结果分片写回（256KB + 背压），多播放器并发内存峰值显著下降
           if (!res.destroyed && !res.writableEnded) {
             let off = 0;
@@ -329,12 +353,7 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
       proxyRes.on('end', () => {
         if (!intercepted && initialChunks && initialChunks.length > 0) {
           const fullBuf = Buffer.concat(initialChunks);
-          let modified;
-          if (fullBuf[0] === 0x1a && fullBuf[1] === 0x45 && fullBuf[2] === 0xdf && fullBuf[3] === 0xa3) {
-            modified = swapMkvAudioTrack(fullBuf, targetAudioTrack);
-          } else {
-            modified = swapMp4AudioTrack(fullBuf, targetAudioTrack);
-          }
+          const modified = trySwap(fullBuf);
           if (!res.destroyed && !res.writableEnded) res.write(modified);
           initialChunks = null;
         }
@@ -408,6 +427,7 @@ function handleFetchUrl(req, res, targetUrl, redirectDepth = 0) {
       }
     }, (fetchRes) => {
       if ([301, 302, 303, 307, 308].includes(fetchRes.statusCode) && fetchRes.headers.location) {
+        fetchRes.resume();   // 丢弃重定向响应体，释放 socket 可复用
         // 重定向上限：与流代理一致（防重定向环递归）
         if (redirectDepth >= 5) {
           if (!res.headersSent) {
@@ -427,6 +447,8 @@ function handleFetchUrl(req, res, targetUrl, redirectDepth = 0) {
       fetchRes.pipe(res);
     });
     fetchReq.on('error', (err) => {
+      // 重定向递归后 res 已被内层接管：不能再 writeHead（ERR_HTTP_HEADERS_SENT）
+      if (res.headersSent) { try { res.destroy(); } catch (e) {} return; }
       res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
       res.end(JSON.stringify({ error: 'Failed to fetch external URL', message: err.message }));
     });
@@ -452,9 +474,9 @@ let DATA_ROOT = '.';
 // ---------- ffmpeg 本地音频解码组件 ----------
 // EAC3/DTS/AC3 浏览器解不了：ffmpeg 把音轨转 PCM 裸流，Web Audio 播放。
 // 获取顺序：系统 PATH → <dataRoot>/tools/ffmpeg.exe → npmmirror 镜像自动下载
-let ffmpegPathCache = undefined;   // undefined=未查，null=不可用，string=路径
+let ffmpegPathPromise = null;   // 共享进行中/已完成的解析，防并发请求重复下载
 function ensureFfmpeg() {
-  if (ffmpegPathCache !== undefined) return Promise.resolve(ffmpegPathCache);
+  if (ffmpegPathPromise) return ffmpegPathPromise;
   const local = path.join(DATA_ROOT, 'tools', 'ffmpeg.exe');
   const tryDownload = () => new Promise((resolve) => {
     try { fs.mkdirSync(path.dirname(local), { recursive: true }); } catch (e) {}
@@ -484,7 +506,8 @@ function ensureFfmpeg() {
       r.pipe(out);
       out.on('finish', () => out.close(() => {
         try { fs.renameSync(tmp, local); } catch (e) { try { fs.copyFileSync(tmp, local); fs.unlinkSync(tmp); } catch (e2) {} }
-        childProcess.exec(local + ' -version', { timeout: 15000, windowsHide: true }, (err2) => {
+        // execFile 不经 shell：路径含空格也安全（exec 拼接会碎、误判损坏并删掉刚下载的文件）
+        childProcess.execFile(local, ['-version'], { timeout: 15000, windowsHide: true }, (err2) => {
           if (err2) { try { fs.unlinkSync(local); } catch (e) {} return resolve(null); }
           console.log('[AudioPCM] ffmpeg 就绪: ' + local);
           resolve(local);
@@ -493,19 +516,18 @@ function ensureFfmpeg() {
       r.on('error', () => { try { out.close(); fs.unlinkSync(tmp); } catch (e) {} resolve(null); });
     });
   });
-  return new Promise((resolve) => {
+  ffmpegPathPromise = new Promise((resolve) => {
     childProcess.exec('where ffmpeg', { timeout: 5000, windowsHide: true }, (err, out) => {
       if (!err && /ffmpeg.exe/i.test(out || '')) {
         const p = String(out || '').split(/\r?\n/)[0].trim();
         console.log('[AudioPCM] ffmpeg(系统): ' + p);
-        ffmpegPathCache = p; return resolve(p);
+        return resolve(p);
       }
-      if (fs.existsSync(local)) {
-        ffmpegPathCache = local; return resolve(local);
-      }
-      tryDownload().then((p) => { ffmpegPathCache = p; resolve(p); });
+      if (fs.existsSync(local)) return resolve(local);
+      tryDownload().then(resolve);
     });
   });
+  return ffmpegPathPromise;
 }
 const RESP_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -587,7 +609,9 @@ function pruneRespCache() {
 
 function isCacheableBackendPath(pathname) {
   if (pathname === '/api/config') return true;
-  return /^\/(?:api\/)?spider\/[^/]+(?:\/\d+)?\/(home|category|detail|search)$/.test(pathname);
+  // search 不进磁盘缓存：搜索结果时效性强，且引擎故障时会端出陈旧结果
+  // （home/category/detail 保留秒开缓存与 stale 兜底）
+  return /^\/(?:api\/)?spider\/[^/]+(?:\/\d+)?\/(home|category|detail)$/.test(pathname);
 }
 
 /** 带缓存的后端转发：成功时落盘缓存；引擎不可达时 stale 直出 */
@@ -867,6 +891,12 @@ const MIME = {
   '.woff2': 'font/woff2'
 };
 
+/** 路径必须真正落在 renderer 目录内（startsWith 会放过 rendererX 这类同前缀兄弟目录） */
+function insideRenderer(p) {
+  const rel = path.relative(RENDERER_DIR, p);
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 function serveStatic(res, filePath) {
   fs.readFile(filePath, (err, content) => {
     if (err) {
@@ -1113,14 +1143,14 @@ function createHandler() {
     if (pathname.endsWith('.html')) {
       const safe = path.normalize(pathname).replace(/^(\.\.[\/\\])+/, '');
       const f = path.join(RENDERER_DIR, safe);
-      if (f.startsWith(RENDERER_DIR) && fs.existsSync(f)) return serveStatic(res, f);
+      if (insideRenderer(f) && fs.existsSync(f)) return serveStatic(res, f);
     }
 
     // ---- renderer 静态资源 ----
     if (pathname.startsWith('/assets/') || pathname.startsWith('/css/') || pathname.startsWith('/js/')) {
       const safe = path.normalize(pathname).replace(/^(\.\.[\/\\])+/, '');
       const filePath = path.join(RENDERER_DIR, safe);
-      if (filePath.startsWith(RENDERER_DIR)) return serveStatic(res, filePath);
+      if (insideRenderer(filePath)) return serveStatic(res, filePath);
     }
 
     // ---- Favicon 便捷路由 ----

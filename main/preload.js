@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('tvboxNative', {
   setFlag: (key, value) => ipcRenderer.invoke('app:set-flag', { key, value }),
   setTitleBarTheme: (mode) => ipcRenderer.invoke('app:set-titlebar-theme', mode),
   readLog: () => ipcRenderer.invoke('app:read-log'),
+  logDiagnostic: (entry) => ipcRenderer.invoke('app:log-diagnostic', entry),
   openPath: (which) => ipcRenderer.invoke('app:open-path', which),
   quit: () => ipcRenderer.invoke('app:quit'),
   focusPlayer: () => ipcRenderer.invoke('app:focus-player'),

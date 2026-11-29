@@ -550,7 +550,31 @@ ipcMain.handle('app:read-log', () => {
         : buf.toString('utf8');
     } catch (e) { return '读取失败：' + e.message; }
   };
-  return { main: read('main.log'), backend: read('backend.log') };
+  return { main: read('main.log'), backend: read('backend.log'), play: read('play-debug.log') };
+});
+
+// ---------- 播放诊断日志（渲染层播放失败/起播直链 → logs/play-debug.log） ----------
+// 「未返回可播放地址」「已尝试全部可用线路」这类失败此前只弹在界面上，
+// 进程日志无从排查是哪条线哪个直链坏了。播放器在 fail()/起播成功时
+// 经此通道落一条含链接与引擎响应摘录的记录，1MB 轻量轮转
+ipcMain.handle('app:log-diagnostic', (e, entry) => {
+  try {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+    const clean = {};
+    for (const [k, v] of Object.entries(entry)) {
+      if (v == null) continue;
+      let s = typeof v === 'string' ? v : (() => { try { return JSON.stringify(v); } catch (e2) { return String(v); } })();
+      clean[k] = s.length > 1000 ? s.slice(0, 1000) + '…' : s;   // 单字段截断，整行 ≤ ~4KB
+    }
+    const dir = path.join(dataRoot(), 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, 'play-debug.log');
+    let stat = null;
+    try { stat = fs.statSync(f); } catch (e2) {}
+    if (stat && stat.size > 1024 * 1024) fs.writeFileSync(f, '');
+    fs.appendFileSync(f, `[${new Date().toISOString()}] ${JSON.stringify(clean)}\n`);
+    return true;
+  } catch (e) { return false; }
 });
 
 ipcMain.handle('app:open-path', (e, which) => {

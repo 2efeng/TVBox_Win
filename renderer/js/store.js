@@ -41,13 +41,14 @@ export function saveAppearance(v) { writeJSON(K.APPEARANCE, v || {}); }
 // ---------- 源站点列表缓存（秒开站点列表 + 离线兜底） ----------
 // 内存写穿层：热路径（排序比较器/跨源定位）不再每次整表 JSON.parse 数百 KB
 let _srcMap = null;
+// storage 事件跨窗口同步（同源多窗口共享 localStorage）——只在模块加载时
+// 注册一次，此前挂在 srcMap 重建路径里，每次失效重建都会多挂一个监听器
+window.addEventListener('storage', (e) => {
+  if (e.key === K.SRC_CACHE) _srcMap = null;   // 失效，下次读时重建
+});
 function srcMap() {
   if (_srcMap) return _srcMap;
   _srcMap = readJSON(K.SRC_CACHE, {});
-  // storage 事件跨窗口同步（同源多窗口共享 localStorage）
-  window.addEventListener('storage', (e) => {
-    if (e.key === K.SRC_CACHE) _srcMap = null;   // 失效，下次读时重建
-  });
   return _srcMap;
 }
 export function getSourceCache(url) { return srcMap()[url] || null; }
