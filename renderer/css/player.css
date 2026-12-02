@@ -92,6 +92,32 @@ body { background: var(--bg-1); }
 }
 @keyframes osdIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 
+/* 舞台正中提示（续播提示等）：双轴居中，toast 贴底会被感知为「不居中」 */
+#centerNote {
+  position: absolute; left: 50%; top: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(20, 18, 16, 0.88);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 12px 22px;
+  font-size: 15px;
+  color: var(--text-1);
+  box-shadow: var(--shadow-2);
+  z-index: 8;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-2) var(--ease-out);
+}
+#centerNote.show { opacity: 1; }
+
+/* toast 挂进舞台（player.html data-toast-host）：fixed 仍锚整个窗口，
+   侧栏打开时窗口中心会偏到画面右侧——改 absolute 随舞台水平居中 */
+#stage #toastHost {
+  position: absolute;
+  z-index: 3000;
+  max-width: calc(100% - 32px);
+}
+
 /* ============ 控制条 ============ */
 .ctrls {
   position: absolute;

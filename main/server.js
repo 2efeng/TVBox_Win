@@ -6,6 +6,7 @@
  *   /api/stream            流代理（Range / 302 跟随 / M3U8 重写 / audio_track 音轨二进制改写）
  *   /api/media_tracks      MP4/MKV/HLS 音轨与字幕嗅探
  *   /api/subtitle/embed    MKV / MP4 内嵌文字字幕轨提取
+ *   /api/subtitle/share    网盘分享内置字幕直读（枚举分享→转存→下载直链）
  *   /api/fetch_source      外部订阅/字幕文本抓取
  *   /api/ext/*             外部 TVBox 源引擎（CMS / AppYs / drpy-js / lives / dex 桥）
  *   /api/*                 其余剥离 /api 前缀反代后端引擎（9989）
@@ -21,6 +22,8 @@ const crypto = require('crypto');
 const childProcess = require('child_process');
 const { inspectMediaTracks, swapMp4AudioTrack, swapMkvAudioTrack } = require('../lib/media-inspector');
 const { extractSubtitleTrack } = require('../lib/mkv-sub-extractor');
+const shareSub = require('../lib/share-subtitle');
+const onlineSub = require('../lib/online-subtitle');
 const extEngine = require('../lib/ext-source-engine');
 const bridge = require('./backend-bridge');
 // 网关主进程的嗅探器/提取器直连出网与解析侧（后端走代理）不同出口——
@@ -1055,21 +1058,38 @@ function insideRenderer(p) {
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-function serveStatic(res, filePath) {
-  fs.readFile(filePath, (err, content) => {
-    if (err) {
+/**
+ * 静态文件直出。js/css/html 用 no-cache（版本升级后立即可见）但补上 ETag 协商：
+ * 内容未变时新窗口只走一次 ~200B 的 304 往返，不再整包重拉——此前每个播放器
+ * 新窗口都要从本地服务全量重下 hls.min.js(624KB)+player.js 模块图+CSS（~770KB），
+ * 服务事件循环正忙（站点加载/推流）时这就是「点卡片后播放器半天弹不出内容」的主因
+ */
+function serveStatic(req, res, filePath) {
+  fs.stat(filePath, (err, st) => {
+    if (err || !st.isFile()) {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       return res.end('File not found');
     }
+    const etag = `W/"${st.size}-${Math.floor(st.mtimeMs)}"`;
     const ext = path.extname(filePath).toLowerCase();
-    const headers = {
-      'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Access-Control-Allow-Origin': '*'
-    };
-    if (['.html', '.js', '.css'].includes(ext)) headers['Cache-Control'] = 'no-cache';
-    else headers['Cache-Control'] = 'public, max-age=86400';
-    res.writeHead(200, headers);
-    res.end(content);
+    const cacheCtl = ['.html', '.js', '.css'].includes(ext) ? 'no-cache' : 'public, max-age=86400';
+    if (req && req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { 'Cache-Control': cacheCtl, ETag: etag });
+      return res.end();
+    }
+    fs.readFile(filePath, (err2, content) => {
+      if (err2) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        return res.end('File not found');
+      }
+      res.writeHead(200, {
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': cacheCtl,
+        ETag: etag
+      });
+      res.end(content);
+    });
   });
 }
 
@@ -1166,15 +1186,69 @@ function createHandler() {
       const hStr = searchParams.get('headers');
       if (hStr) { try { headers = JSON.parse(hStr); } catch (e) {} }
       const viaStream2 = 'http://127.0.0.1:' + PORT + '/api/stream?url=' + encodeURIComponent(target) + '&headers=' + encodeURIComponent(JSON.stringify(headers));
-      extractSubtitleTrack(viaStream2, headers, track != null && track !== '' ? Number(track) : null)
-        .then(out => {
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
-          res.end(JSON.stringify(out));
-        })
-        .catch(err => {
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
-          res.end(JSON.stringify({ error: err.message || String(err) }));
-        });
+      // NDJSON 流式输出：blocks（渐进挂载）/ progress / done / error 逐行推送——
+      // 多 GB MKV 提取分钟级，渲染层拿到首批 blocks 即挂字幕，不必等全文件扫完
+      res.writeHead(200, {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
+        'X-Accel-Buffering': 'no'
+      });
+      let closed = false;
+      res.on('close', () => { closed = true; });
+      const sendLine = (obj) => {
+        if (closed || res.writableEnded) return;
+        try { res.write(JSON.stringify(obj) + '\n'); } catch (e) {}
+      };
+      extractSubtitleTrack(viaStream2, headers, track != null && track !== '' ? Number(track) : null, {
+        onBlocks: (blocks) => { if (blocks && blocks.length) sendLine({ type: 'blocks', blocks }); },
+        onProgress: (done, total) => { sendLine({ type: 'progress', done, total }); },
+      }).then(out => {
+        sendLine({ type: 'done', name: out.name, codec: out.codec, format: out.format, cues: out.cues, text: out.text });
+        res.end();
+      }).catch(err => {
+        sendLine({ type: 'error', error: err.message || String(err) });
+        res.end();
+      });
+      return;
+    }
+
+    if (pathname === '/api/subtitle/online') {
+      // 在线字幕源兜底：subtitlecat 搜索→集匹配→英文 srt→逐句机翻中文（NDJSON 流式，同 embed 契约）
+      syncGatewayOutbound();
+      onlineSub.resolveOnlineSubtitle({
+        title: searchParams.get('title') || '',
+        ep: searchParams.get('ep') || ''
+      }, (blocks) => {
+        if (blocks && blocks.length && !res.writableEnded) { try { res.write(JSON.stringify({ type: 'blocks', blocks }) + '\n'); } catch (e) {} }
+      }, (done) => {
+        try { res.write(JSON.stringify({ type: 'done', name: done.name, cues: done.cues }) + '\n'); } catch (e) {}
+        res.end();
+      }).catch(err => {
+        try { res.write(JSON.stringify({ type: 'error', error: err.message || String(err) }) + '\n'); } catch (e) {}
+        res.end();
+      });
+      return;
+    }
+
+    if (pathname === '/api/subtitle/share') {
+      // 网盘分享内置字幕直读：分享枚举→找同名字幕→转存→下载直链（详见 lib/share-subtitle.js）
+      syncGatewayOutbound();
+      shareSub.resolveShareSubtitle({
+        provider: searchParams.get('provider') || 'quark',
+        shareId: searchParams.get('shareId') || '',
+        stoken: searchParams.get('stoken') || '',
+        fid: searchParams.get('fid') || '',
+        subFid: searchParams.get('subFid') || '',
+        subToken: searchParams.get('subToken') || '',
+        videoName: searchParams.get('name') || ''
+      }).then(out => {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify(out));
+      }).catch(err => {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ subs: [], error: err.message || String(err) }));
+      });
       return;
     }
 
@@ -1287,38 +1361,38 @@ function createHandler() {
     // ---- 设置中心页面 ----
     if (pathname === '/website' || pathname === '/website/' || pathname === '/website/index.html' ||
         pathname === '/settings' || pathname === '/settings.html') {
-      return serveStatic(res, path.join(RENDERER_DIR, 'settings.html'));
+      return serveStatic(req, res, path.join(RENDERER_DIR, 'settings.html'));
     }
 
     // ---- 页面路由 ----
     if (pathname === '/' || pathname === '/index.html') {
-      return serveStatic(res, path.join(RENDERER_DIR, 'index.html'));
+      return serveStatic(req, res, path.join(RENDERER_DIR, 'index.html'));
     }
     if (pathname === '/player' || pathname === '/player.html') {
-      return serveStatic(res, path.join(RENDERER_DIR, 'player.html'));
+      return serveStatic(req, res, path.join(RENDERER_DIR, 'player.html'));
     }
     // 根级其他 .html（如 /selftest.html 自检页）：存在于 renderer 即直出
     if (pathname.endsWith('.html')) {
       const safe = path.normalize(pathname).replace(/^(\.\.[\/\\])+/, '');
       const f = path.join(RENDERER_DIR, safe);
-      if (insideRenderer(f) && fs.existsSync(f)) return serveStatic(res, f);
+      if (insideRenderer(f) && fs.existsSync(f)) return serveStatic(req, res, f);
     }
 
     // ---- renderer 静态资源 ----
     if (pathname.startsWith('/assets/') || pathname.startsWith('/css/') || pathname.startsWith('/js/')) {
       const safe = path.normalize(pathname).replace(/^(\.\.[\/\\])+/, '');
       const filePath = path.join(RENDERER_DIR, safe);
-      if (insideRenderer(filePath)) return serveStatic(res, filePath);
+      if (insideRenderer(filePath)) return serveStatic(req, res, filePath);
     }
 
     // ---- Favicon 便捷路由 ----
     if (pathname === '/favicon.ico') {
-      return serveStatic(res, path.join(RENDERER_DIR, 'assets', 'favicon.ico'));
+      return serveStatic(req, res, path.join(RENDERER_DIR, 'assets', 'favicon.ico'));
     }
 
     // ---- SPA 回退：未知路径回主界面 ----
     if (req.method === 'GET' && !pathname.includes('.')) {
-      return serveStatic(res, path.join(RENDERER_DIR, 'index.html'));
+      return serveStatic(req, res, path.join(RENDERER_DIR, 'index.html'));
     }
 
     res.writeHead(404, { 'Content-Type': 'text/plain' });
@@ -1330,6 +1404,7 @@ function createHandler() {
 function startServer(opts = {}) {
   DATA_ROOT = (opts && opts.dataRoot) || DATA_ROOT;
   extEngine.init({ backendUrl: BACKEND_URL, dataRoot: DATA_ROOT, gatewayUrl: `http://127.0.0.1:${PORT}` });
+  shareSub.init({ backendUrl: BACKEND_URL });   // 分享字幕直读：从后端凭据库取盘 Cookie
   pruneRespCache().catch(() => {});   // 异步清扫：不再阻塞端口绑定前的主进程
   // 常驻场景下缓存目录持续增长：每小时清一次（unref 不阻止退出）
   setInterval(() => pruneRespCache().catch(() => {}), 3600e3).unref();

@@ -901,9 +901,12 @@ function renderSiteError(msg) {
   $('#homeGridHost').innerHTML = '';
   const host = $('#homeNotice');
   host.innerHTML = '';
+  // 连接被远端中断/超时类错误：多为网络瞬断（本机代理/TUN 开启时常见），
+  // 引擎层已自动重试仍失败才会走到这里——提示「重试可愈」而非「站点不可用」
+  const transient = /socket hang up|ECONNRESET|ETIMEDOUT|ECONNREFUSED|请求超时|time[\s-]?out/i.test(String(msg || ''));
   host.append(el('div', { class: 'site-error' },
     el('div', { class: 'se-title' }, `「${state.site.name || state.site.key}」加载失败`),
-    el('div', { class: 'se-desc' }, `${escapeHtml(msg || '未知错误')}。该站点可能暂时不可用，可尝试切换其他站点。`),
+    el('div', { class: 'se-desc' }, `${escapeHtml(msg || '未知错误')}。${transient ? '多为网络瞬断（本机代理/TUN 开启时常见），点「重试」通常即可恢复；' : ''}该站点可能暂时不可用，可尝试切换其他站点。`),
     el('div', { class: 'row' },
       el('button', { class: 'btn', onclick: () => loadSiteHome() }, '重试'),
       quickSiteBtn('dkewl', '切到独播'),

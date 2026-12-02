@@ -289,6 +289,22 @@ function lockZoom(win) {
   try { win.webContents.setZoomLimit(1, 1); } catch (e) {}
 }
 
+/** 首次显示必须抢到前台：ready-to-show 里仅 show() 在 Windows 下不保证激活
+ * （主窗仍持焦点时新窗会压在主窗后面，点卡片「播放页不弹出」即此因）。
+ * 与托盘唤回/设置唤回/focus-player 同一套路：restore + show + focus，仍未获焦再 moveTop 兜底 */
+function showRaised(win) {
+  try {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    setImmediate(() => {
+      try {
+        if (!win.isDestroyed() && !win.isFocused()) { win.moveTop(); win.focus(); }
+      } catch (e) {}
+    });
+  } catch (e) {}
+}
+
 /** 可靠唤回主窗口：托盘点击 / 重复启动 / second-instance 统一走这里 */
 function showMainWindow(reason) {
   console.log(`[SecondInstance] showMainWindow reason=${reason} hasWin=${!!mainWindow}`);
@@ -330,7 +346,7 @@ function createMainWindow() {
   }, 'main'));
 
   win.loadURL(`${BASE_URL()}/?win=main`);
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => showRaised(win));
   lockZoom(win);
   trackWindowBounds(win, 'main');
 
@@ -391,7 +407,10 @@ function createPlayerWindow(url) {
   }, 'player'));
   win.__kind = 'player';
   win.loadURL(url);
-  win.once('ready-to-show', () => win.show());
+  // 点卡片立即弹窗，不等 ready-to-show：主题底色先上屏（无白闪），
+  // 页面加载完成后自然接上「正在解析播放直链…」加载态。配合静态资源
+  // ETag/304（server.js serveStatic），二次打开内容几乎是即时的
+  showRaised(win);
   lockZoom(win);
   trackWindowBounds(win, 'player');
   win.webContents.setWindowOpenHandler(({ url: u }) => handleOpen(u, '', win));
@@ -446,7 +465,7 @@ function createSettingsWindow(anchor) {
   }, 'settings'));
   win.__kind = 'settings';
   win.loadURL(`${BASE_URL()}/settings${anchor ? `#tab=${anchor}` : ''}`);
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => showRaised(win));
   lockZoom(win);
   trackWindowBounds(win, 'settings');
   win.webContents.setWindowOpenHandler(({ url: u }) => handleOpen(u, '', win));

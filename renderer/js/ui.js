@@ -36,7 +36,12 @@ export function toast(msg, type = '', ms = 2600) {
     toastHost.id = 'toastHost';
     toastHost.setAttribute('role', 'status');
     toastHost.setAttribute('aria-live', 'polite');
-    document.body.appendChild(toastHost);
+    // 页面可用 <body data-toast-host="#stage"> 把 toast 挂进指定容器
+    // （播放器：提示对视频舞台水平居中，而非整个窗口——侧栏打开时窗口
+    // 中心会偏到画面外）
+    let mount = document.body;
+    try { mount = document.querySelector(document.body.dataset.toastHost || '') || document.body; } catch (e) {}
+    mount.appendChild(toastHost);
   }
   const t = el('div', { class: `toast ${type}` }, msg);
   t.title = '点击关闭';

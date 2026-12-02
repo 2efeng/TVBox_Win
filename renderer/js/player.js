@@ -4,7 +4,7 @@
  * 新增：弹幕引擎（自动匹配 + 手动换源）+ 截图 / 旋转
  */
 import { $, $$, el, toast, fmtTime, djb2, attachImgFade } from './ui.js';
-import { safeFetchJson, parseLines, decodePanShare, buildProxyUrl, isHlsUrl } from './spider.js';
+import { safeFetchJson, parseLines, decodePanShare, decodePanInfo, buildProxyUrl, isHlsUrl } from './spider.js';
 import * as store from './store.js';
 import { initAppearanceSync } from './appearance.js';
 import { I } from './icons.js';
@@ -61,6 +61,7 @@ const S = {
   vodId: payload && (payload.vodId || (payload.vod && payload.vod.vod_id)) || '',
   vod: payload && payload.vod || {},
   startSeek: payload && payload.startSeek || 0,
+  resumeNote: null,           // 待起播后展示的续播提示（doSelect 时作废）
   gen: 0,
   lastAutoRetryGen: -1,
   autoRetryUsed: false,
@@ -162,6 +163,21 @@ function showOsd(text) {
   osdTimer = setTimeout(() => osd.classList.add('hidden'), 1400);
 }
 
+// 舞台正中提示（续播等强场景）：toast 锚在窗口底部（压在控制条上，
+// 被感知为「不居中」），这类提示改在舞台双轴居中展示
+let centerNoteTimer = 0;
+function showCenterNote(text, ms = 2800) {
+  let box = $('#centerNote');
+  if (!box) {
+    box = el('div', { id: 'centerNote' });
+    $('#stage').appendChild(box);
+  }
+  box.textContent = text;
+  box.classList.add('show');
+  clearTimeout(centerNoteTimer);
+  centerNoteTimer = setTimeout(() => box.classList.remove('show'), ms);
+}
+
 function updateTitle() {
   const ep = S.lines[S.lineIndex] && S.lines[S.lineIndex].eps[S.epIndex];
   const name = (S.vod && S.vod.vod_name) || '播放器';
@@ -206,6 +222,7 @@ async function doSelect(startSeek) {
   clearTimeout(S.slowHintTimer);
   clearTimeout(seekHintTimer);
   seekHintShown = false;
+  S.resumeNote = null;   // 换集/换线/重播：上一集的续播提示作废
   showLoad(true, '正在解析播放直链…');
   $('#endedOverlay').classList.add('hidden');
   $('#startOverlay').classList.add('hidden');
@@ -286,6 +303,12 @@ async function doSelect(startSeek) {
 function mountStream(gen, startSeek, useHls, extSubs) {
   const proxyUrl = S.curProxyBase;
   showLoad(true, '正在加载视频流…');
+  // 外挂字幕并行预取：此前在 canplay（视频已起播）后才开拉，字幕全程落后
+  // 视频一个完整启动周期（网盘原画冷启动 30~60s）——字幕迟到被感知为「加载
+  // 慢」。解析响应此刻已含字幕地址，立即开拉，起播时通常已就绪
+  S.extSubApplied = false;
+  if (extSubs && extSubs.length) loadExternalSubTracks(extSubs, gen);
+  else prefetchShareSubtitle(gen);   // 站点没给字幕且是网盘分享集 → 直读分享内字幕
 
   const onCanPlay = () => {
     if (gen !== S.gen || S.canplayed) return;
@@ -314,6 +337,8 @@ function mountStream(gen, startSeek, useHls, extSubs) {
         try { video.currentTime = Math.min(startSeek, Math.max(0, (video.duration || 1e9) - 5)); } catch (e) {}
       }, { once: true });
     }
+    // 续播提示在真正起播时才展示（提前弹会被加载罩层盖住、且 toast 贴底不显眼）
+    if (S.resumeNote) { showCenterNote(S.resumeNote); S.resumeNote = null; }
     applyRate();
     video.play().then(() => {
       $('#startOverlay').classList.add('hidden');
@@ -332,11 +357,11 @@ function mountStream(gen, startSeek, useHls, extSubs) {
       });
       store.broadcast('history-updated', {});
     }
-    restoreRememberedSub();
+    // 预取字幕已挂上时不再叠记忆字幕（外挂按集匹配，比按影片粒度的记忆更准）
+    if (!S.extSubApplied) restoreRememberedSub();
     saveProgress();
     fetchMediaTracks();
     loadDanmuForCurrent();
-    if (extSubs && extSubs.length) loadExternalSubTracks(extSubs);
     // 播放中出错监听必须同步注册（canplay 后初始 once 监听已消耗，缺失会导致中途出错静默黑屏）
     video.addEventListener('error', () => {
       if (gen === S.gen && S.canplayed) {
@@ -955,6 +980,7 @@ function clearSubTracks() {
     try { if (t.src && t.src.startsWith('blob:')) URL.revokeObjectURL(t.src); } catch (e) {}
     t.remove();
   }
+  clearEmbeddedTextTrack();   // 渐进挂载的 JS TextTrack 不在 DOM 里，单独清
 }
 
 function applySubtitle(name, subText) {
@@ -990,27 +1016,145 @@ async function loadSubFromText(name, buf) {
   applySubtitle(name, text);
 }
 
-async function loadSubFromUrl(url, name) {
+async function loadSubFromUrl(url, name, opts = {}) {
+  const { gen, quiet } = opts;
   try {
-    const proxied = `/api/stream?url=${encodeURIComponent(url)}`;
-    const res = await fetch(proxied);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const buf = await res.arrayBuffer();
+    // 字幕 CDN 常校验 Referer/Cookie/UA（网盘外链尤甚）：必须与视频流一致带
+    // S.curHeader——缺了会 403/挂起，串行队列被单个死链拖死。
+    // 分享字幕直读（/api/subtitle/share）返回的已是本网关代理地址，直接用
+    const proxied = url.startsWith('/api/')
+      ? url
+      : `/api/stream?url=${encodeURIComponent(url)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader || {}))}`;
+    // 死链封顶 20s：此前 fetch 无超时，首条挂链会把整条串行队列无限拖住
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    let buf;
+    try {
+      const res = await fetch(proxied, { signal: ctl.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      buf = await res.arrayBuffer();
+    } finally { clearTimeout(timer); }
+    if (gen != null && gen !== S.gen) return false;   // 下载期间已换集/换线：丢弃
     await loadSubFromText(name || '网络字幕', buf);
     renderSubMenu();
     return true;
   } catch (e) {
-    toast(`字幕加载失败：${e.message || e}`, 'err');
+    const msg = e.name === 'AbortError' ? '超时(20s)' : String(e.message || e);
+    logDiag({ event: 'sub_fail', url: String(url).slice(0, 200), msg, ...playDiagContext() });
+    if (!quiet) toast(`字幕加载失败：${msg}`, 'err');
     return false;
   }
 }
 
-async function loadExternalSubTracks(subs) {
+async function loadExternalSubTracks(subs, gen) {
   // 串行加载、首条成功即挂载（原并发下"最终显示哪条"取决于网络完成顺序）
   const list = (subs || []).slice(0, 4);
   for (let i = 0; i < list.length; i++) {
-    const ok = await loadSubFromUrl(list[i].url, list[i].name || `外挂字幕${i + 1}`);
-    if (ok) return;
+    if (gen != null && gen !== S.gen) return;   // 换集/换线：本集字幕整体作废
+    const ok = await loadSubFromUrl(list[i].url, list[i].name || `外挂字幕${i + 1}`, { gen, quiet: true });
+    if (ok) { S.extSubApplied = true; return; }
+  }
+  if (gen != null && gen === S.gen && list.length) {
+    toast('外挂字幕全部加载失败（详情见播放诊断日志），可手动打开本地字幕', 'err', 4000);
+  }
+}
+
+// 网盘分享内置字幕直读：站点 play 不带 subs 且选集 id 是盘搜/语料分享格式时，
+// 网关去分享目录找同名字幕（转存→直链），命中则并入预取队列自动挂载。
+// 失败静默（详情落诊断日志）——没有字幕是常态，不能打扰起播
+async function prefetchShareSubtitle(gen) {
+  const ep = currentEp();
+  const pan = ep && ep.id ? decodePanInfo(ep.id) : null;
+  if (!pan) { await prefetchOnlineSubtitle(gen); return; }   // 非分享集：直接在线兜底
+  const q = new URLSearchParams({
+    provider: pan.provider, shareId: pan.shareId, fid: pan.fid || '',
+    subFid: pan.subFid || '', subToken: pan.subToken || '', stoken: pan.stoken || '',
+    name: (ep && ep.name) || ''
+  });
+  try {
+    const out = await safeFetchJson(`/api/subtitle/share?${q}`, null, 95000);
+    if (gen !== S.gen) return;
+    const subs = (out && out.subs) || [];
+    if (!(out && out.cached) && out && out.error) {
+      logDiag({ event: 'share_sub_miss', provider: pan.provider, msg: String(out.error).slice(0, 160), ...playDiagContext() });
+    }
+    if (subs.length) {
+      await loadExternalSubTracks(subs, gen);
+    } else {
+      await prefetchOnlineSubtitle(gen);   // 分享没字幕 → 在线兜底（不受网盘链路限制）
+    }
+  } catch (e) {
+    logDiag({ event: 'share_sub_miss', provider: pan.provider, msg: e.name === 'AbortError' ? '超时(95s)' : String(e.message || e).slice(0, 160), ...playDiagContext() });
+  }
+}
+
+// 在线字幕源兜底（share 未命中后自动链上）：subtitlecat 按标题/集号匹配英文 srt →
+// 网关逐句机翻中文（NDJSON 渐进，与内嵌提取同一套挂载/记忆机制）。静默成功，
+// 失败只落 online_sub_miss 诊断日志。优先级：站点/分享/记忆/提取中的字幕都不让位。
+async function prefetchOnlineSubtitle(gen) {
+  const ep = currentEp();
+  if (!ep || !ep.name) return;
+  try { if (localStorage.getItem(subMemoryKey())) return; } catch (e) {}   // 已有完整记忆：不再折腾
+  const q = new URLSearchParams({ title: (S.vod && S.vod.vod_name) || '', ep: ep.name || '' });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 180000);   // 搜索+下载+翻译全程 3min 封顶
+  const state = { list: [], seen: new Set() };
+  let mounted = false, doneName = null;
+  try {
+    const res = await fetch(`/api/subtitle/online?${q}`, { signal: ctl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      if (gen !== S.gen) { ctl.abort(); return; }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let msg;
+        try { msg = JSON.parse(line); } catch (e) { continue; }
+        if (msg.type === 'blocks') {
+          // 首批到达时才挂轨（此刻再查一次优先级：别的字幕已上就丢弃在线结果）
+          if (!mounted) {
+            if (S.extSubApplied || S.subExtracting || gen !== S.gen) { ctl.abort(); return; }
+            try { if (localStorage.getItem(subMemoryKey())) { ctl.abort(); return; } } catch (e) {}
+            clearSubTracks();
+            try { embeddedTextTrack = video.addTextTrack('subtitles', '在线字幕', 'zh-CN'); } catch (e) {}
+            if (!embeddedTextTrack) { ctl.abort(); return; }
+            embeddedTextTrack.mode = 'showing';
+            S.subExtracting = true;   // 让位机制同样生效：记忆字幕不覆盖在线轨
+            mounted = true;
+          }
+          addEmbeddedCues(state, 'embedded', msg.blocks);
+        } else if (msg.type === 'done') doneName = msg;
+        else if (msg.type === 'error') throw new Error(msg.error);
+      }
+    }
+    clearTimeout(timer);
+    if (gen !== S.gen) return;
+    if (!state.list.length) throw new Error('在线源无可用字幕');
+    // 完整字幕转正记忆：连播/重进秒挂；回看任意位置都有
+    doneName = doneName || {};
+    const name = doneName.name || '在线 · 中文';
+    updateSubBtn('external', name);
+    saveEmbeddedMemory(name, state.list);
+    logDiag({ event: 'online_sub_hit', cues: state.list.length, ...playDiagContext() });
+    renderSubMenu();
+  } catch (e) {
+    if (state.list.length && mounted) {
+      // 部分已挂载：保留展示（完整度由日志说话），不写记忆
+      logDiag({ event: 'online_sub_partial', cues: state.list.length, msg: String(e.message || e).slice(0, 160), ...playDiagContext() });
+    } else {
+      logDiag({ event: 'online_sub_miss', msg: e.name === 'AbortError' ? '超时(3min)' : String(e.message || e).slice(0, 160), ...playDiagContext() });
+    }
+  } finally {
+    clearTimeout(timer);
+    if (gen === S.gen) S.subExtracting = false;
   }
 }
 
@@ -1042,6 +1186,7 @@ stage.addEventListener('drop', async (e) => {
 let subVttMemo = new Map();
 function restoreRememberedSub() {
   if (!S.siteKey || !S.vodId) return;
+  if (S.subExtracting) return;   // 渐进提取进行中：记忆字幕不得清掉提取轨
   try {
     const key = subMemoryKey();
     const raw = localStorage.getItem(key);
@@ -1111,13 +1256,17 @@ function renderSubMenu() {
     el('span', { style: { cursor: 'pointer' }, onclick: () => { clearSubTracks(); updateSubBtn('none'); try { localStorage.removeItem(subMemoryKey()); } catch (e) {} subVttMemo.delete(subMemoryKey()); renderSubMenu(); } }, '关闭字幕')));
   // 内嵌轨
   if (S.embeddedSubs.length) {
-    menu.append(el('div', { class: 'cm-note' }, `内嵌字幕轨 ${S.embeddedSubs.length} 条（点击提取并加载）`));
+    const allGraphic = S.embeddedSubs.every((t) => t.isText === false);
+    menu.append(el('div', { class: 'cm-note' }, allGraphic
+      ? `内嵌字幕轨 ${S.embeddedSubs.length} 条均为图形字幕（位图，无法转文本）——推荐用外挂/分享字幕`
+      : `内嵌字幕轨 ${S.embeddedSubs.length} 条（点击提取并加载）`));
     for (const t of S.embeddedSubs.slice(0, 6)) {
+      const graphic = t.isText === false;
       menu.append(el('div', {
         class: 'cm-item',
         onclick: () => extractEmbeddedSubtitle(t)
-      }, el('span', { class: 'grow' }, `${t.name || t.title || t.lang || '轨道 ' + t.trackId}`),
-        el('span', { class: 'muted', style: { fontSize: '11px' } }, t.codec || '')));
+      }, el('span', { class: 'grow' }, `${t.name || t.title || t.lang || '轨道 ' + t.trackId}${graphic ? '（图形·不可提取）' : ''}`),
+        el('span', { class: 'muted', style: { fontSize: '11px' } }, t.codec || t.lang || '')));
     }
     menu.append(el('div', { class: 'cm-sep' }));
   }
@@ -1134,27 +1283,127 @@ function renderSubMenu() {
   } }, '⬇ 从 URL 加载'));
 }
 
+// ===== 内嵌字幕渐进挂载：提取是分钟级（多 GB 全文件流式扫描），但字幕不必等扫完——
+// 网关把解析出的字幕块按 NDJSON 流式推送，这里用 TextTrack.addCue 即到即挂
+// （VTTCue 可运行时插入），扫到哪显示到哪：体感从「等好几分钟」变「几秒出字幕」
+let embeddedTextTrack = null;
+function clearEmbeddedTextTrack() {
+  if (!embeddedTextTrack) return;
+  try { embeddedTextTrack.mode = 'disabled'; video.removeTextTrack(embeddedTextTrack); } catch (e) {}
+  embeddedTextTrack = null;
+}
+function addEmbeddedCues(state, trackRef, blocks) {
+  for (const b of blocks) {
+    const key = b.ms + '|' + b.text;
+    if (state.seen.has(key)) continue;   // 重叠窗口/重复推送去重
+    state.seen.add(key);
+    const start = Math.max(0, b.ms) / 1000;
+    let cue;
+    try { cue = new VTTCue(start, start + 5, String(b.text).replace(/\r/g, '')); } catch (e) { continue; }
+    state.list.push(cue);
+    const liveTrack = trackRef === 'embedded' ? embeddedTextTrack : trackRef;
+    if (!liveTrack) continue;
+    try { liveTrack.addCue(cue); } catch (e) { continue; }
+  }
+  // 相邻修正（窗口乱序到达，全量重排最稳）：prev.end 收紧到 next.start，避免重叠双显
+  state.list.sort((a, b) => a.startTime - b.startTime);
+  for (let i = 1; i < state.list.length; i++) {
+    const prev = state.list[i - 1], cur = state.list[i];
+    if (prev.endTime > cur.startTime) {
+      try { prev.endTime = Math.max(prev.startTime + 0.3, cur.startTime); } catch (e) {}
+    }
+  }
+}
+// 完成/中断后把已扫到的字幕转正为记忆字幕（与外挂同一套 key）：连播/重进秒挂
+function saveEmbeddedMemory(name, cueList) {
+  const sorted = [...cueList].sort((a, b) => a.startTime - b.startTime);
+  const out = ['WEBVTT', ''];
+  for (let i = 0; i < sorted.length; i++) {
+    const s = sorted[i].startTime;
+    const nextS = i + 1 < sorted.length ? sorted[i + 1].startTime : s + 4;
+    const e = Math.min(nextS, s + 10, Math.max(0.5, sorted[i].endTime));
+    out.push(`${fmtVttTime(s)} --> ${fmtVttTime(e)}`, sorted[i].text, '');
+  }
+  const vtt = out.join('\n');
+  if (vtt.length < 400e3 && S.siteKey && S.vodId) {
+    try {
+      localStorage.setItem(subMemoryKey(), JSON.stringify({ name, vtt }));
+      subVttMemo.set(subMemoryKey(), { name, vtt });
+    } catch (e) {}
+  }
+}
+
 async function extractEmbeddedSubtitle(track) {
   const raw = currentRawUrl();
   if (!raw) return;
-  const isMkv = /matroska|mkv/i.test(S.mediaContainer || '');
-  toast(isMkv ? '正在提取内嵌字幕…需流式扫描全片（可长达十几分钟），请勿关闭' : '正在提取内嵌字幕…约需 1-3 分钟，请稍候', '', 8000);
-  // 周期安抚提示：提取期间每 75s 提醒一次仍在进行（4.9GB 实测约 10.6 分钟）
-  const reassure = setInterval(() => {
-    toast(isMkv ? '仍在提取字幕（全片扫描中）…完成后自动挂载' : '仍在提取字幕（转码样本拉取中）…完成后自动挂载', '', 6000);
-  }, 75000);
+  const gen = S.gen;
+  // 静默开始：字幕上来本身就是反馈，只在出错时提示。
+  // 整轨清理（含记忆字幕的 blob track）：手动点提取 = 明确要用提取结果，防双显
+  clearSubTracks();
+  try { embeddedTextTrack = video.addTextTrack('subtitles', `内嵌字幕${track.lang ? ' · ' + track.lang : ''}`, track.lang || ''); } catch (e) {}
+  if (!embeddedTextTrack) { toast('无法创建字幕轨', 'err'); return; }
+  embeddedTextTrack.mode = 'showing';
+  S.subExtracting = true;   // canplay 的记忆字幕挂载让位（否则 restoreRememberedSub 会清掉本轨）
+  const state = { list: [], seen: new Set() };
+  const ctl = new AbortController();
+  // 提取器截止 20 分钟：客户端超时留到 25 分钟，避免渲染层先放弃
+  const timer = setTimeout(() => ctl.abort(), 1500000);
   try {
     const u = `/api/subtitle/embed?url=${encodeURIComponent(raw)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader))}&track=${track.trackId}`;
-    // 提取器截止 20 分钟：客户端超时留到 25 分钟，避免渲染层先放弃
-    const out = await safeFetchJson(u, null, 1500000);
-    if (out && out.text) {
-      applySubtitle(`内嵌 · ${out.name || track.name || '轨道'}`, out.text);
-      renderSubMenu();
-    } else {
-      toast(`提取失败：${(out && out.error) || '未知错误'}`, 'err', 4000);
+    const res = await fetch(u, { signal: ctl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('ndjson')) {
+      // 兜底：老格式（一次性 JSON）
+      const out = await res.json();
+      clearTimeout(timer);
+      if (out && out.text) { applySubtitle(`内嵌 · ${out.name || track.name || '轨道'}`, out.text); renderSubMenu(); }
+      else toast(`提取失败：${(out && out.error) || '未知错误'}`, 'err', 4000);
+      return;
     }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '', doneMsg = null;
+    for (;;) {
+      if (gen !== S.gen) { ctl.abort(); return; }   // 换集/换线：静默放弃
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let msg;
+        try { msg = JSON.parse(line); } catch (e) { continue; }
+        if (msg.type === 'blocks') addEmbeddedCues(state, 'embedded', msg.blocks);
+        else if (msg.type === 'done') doneMsg = msg;
+        else if (msg.type === 'error') throw new Error(msg.error);
+      }
+    }
+    clearTimeout(timer);
+    if (gen !== S.gen) return;
+    if (!state.list.length) { toast('提取完成但没有可显示的字幕内容', 'err', 4000); return; }
+    const name = `内嵌 · ${(doneMsg && doneMsg.name) || track.name || '轨道'}`;
+    updateSubBtn('external', name);
+    saveEmbeddedMemory(name, state.list);
+    showOsd(`字幕：${name}`);
+    renderSubMenu();
   } catch (e) {
-    toast(`提取失败：${e.message || e}`, 'err');
+    clearTimeout(timer);
+    if (gen !== S.gen) return;
+    // 失败必落诊断日志（含轨号/编码/直链），用户回报时能直接定位
+    logDiag({ event: 'sub_extract_fail', track: track.trackId, codec: track.codec || '', partial: state.list.length, msg: e.name === 'AbortError' ? '超时(25min)' : String(e.message || e).slice(0, 200), ...playDiagContext() });
+    if (state.list.length) {
+      // 中断但已有部分字幕：保留已挂载内容继续可看
+      toast(`提取中断（已挂载 ${state.list.length} 条，先看已扫到的部分）：${e.message || e}`, 'err', 6000);
+      // 部分覆盖写入记忆会让下次播放的未覆盖区间永远无字幕且不会重新提取
+      updateSubBtn('external', `内嵌 · ${track.name || '轨道'}（部分）`);
+    } else {
+      toast(`提取失败：${e.message || e}`, 'err');
+    }
+  } finally {
+    if (gen === S.gen) S.subExtracting = false;
   }
 }
 
@@ -1868,11 +2117,22 @@ async function bootstrap() {  window.__bootDone = true;
         // payload.resume 不经校验（与本地历史不同）：源刷新后线路/集数可能
         // 对不上，直接 selectEp 会命中守卫提前 return，播放器死在加载占位
         // ——校验失败回落第一集，保证永远能开播
+        // 续播点两个字段都认：主窗构造的载荷带 startSeek（app.js
+        // openPlayerForVod/resumeFromHistory），本地历史带 currentTime——
+        // 只读 currentTime 会恒取 undefined，提示恒显「0:00」且从头播
+        const seek = Math.floor(resume.startSeek ?? resume.currentTime ?? 0) || 0;
         const ei = resume.epIndex || 0;
         if (S.lines[li] && S.lines[li].eps[ei]) {
           S.lineIndex = li; S.epIndex = ei;
-          toast(`已从上次位置继续（${fmtTime(resume.currentTime)}）`, 'ok');
-          selectEp(S.lineIndex, S.epIndex, resume.currentTime || 0, false);
+          if (seek > 5) {
+            // 与本地历史同一阈值：位置过小视同从头播，不再弹「（0:00）」
+            // 先 selectEp（doSelect 同步前缀会清 S.resumeNote），再暂存提示，
+            // 真正起播时才在舞台正中展示（提前弹会被加载罩层盖住）
+            selectEp(S.lineIndex, S.epIndex, seek, false);
+            S.resumeNote = `已从上次位置继续（${fmtTime(seek)}）`;
+          } else {
+            selectEp(S.lineIndex, S.epIndex, 0, false);
+          }
         } else {
           selectEp(0, 0, 0, false);
         }

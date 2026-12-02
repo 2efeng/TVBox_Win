@@ -81,6 +81,29 @@ export function decodePanShare(epId) {
   } catch (e) { return null; }
 }
 
+/**
+ * 网盘选集 id 解出分享信息（用于分享内置字幕直读 /api/subtitle/share）。
+ * 支持两种站端格式：
+ *   - base64 JSON {providerId:'quark', shareId, fileId, playToken,...}（盘搜/推送链）
+ *   - 语料星号格式 shareId*stoken*fid*shareFidToken*subFid*subShareFidToken
+ * 返回 {provider, shareId, fid, stoken, subFid, subToken} 或 null
+ */
+export function decodePanInfo(epId) {
+  const raw = String(epId || '');
+  try {
+    const json = JSON.parse(decodeURIComponent(escape(atob(raw))));
+    const p = String(json.providerId || json.provider || '').toLowerCase();
+    if ((p === 'quark' || p === 'uc') && json.shareId) {
+      return { provider: p, shareId: String(json.shareId), fid: String(json.fileId || json.fid || ''), stoken: '', subFid: '', subToken: '' };
+    }
+  } catch (e) { /* 非盘搜 id，继续试星号格式 */ }
+  const parts = raw.split('*');
+  if (parts.length >= 5 && /^[0-9a-f]{8,}$/i.test(parts[0])) {
+    return { provider: 'quark', shareId: parts[0], fid: parts[2] || '', stoken: parts[1] || '', subFid: parts[4] || '', subToken: parts[5] || '' };
+  }
+  return null;
+}
+
 export function buildProxyUrl(rawUrl, header, extraParams = '') {
   const headers = encodeURIComponent(JSON.stringify(header || {}));
   const sep = rawUrl.includes('?') ? '&' : '?';
