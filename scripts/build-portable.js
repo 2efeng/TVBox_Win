@@ -1,7 +1,7 @@
 /**
  * 便携版瘦身构建：剔除 data/**（38MB 的 115 预置库）后构建 portable，
  * 构建完恢复 package.json。安装版（nsis）始终带全量文件。
- * 用法：node scripts/build-portable.js
+ * 用法：node scripts/build-portable.js [透传给 electron-builder 的额外参数，如 --publish always]
  */
 const { execSync } = require('child_process');
 const fs = require('fs');
@@ -13,7 +13,8 @@ const full = pkg.build.files;
 pkg.build.files = full.filter(f => f !== 'data/**');
 try {
   fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
-  execSync('npx electron-builder --win portable --x64', {
+  const extraArgs = process.argv.slice(2).join(' ');
+  execSync(`npx electron-builder --win portable --x64 ${extraArgs}`.trim(), {
     stdio: 'inherit',
     cwd: require('path').join(__dirname, '..'),
     env: {

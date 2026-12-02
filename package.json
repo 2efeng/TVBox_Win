@@ -1,14 +1,15 @@
 {
   "name": "tvbox-win",
   "productName": "TVBox Win",
-  "version": "1.5.71",
+  "version": "1.5.72",
   "description": "TVBox 影视聚合 Windows 桌面版（Electron 内嵌双引擎服务，独立 exe 单文件运行）",
   "main": "main/main.js",
   "author": "TVBox Win",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win nsis --x64 && node scripts/build-portable.js"
+    "dist": "electron-builder --win nsis --x64 && node scripts/build-portable.js",
+    "release": "electron-builder --win nsis --x64 --publish always && node scripts/build-portable.js --publish always"
   },
   "devDependencies": {
     "electron": "^45.2.1",
@@ -38,6 +39,12 @@
       "tools/**"
     ],
     "compression": "maximum",
+    "publish": {
+      "provider": "github",
+      "owner": "2efeng",
+      "repo": "TVBox_Win_Release",
+      "releaseType": "release"
+    },
     "win": {
       "target": [
         {
@@ -71,5 +78,8 @@
     "portable": {
       "artifactName": "TVBoxWin-Portable.exe"
     }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

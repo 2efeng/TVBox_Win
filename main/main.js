@@ -7,6 +7,7 @@ const { app, BrowserWindow, Tray, Menu, shell, ipcMain, nativeImage, dialog } = 
 const path = require('path');
 const fs = require('fs');
 const { getServerInfo } = require('./server');
+const updater = require('./updater');
 
 const APP_NAME = 'TVBox Win';
 const BASE_URL = () => `http://127.0.0.1:${getServerInfo().port}`;
@@ -524,6 +525,13 @@ function createTray() {
     const menu = Menu.buildFromTemplate([
       { label: '显示主窗口', click: () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } } },
       { label: '设置中心', click: () => createSettingsWindow() },
+      { label: '检查更新', click: async () => {
+        const s = await updater.check(false);
+        if (s.status === 'none' && typeof tray.displayBalloon === 'function') {
+          tray.displayBalloon({ title: 'TVBox Win', content: `已是最新版本（v${app.getVersion()}）`, iconType: 'info' });
+        }
+        // 发现新版本/下载完成时由 updater 自行气泡提示，无需在此重复
+      } },
       { type: 'separator' },
       { label: '打开数据目录', click: () => {
         try { shell.openPath(dataRoot()); } catch (e) {}
@@ -537,8 +545,7 @@ function createTray() {
     ]);
     tray.setContextMenu(menu);
     tray.on('click', () => showMainWindow('tray-click'));
-    tray.on('double-click', () => showMainWindow('tray-double-click'));
-  } catch (e) {
+    tray.on('double-click', () => showMainWindow('tray-double-click'));  } catch (e) {
     console.error('[Main] tray failed:', e.message);
   }
 }
@@ -659,6 +666,7 @@ app.whenReady().then(async () => {
 
   mainWindow = createMainWindow();
   createTray();
+  updater.init({ getTray: () => tray, log: logLine });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow();

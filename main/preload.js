@@ -18,5 +18,10 @@ contextBridge.exposeInMainWorld('tvboxNative', {
   quit: () => ipcRenderer.invoke('app:quit'),
   focusPlayer: () => ipcRenderer.invoke('app:focus-player'),
   getPlayerCount: () => ipcRenderer.invoke('app:player-count'),
-  onPlayerWindows: (cb) => ipcRenderer.on('player-windows', (e, n) => cb(n))
+  onPlayerWindows: (cb) => ipcRenderer.on('player-windows', (e, n) => cb(n)),
+  // 自动更新（GitHub Releases）：状态推送 + 手动检查 / 重启安装
+  updateGetState: () => ipcRenderer.invoke('app:update-state'),
+  updateCheck: () => ipcRenderer.invoke('app:update-check'),
+  updateInstall: () => ipcRenderer.invoke('app:update-install'),
+  onUpdateState: (cb) => ipcRenderer.on('app:update-state', (e, s) => cb(s))
 });

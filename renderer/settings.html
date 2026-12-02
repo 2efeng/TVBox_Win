@@ -175,16 +175,34 @@
       </div>
       <div class="card">
         <div class="card-head"><h3>版本更新</h3></div>
-        <div class="tip">配置更新源地址后可自动检查新版本（JSON 格式：<code>{"version":"1.5.0","url":"下载页或直链","notes":"更新说明"}</code>）。未配置时仅支持手动检查。</div>
+        <div class="tip">安装版通过 GitHub Releases 自动更新：发现新版本后后台静默下载，退出应用时自动安装；可手动检查，也可下载完成后立即重启安装。</div>
         <div class="setting-row">
-          <span>更新源地址</span>
+          <span>当前版本</span>
           <div class="grow"></div>
-          <input class="input grow" id="updateFeedUrl" placeholder="https://…/latest.json（留空关闭自动检查）" style="max-width:420px">
+          <span class="muted" id="curVersion">…</span>
+        </div>
+        <div class="setting-row" id="autoUpdateRow">
+          <span id="autoStatus" class="muted">自动更新</span>
+          <div class="grow"></div>
+          <button class="btn" id="btnAutoCheck">检查更新</button>
+          <button class="btn primary hidden" id="btnInstallUpdate">重启安装</button>
+        </div>
+        <div class="setting-row hidden" id="updateProgressRow">
+          <div class="grow" style="background:rgba(128,128,128,.18);border-radius:6px;height:10px;overflow:hidden">
+            <div id="updateProgress" style="width:0%;height:100%;background:var(--accent,#4a9eff);transition:width .3s"></div>
+          </div>
+          <span class="muted" id="updatePercent" style="margin-left:10px;min-width:44px;text-align:right">0%</span>
+        </div>
+        <div class="tip" style="margin-top:6px">绿色版（便携版）不支持自动更新，可配置备用更新源检查新版本（JSON：<code>{"version":"1.5.0","url":"下载页","notes":"说明"}</code>）。</div>
+        <div class="setting-row">
+          <span>备用更新源</span>
+          <div class="grow"></div>
+          <input class="input grow" id="updateFeedUrl" placeholder="https://…/latest.json（留空关闭）" style="max-width:420px">
         </div>
         <div class="setting-row">
           <span id="updateStatus" class="muted"></span>
           <div class="grow"></div>
-          <button class="btn" id="btnCheckUpdate">检查更新</button>
+          <button class="btn" id="btnCheckUpdate">备用检查</button>
           <button class="btn primary hidden" id="btnOpenDownload">前往下载</button>
         </div>
       </div>
