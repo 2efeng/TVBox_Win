@@ -1,6 +1,6 @@
 /**
  * TVBox Win — 自动更新（electron-updater + GitHub Releases）
- * 发布仓库：2efeng/TVBox_Win_Release（源码私库与发布分离，客户端无需 token）
+ * 发布位置：本仓库（已公开）的 Releases，客户端无需 token
  * 生效条件：打包版 NSIS 安装版；开发模式与 portable（绿色版）自动降级为 unsupported，
  *           由设置页回退到「备用更新源 JSON」手动检查。
  * 策略：发现新版本 → 后台静默下载 → 退出时自动安装（autoInstallOnAppQuit），

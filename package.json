@@ -42,7 +42,7 @@
     "publish": {
       "provider": "github",
       "owner": "2efeng",
-      "repo": "TVBox_Win_Release",
+      "repo": "TVBox_Win",
       "releaseType": "release"
     },
     "win": {

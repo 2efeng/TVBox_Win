@@ -75,8 +75,8 @@ TVBox_Web 的原生 Windows 桌面版本。基于 **Electron** 封装，内嵌�
 
 ### 发版与自动更新
 应用内置自动更新（electron-updater + GitHub Releases）：
-- **发布仓库**：[2efeng/TVBox_Win_Release](https://github.com/2efeng/TVBox_Win_Release)（公开；源码私库与发布分离，客户端无需任何 token）
-- **发版命令**：改好代码 → `npm version patch`（升版本号）→ 设置 `GH_TOKEN` 环境变量（需该账号 repo 权限）→ `npm run release`
+- **发布位置**：本仓库（已公开）[2efeng/TVBox_Win](https://github.com/2efeng/TVBox_Win) 的 [Releases](https://github.com/2efeng/TVBox_Win/releases/latest)，客户端无需任何 token
+- **发版命令**：改好代码 → `npm version patch`（升版本号）→ 设置 `GH_TOKEN` 环境变量（需该账号 repo 权限）→ `npm run release` → `git push`
 - **产物**：`TVBoxWin-Setup.exe`（安装版）+ `TVBoxWin-Portable.exe`（绿色版）+ `latest.yml`（版本清单）自动上传到 GitHub Release
 - **客户端行为**：安装版启动 30 秒后静默检查更新，发现新版本后台下载（托盘气泡提示），**退出应用时自动安装**；设置中心 →「版本更新」可手动检查/立即重启安装
 - **绿色版不支持自更新**，设置页自动回退「备用更新源 JSON」手动检查通道
