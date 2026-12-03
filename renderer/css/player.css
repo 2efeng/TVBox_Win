@@ -144,6 +144,14 @@ body { background: var(--bg-1); }
   border-radius: 3px;
   width: 0;
 }
+/* 暂停预取段：网关后台代拉的前沿（叠在已缓冲区段之后、已播之前）
+   left/width 由 player.js 按预取字节数换算秒数写入 */
+.pg-prefetch {
+  position: absolute; left: 0; top: 0; bottom: 0;
+  background: rgba(45, 212, 191, 0.38);
+  border-radius: 3px;
+  width: 0;
+}
 .pg-played {
   position: absolute; left: 0; top: 0; bottom: 0;
   background: var(--accent);

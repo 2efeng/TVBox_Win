@@ -742,6 +742,7 @@ async function loadSiteHome(retried) {
     if (data.error) throw new Error(data.error);
     state.classes = data.class || [];
     state.filters = data.filters || {};
+    state._siteErrStreak = null;   // 加载成功：连败计数清零，下次失败重新起算
     renderCategoryBar();
     renderFilterPanel();
     renderVideoCards(data.list || [], $('#homeGridHost'), true);
@@ -756,7 +757,7 @@ async function loadSiteHome(retried) {
       return;
     }
     // 源站上游超时/网络类错误 → 自动重试一次（drpy 源首次冷连接常见）
-    if (!retried && /超时|timeout|network|ENOTFOUND|ECONN|EAI_AGAIN|fetch failed/i.test(msg)) {
+    if (!retried && /超时|timeout|network|ENOTFOUND|ECONN|EAI_AGAIN|fetch failed|socket hang up/i.test(msg)) {
       const host = $('#homeGridHost');
       host.innerHTML = '';
       host.append(el('div', { class: 'detail-loading' },
@@ -857,6 +858,7 @@ async function loadCategory(tid, tidName, extend, append = false) {
     const data = await spiderCall(state.site, 'category', body, state.config.sourceUrl, 45000);
     if (gen !== state.siteLoadGen) return;
     state.pagecount = data.pagecount || 1;
+    state._siteErrStreak = null;   // 加载成功：连败计数清零，下次失败重新起算
     if (!append) {
       $('#homeGridHost').innerHTML = '';
       renderVideoCards(data.list || [], $('#homeGridHost'), true);
@@ -902,11 +904,23 @@ function renderSiteError(msg) {
   const host = $('#homeNotice');
   host.innerHTML = '';
   // 连接被远端中断/超时类错误：多为网络瞬断（本机代理/TUN 开启时常见），
-  // 引擎层已自动重试仍失败才会走到这里——提示「重试可愈」而非「站点不可用」
+  // 引擎层已自动重试仍失败才会走到这里——提示「重试可愈」而非「站点不可用」。
+  // 同站点同错误连续失败 ≥2 次（手动重试过仍失败）→ 升级为出口过滤指引：
+  // 这类站点按 IP 过滤非家宽出口（实测玩偶系 333291/666291/muoua 全家），
+  // TUN 把非 CN 域名连同真实 IP 连接一起路由进境外节点，任何重试都无效，
+  // 只有代理侧按域名 DIRECT 直连（家宽出口）或关 TUN 才能恢复
   const transient = /socket hang up|ECONNRESET|ETIMEDOUT|ECONNREFUSED|请求超时|time[\s-]?out/i.test(String(msg || ''));
+  const sk = state.site && state.site.key;
+  const st = state._siteErrStreak || (state._siteErrStreak = {});
+  if (st.key === sk && st.msg === msg) st.count++; else Object.assign(st, { key: sk, msg, count: 1 });
+  const persistent = transient && st.count >= 2;
+  const hint = !transient ? ''
+    : persistent
+      ? '连接被对方接受后立即断开，已自动+手动多次重试仍失败——这不是站点挂了，而是本机代理/TUN 把该站点路由到了境外节点，站点拒绝非家宽出口。请在 Clash 中为该站点的域名添加直连规则（如 DOMAIN-SUFFIX,域名,DIRECT，置于规则列表靠前位置），或临时关闭 TUN 模式后重试；'
+      : '多为网络瞬断（本机代理/TUN 开启时常见），点「重试」通常即可恢复；';
   host.append(el('div', { class: 'site-error' },
     el('div', { class: 'se-title' }, `「${state.site.name || state.site.key}」加载失败`),
-    el('div', { class: 'se-desc' }, `${escapeHtml(msg || '未知错误')}。${transient ? '多为网络瞬断（本机代理/TUN 开启时常见），点「重试」通常即可恢复；' : ''}该站点可能暂时不可用，可尝试切换其他站点。`),
+    el('div', { class: 'se-desc' }, `${escapeHtml(msg || '未知错误')}。${hint}该站点可能暂时不可用，可尝试切换其他站点。`),
     el('div', { class: 'row' },
       el('button', { class: 'btn', onclick: () => loadSiteHome() }, '重试'),
       quickSiteBtn('dkewl', '切到独播'),

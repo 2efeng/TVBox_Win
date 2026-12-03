@@ -4,6 +4,7 @@
  *
  * 路由总览：
  *   /api/stream            流代理（Range / 302 跟随 / M3U8 重写 / audio_track 音轨二进制改写）
+ *   /api/stream/prefetch/* 暂停预取控制（start/status/cap/stop：播放器暂停时网关代拉流入缓存，续播/拖动本地秒出）
  *   /api/media_tracks      MP4/MKV/HLS 音轨与字幕嗅探
  *   /api/subtitle/embed    MKV / MP4 内嵌文字字幕轨提取
  *   /api/subtitle/share    网盘分享内置字幕直读（枚举分享→转存→下载直链）
@@ -73,7 +74,10 @@ const BACKEND_PREFIXES = [
 ];
 
 // ===================== 流代理 =====================
-function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth = 0) {
+// cacheKey：暂停预取缓存键（原始目标 URL）。上游 302 后递归调用必须透传，
+// 否则重定向型直链（网盘 CDN 签名地址）预取写入与播放命中的键会对不上
+function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth = 0, cacheKey = null) {
+  cacheKey = cacheKey || targetUrl;
   let headers = {};
   if (customHeadersStr) {
     try {
@@ -83,6 +87,15 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
   }
   if (req.headers.range) headers['range'] = req.headers.range;
   if (!headers['user-agent']) headers['user-agent'] = req.headers['user-agent'] || 'Mozilla/5.0';
+
+  // ---- 暂停预取命中：Range 起点已囤进 directStreamCache → 本地 206 直出 ----
+  // （后端推流路径不走这里——rawBackendStream 有自己的 pushStreamCache 命中）
+  const rangeMatch = /^bytes=(\d+)-(\d*)/i.exec(String(req.headers.range || ''));
+  const rangeStart = rangeMatch ? Number(rangeMatch[1]) : -1;
+  if (rangeStart > 0 && !isBackendProxyStreamUrl(targetUrl)) {
+    const hit = serveDirectCacheRange(res, cacheKey, rangeStart, rangeMatch[2] ? Number(rangeMatch[2]) + 1 : null);
+    if (hit) return;
+  }
 
   const parsedUrl = new URL(targetUrl);
   const clientLib = parsedUrl.protocol === 'https:' ? https : http;
@@ -139,7 +152,7 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
         }
         return;
       }
-      return handleStreamProxy(req, res, redirectUrl, customHeadersStr, redirectDepth + 1);
+      return handleStreamProxy(req, res, redirectUrl, customHeadersStr, redirectDepth + 1, cacheKey);
     }
 
     const contentType = proxyRes.headers['content-type'] || '';
@@ -761,6 +774,115 @@ function forwardToBackend(req, res, targetPath) {
  *   - handleStreamProxy 的目标 URL 指向后端推流地址时（如 /api/stream 包装
  *     http://127.0.0.1:9989/spider/muou/proxy/quark/...）
  */
+
+// ===================== 流字节缓存公共设施 =====================
+// pushStreamCache（后端推流，rawBackendStream 写）与 directStreamCache（网关
+// 直连，暂停预取任务写）共用同一 entry 形状：
+//   { total, contentType, runs: [{start, parts, filled, bound, done, buf}], bytes, budget, at }
+// 淘汰策略（内存有界的关键）：
+//   - 每 URL 预算 budget：超限从最旧（start 最小 = 播放位置后方）的已完成
+//     run 开始淘汰；填充中 run（detached 后台捕获 / 预取在写）保留
+//   - 全局预算：两缓存总量超限时按 LRU（at 最旧）整体淘汰 entry
+// 预取任务启动/精调上限时把目标 entry 的 budget 提到预取上限（512MB 硬顶），
+// 暂停期间囤的字节在续播/拖动时全部本地 206 命中（零上游）
+const pushStreamCache = new Map();
+const directStreamCache = new Map();
+const STREAM_CACHE_ENTRY_BUDGET = 48 * 1024 * 1024;       // 默认每 URL ~48MB（≈5Mbps 1.5 分钟回看秒出）
+const STREAM_CACHE_ENTRY_BUDGET_MAX = 512 * 1024 * 1024;  // 预取扩容硬顶（防码率误估爆内存）
+const STREAM_CACHE_GLOBAL_BUDGET = 640 * 1024 * 1024;     // 全局预算（两缓存合计）
+const STREAM_CACHE_MAX_ENTRIES = 8;                        // 每 Map 的 entry 数上限（LRU）
+
+function streamCacheEntry(map, key) {
+  let entry = map.get(key);
+  if (!entry) {
+    entry = { total: 0, contentType: '', runs: [], bytes: 0, budget: STREAM_CACHE_ENTRY_BUDGET, at: Date.now() };
+    map.set(key, entry);
+    while (map.size > STREAM_CACHE_MAX_ENTRIES) {
+      let oldestKey = null, oldestAt = Infinity;
+      for (const [k, v] of map) if (v.at < oldestAt) { oldestAt = v.at; oldestKey = k; }
+      if (oldestKey == null) break;
+      map.delete(oldestKey);
+    }
+  }
+  entry.at = Date.now();
+  const now = Date.now();
+  for (const m of [pushStreamCache, directStreamCache]) {
+    for (const [k, v] of m) if (now - v.at > 30 * 60e3) m.delete(k);
+  }
+  return entry;
+}
+
+function evictStreamEntryBudget(entry) {
+  while (entry.bytes > entry.budget) {
+    let idx = -1;
+    for (let i = entry.runs.length - 1; i >= 0; i--) {
+      if (entry.runs[i].done) { idx = i; break; }   // runs[0] 最新；从尾找最旧已完成
+    }
+    if (idx < 0) break;   // 全在填充中：容忍超预算（全局 LRU 兜底）
+    entry.bytes -= entry.runs[idx].filled;
+    entry.runs.splice(idx, 1);
+  }
+}
+
+function evictStreamCacheGlobal() {
+  let total = 0;
+  for (const v of pushStreamCache.values()) total += v.bytes;
+  for (const v of directStreamCache.values()) total += v.bytes;
+  while (total > STREAM_CACHE_GLOBAL_BUDGET) {
+    let oldest = null;
+    for (const m of [pushStreamCache, directStreamCache]) {
+      for (const [k, v] of m) if (!oldest || v.at < oldest.at) oldest = { map: m, key: k, bytes: v.bytes, at: v.at };
+    }
+    if (!oldest) break;
+    total -= oldest.bytes;
+    oldest.map.delete(oldest.key);
+  }
+}
+
+// 直连流预取缓存命中：Range 起点已被预取覆盖 → 本地 206 直出（零上游接触）。
+// 沿连续 run 链合并交付（预取按段落的 run 串成整段，开式请求一次给足，
+// 播放器不必每 4MB 一请求）。只服务 start>0 的请求——0 起始留给音轨改写/
+// 嗅探路径（首部字节可能被改写，缓存里是原始字节，不能混用）
+function serveDirectCacheRange(res, key, start, endEx) {
+  const entry = directStreamCache.get(key);
+  if (!entry || !entry.runs.length) return false;
+  const first = entry.runs.find(r => r.start <= start && start < r.start + r.filled);
+  if (!first) return false;
+  let availEnd = first.start + first.filled;
+  for (let merged = true; merged;) {
+    merged = false;
+    for (const rr of entry.runs) {
+      if (rr.start <= availEnd && rr.start + rr.filled > availEnd) { availEnd = rr.start + rr.filled; merged = true; }
+    }
+  }
+  const deliverEnd = endEx != null ? Math.min(endEx, availEnd) : availEnd;
+  if (deliverEnd <= start) return false;
+  // 按链拼装交付字节（惰性物化各 run 的 buf）
+  const chunks = [];
+  let pos = start;
+  while (pos < deliverEnd) {
+    const rr = entry.runs.find(r => r.start <= pos && pos < r.start + r.filled);
+    if (!rr) break;
+    if (!rr.buf) rr.buf = Buffer.concat(rr.parts);
+    const to = Math.min(rr.start + rr.filled, deliverEnd);
+    chunks.push(rr.buf.subarray(pos - rr.start, to - rr.start));
+    pos = to;
+  }
+  if (pos <= start) return false;
+  res.writeHead(206, {
+    'Content-Type': entry.contentType || 'video/mp4',
+    'Content-Range': `bytes ${start}-${pos - 1}/${entry.total || '*'}`,
+    'Content-Length': String(pos - start),
+    'Accept-Ranges': 'bytes',
+    'X-Tvbox-Cache': 'hit',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges'
+  });
+  res.end(Buffer.concat(chunks));
+  entry.at = Date.now();
+  return true;
+}
+
 const net = require('net');
 function rawBackendStream(res, opts) {
   const { method = 'GET', pathWithQuery, srcHeaders = {}, port = BACKEND_PORT } = opts;
@@ -806,6 +928,7 @@ function rawBackendStream(res, opts) {
           'Content-Range': `bytes ${reqStart}-${deliverEnd - 1}/${entry.total || '*'}`,
           'Content-Length': String(deliverEnd - reqStart),
           'Accept-Ranges': 'bytes',
+          'X-Tvbox-Cache': 'hit',
           'Access-Control-Allow-Origin': '*'
         });
         res.end(run.buf.subarray(reqStart - run.start, deliverEnd - run.start));
@@ -814,20 +937,17 @@ function rawBackendStream(res, opts) {
       }
     }
   }
-  // 未命中缓存：走后端，并注册捕获 run（本次响应体 → 缓存，供后续区间复用）
+  // 未命中缓存：走后端，并注册捕获 run（本次响应体 → 缓存，供后续区间复用）。
+  // 预取扩容过的 entry（budget 被拉高）按其预算保留，默认 48MB（原 2 run × 2MB
+  // 收得太紧：暂停预取需连续囤数 MB～数百 MB，链式 run 会被 2 上限互相挤掉）
   let run = null;
   if (reqStart != null) {
-    if (!entry) {
-      entry = { total: 0, contentType: '', runs: [], at: Date.now() };
-      pushStreamCache.set(pathWithQuery, entry);
-      while (pushStreamCache.size > 6) pushStreamCache.delete(pushStreamCache.keys().next().value);
-    }
-    entry.at = Date.now();
-    for (const [k, v] of pushStreamCache) if (Date.now() - v.at > 30 * 60e3) pushStreamCache.delete(k);
+    entry = streamCacheEntry(pushStreamCache, pathWithQuery);
     const boundEnd = reqEnd != null ? reqEnd + 1 : reqStart + PUSH_BOUNDED_CHUNK;
     run = { start: reqStart, parts: [], filled: 0, bound: boundEnd - reqStart, done: false, buf: null };
     entry.runs.unshift(run);
-    while (entry.runs.length > 2) entry.runs.pop();
+    evictStreamEntryBudget(entry);
+    evictStreamCacheGlobal();
   }
   let detached = false;   // 客户端已中止：后台继续拉完入缓存，不再写 res
 
@@ -905,6 +1025,7 @@ function rawBackendStream(res, opts) {
     const take = Math.min(decoded.length, run.bound - run.filled);
     run.parts.push(decoded.subarray(0, take));
     run.filled += take;
+    entry.bytes += take;
     if (run.filled >= run.bound) { run.done = true; run.buf = Buffer.concat(run.parts); }
   };
   const writeBody = (decoded) => {
@@ -1010,10 +1131,7 @@ function rawBackendStream(res, opts) {
   attempt();
 }
 
-// 推流字节缓存：pathWithQuery → { total, contentType, runs: [{start, parts,
-// filled, bound, done, buf}], at }。run 按顺序连续捕获响应体前 2MB；后端
-// 只需处理缓存未覆盖的区间。内存上限 ~6 路径 × 2 run × 2MB = 24MB
-const pushStreamCache = new Map();
+// pushStreamCache / directStreamCache 及其预算淘汰见「流字节缓存公共设施」
 
 /** 判定：目标 URL 是否为后端推流地址（任意蜘蛛的 /spider/<x>/proxy/ 路径） */
 function isBackendProxyStreamUrl(u) {
@@ -1032,6 +1150,163 @@ function isBackendProxyStreamUrl(u) {
 // 配合 pushStreamCache：中止的有界请求脱离客户端拉完入缓存，重叠区间
 // 后续直接本地服务。播放器对短 206 会自动发起下一段请求，行为透明
 const PUSH_BOUNDED_CHUNK = 2 * 1024 * 1024;
+
+// ===================== 暂停预取（直连/网盘原画暂停期后台拉流） =====================
+// Chromium 原生媒体引擎暂停后主动停止拉流（省带宽策略），直连文件（网盘
+// 原画 mp4 等）暂停期间缓冲不再增长，续播/前跳还要临时开上游会话而卡顿。
+// 播放器暂停时调 /api/stream/prefetch/start，网关按段「自请求」/api/stream
+// ——与正常播放完全同路径：后端推流字节由 rawBackendStream 自动落入
+// pushStreamCache，网关直连由本任务落入 directStreamCache。续播/拖动进入
+// 已预取区间直接本地 206 秒出（两者都有命中服务）。
+// 只挂一个活动任务；播放/换集/seek 由播放器调 stop / 重开。
+const PREFETCH_CHUNK = 4 * 1024 * 1024;                     // 每段预取量（闭区间请求）
+const PREFETCH_CAP_DEFAULT = 64 * 1024 * 1024;              // 起始上限（播放器拿到总长后按码率精调）
+const PREFETCH_CAP_MAX = STREAM_CACHE_ENTRY_BUDGET_MAX - 32 * 1024 * 1024;
+let prefetchJob = null;
+const loopbackAgent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+
+function prefetchStopInternal() {
+  if (!prefetchJob) return;
+  prefetchJob.stopped = true;
+  try { if (prefetchJob.req) prefetchJob.req.destroy(); } catch (e) {}
+  prefetchJob = null;
+}
+
+function prefetchCacheKey(url) {
+  // 后端推流：与 rawBackendStream 的缓存键（pathWithQuery）对齐；直连：原始 URL
+  try {
+    if (isBackendProxyStreamUrl(url)) {
+      const u = new URL(url);
+      return u.pathname + u.search;
+    }
+  } catch (e) {}
+  return url;
+}
+
+// 预取扩容：把目标 entry 的预算提到预取上限（播放/预取任一方写的缓存都受益）
+function prefetchRaiseBudget(url, capBytes) {
+  const key = prefetchCacheKey(url);
+  const entry = pushStreamCache.get(key) || directStreamCache.get(key);
+  if (entry) {
+    entry.budget = Math.max(entry.budget, Math.min(capBytes + PREFETCH_CHUNK * 2, STREAM_CACHE_ENTRY_BUDGET_MAX));
+  }
+}
+
+// 总长未知时探一次 bytes=0-0（纯头请求，近乎零成本）拿 Content-Range 总长。
+// 后端推流路径播放期间已记录 entry.total，通常无需探
+function prefetchProbeTotal(url, headersStr, cb) {
+  let done = false;
+  const finish = (total) => { if (!done) { done = true; cb(total); } };
+  const proxyUrl = `http://127.0.0.1:${PORT}/api/stream?url=${encodeURIComponent(url)}&headers=${encodeURIComponent(headersStr)}`;
+  const preq = http.get(proxyUrl, { headers: { range: 'bytes=0-0' }, agent: loopbackAgent, timeout: 15000 }, (pres) => {
+    // 非 206（典型：上游不支持 Range 回 200 全量）→ 掐断（否则全文件白拉过回环）
+    if (pres.statusCode !== 206) { try { pres.destroy(); } catch (e) {} return finish(0); }
+    const m = /bytes\s+\d+-\d+\/(\d+)/i.exec(pres.headers['content-range'] || '');
+    pres.resume();
+    finish(m ? Number(m[1]) : 0);
+  });
+  preq.on('error', () => finish(0));
+  preq.on('timeout', () => { try { preq.destroy(); } catch (e) {} finish(0); });
+}
+
+function prefetchStep() {
+  const job = prefetchJob;
+  if (!job || job.stopped || !job.active || job.busy) return;
+  if (job.total && job.next >= job.total) { job.active = false; return; }   // 到文件尾
+  if (job.received >= job.cap) { job.active = false; return; }              // 到预取上限
+  const start = job.next;
+  const end = job.total ? Math.min(start + PREFETCH_CHUNK, job.total) - 1 : start + PREFETCH_CHUNK - 1;
+  job.busy = true;   // 单步在途标记：cap 放开等入口不可重入（否则并发步骤双计 received）
+  const isBackend = isBackendProxyStreamUrl(job.url);
+  const cacheKey = prefetchCacheKey(job.url);
+  const proxyUrl = `http://127.0.0.1:${PORT}/api/stream?url=${encodeURIComponent(job.url)}&headers=${encodeURIComponent(job.headersStr)}`;
+  const run = { start, parts: [], filled: 0, bound: end - start + 1, done: false, buf: null };
+  // 后端推流 rawBackendStream 已自行捕获入 pushStreamCache，本任务只记账不重复落
+  let storeLocal = !isBackend;
+  let got = 0;
+  let progressed = false;
+  let finished = false;
+
+  const req = http.get(proxyUrl, { headers: { range: `bytes=${start}-${end}` }, agent: loopbackAgent, timeout: 30000 }, (pres) => {
+    if (job.stopped || prefetchJob !== job) { try { pres.destroy(); } catch (e) {} return; }
+    if (pres.statusCode >= 400) {
+      // 令牌过期 / 上游故障：停任务（不重试轰炸，下次暂停由播放器重新拉起）
+      pres.resume();
+      job.active = false;
+      job.error = `upstream ${pres.statusCode}`;
+      return;
+    }
+    if (pres.statusCode === 200 && start > 0) {
+      // 中段区间回 200 = 上游不支持 Range（无法按字节预取，播放器本身也
+      // 无法 seek）——停任务，避免每段都整文件重拉的空转
+      try { pres.destroy(); } catch (e) {}
+      job.active = false;
+      job.error = 'no range support';
+      return;
+    }
+    const cm = /bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec(pres.headers['content-range'] || '');
+    if (cm) {
+      if (Number(cm[1]) !== start) {
+        pres.resume();
+        job.active = false;
+        job.error = 'range misalign';
+        return;
+      }
+      if (cm[3] !== '*') job.total = Number(cm[3]);
+    }
+    if (pres.headers['x-tvbox-cache']) storeLocal = false;   // 本地缓存已直出：勿重复落
+    if (pres.headers['content-type']) job.contentType = pres.headers['content-type'];
+
+    pres.on('data', (c) => {
+      progressed = true;
+      got += c.length;
+      if (storeLocal && run.filled < run.bound) {
+        const take = Math.min(c.length, run.bound - run.filled);
+        run.parts.push(c.subarray(0, take));
+        run.filled += take;
+      }
+      if (got >= run.bound) { try { pres.destroy(); } catch (e) {} }   // 上游无视闭区间时掐断
+    });
+    pres.on('close', onDone);
+    pres.on('error', onDone);
+  });
+
+  function onDone() {
+    if (finished) return;
+    finished = true;
+    job.busy = false;
+    try { req.destroy(); } catch (e) {}
+    if (job.stopped || prefetchJob !== job) return;
+    const delivered = Math.min(got, run.bound);
+    if (!progressed) {
+      // 零字节：上游停摆/会话 wedge——停任务避免空转
+      job.active = false;
+      job.error = 'no data';
+      return;
+    }
+    if (storeLocal && run.filled > 0) {
+      const entry = streamCacheEntry(directStreamCache, cacheKey);
+      if (job.contentType) entry.contentType = job.contentType;
+      if (job.total) entry.total = job.total;
+      // 首次落地时 entry 还是默认预算：先抬到预取上限再淘汰，否则预取超
+      // 48MB 时会挤掉最靠近播放位置的头部 run（续播第一段的命中恰好丢掉）
+      prefetchRaiseBudget(job.url, job.cap);
+      run.done = true;
+      run.buf = Buffer.concat(run.parts);
+      entry.runs.unshift(run);
+      entry.bytes += run.filled;
+      evictStreamEntryBudget(entry);
+      evictStreamCacheGlobal();
+    }
+    job.next = start + delivered;
+    job.received += delivered;
+    if (job.total && job.next >= job.total) job.active = false;   // 文件尾
+    else prefetchStep();
+  }
+  req.on('error', onDone);
+  req.on('timeout', () => { try { req.destroy(); } catch (e) {} });
+  job.req = req;
+}
 
 /** 网关直连路由入口（保留原函数名） */
 function rawForwardToBackend(req, res) {
@@ -1128,6 +1403,89 @@ function createHandler() {
       searchParams = u.searchParams;
     } catch (e) { /* 保底走原始路径 */ }
     if (!pathname) pathname = '/';
+
+    // ---- 暂停预取控制（播放器暂停时让网关代替播放器向前拉流，见 prefetchJob）----
+    const JSONH = { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' };
+    if (pathname === '/api/stream/prefetch/start') {
+      let body = '';
+      req.on('data', c => { if (body.length < 65536) body += c.toString('utf8'); });
+      req.on('end', () => {
+        let p = {};
+        try { p = JSON.parse(body || '{}'); } catch (e) {}
+        const url = String(p.url || '');
+        try {
+          const u = new URL(url);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('bad protocol');
+        } catch (e) {
+          res.writeHead(400, JSONH);
+          return res.end(JSON.stringify({ error: 'bad url' }));
+        }
+        let headersStr = typeof p.headers === 'string' ? p.headers : JSON.stringify(p.headers || {});
+        try { JSON.parse(headersStr); } catch (e) { headersStr = '{}'; }
+        prefetchStopInternal();
+        const cap = Math.max(16 * 1024 * 1024, Math.min(Number(p.capBytes) || PREFETCH_CAP_DEFAULT, PREFETCH_CAP_MAX));
+        const job = { url, headersStr, next: 0, received: 0, total: 0, cap, contentType: '', active: true, stopped: false, req: null, error: '' };
+        prefetchJob = job;
+        const proceed = (total) => {
+          if (prefetchJob !== job) return;   // 期间被新 start 取代
+          job.total = total || 0;
+          let from = Number(p.fromByte);
+          if (!(from > 0)) {
+            const ratio = Number(p.fromRatio);
+            if (!job.total || !(ratio > 0 && ratio < 1.001)) {
+              prefetchJob = null;
+              res.writeHead(200, JSONH);
+              return res.end(JSON.stringify({ ok: false, error: 'no total' }));
+            }
+            from = Math.floor(Math.min(ratio, 1) * job.total);
+          }
+          job.next = Math.max(0, Math.floor(from));
+          prefetchRaiseBudget(url, cap);
+          prefetchStep();
+          res.writeHead(200, JSONH);
+          res.end(JSON.stringify({ ok: true, total: job.total, cap: job.cap, from: job.next }));
+        };
+        if (Number(p.fromByte) > 0) return proceed(0);
+        const known = (pushStreamCache.get(prefetchCacheKey(url)) || {}).total ||
+                      (directStreamCache.get(prefetchCacheKey(url)) || {}).total || 0;
+        if (known) proceed(known);
+        else prefetchProbeTotal(url, headersStr, proceed);
+      });
+      return;
+    }
+    if (pathname === '/api/stream/prefetch/status') {
+      const j = prefetchJob;
+      res.writeHead(200, JSONH);
+      res.end(JSON.stringify(j ? {
+        active: !!j.active, received: j.received, end: j.next, total: j.total,
+        cap: j.cap, error: j.error || ''
+      } : { active: false, received: 0, end: 0, total: 0, cap: 0, error: '' }));
+      return;
+    }
+    if (pathname === '/api/stream/prefetch/cap') {
+      let body = '';
+      req.on('data', c => { if (body.length < 65536) body += c.toString('utf8'); });
+      req.on('end', () => {
+        let p = {};
+        try { p = JSON.parse(body || '{}'); } catch (e) {}
+        const j = prefetchJob;
+        if (j && Number(p.capBytes) > 0) {
+          j.cap = Math.max(16 * 1024 * 1024, Math.min(Number(p.capBytes), PREFETCH_CAP_MAX));
+          prefetchRaiseBudget(j.url, j.cap);
+          // 已达旧上限而停的任务：上限放开且有剩余空间时复活继续
+          if (j.received < j.cap && (!j.total || j.next < j.total)) { j.active = true; prefetchStep(); }
+        }
+        res.writeHead(200, JSONH);
+        res.end(JSON.stringify({ ok: true, cap: j ? j.cap : 0 }));
+      });
+      return;
+    }
+    if (pathname === '/api/stream/prefetch/stop') {
+      prefetchStopInternal();
+      res.writeHead(200, JSONH);
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
 
     // ---- 流代理 ----
     if (pathname === '/api/stream') {

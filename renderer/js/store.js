@@ -149,6 +149,8 @@ export function clearSearchHistory() { writeJSON(K.SEARCH_HISTORY, []); }
 const DEFAULT_SETTINGS = {
   danmuDefaultOn: true,
   autoNext: true,
+  pausePrebuffer: true,       // 暂停时后台预缓冲（HLS 调大缓冲上限 / 直连网关预取）
+  pausePrebufferMinutes: 3,   // 预缓冲时长（分钟）：暂停期间向前囤的量
   sourceAutoUpdateHours: 12   // 源配置自动更新间隔（0=关闭）
 };
 export function getSettings() {

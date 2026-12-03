@@ -217,6 +217,7 @@ async function doSelect(startSeek) {
   const gen = ++S.gen;
   S.canplayed = false;
   ExtAudio.stop();   // 换流/换集/换线：旧流的外置音频立即停
+  pbStopAll();   // 换流/换集/换线：旧流的暂停预取立即停（已囤缓存保留，回看仍可命中）
   S.linesTried.add(S.lineIndex);
   clearTimeout(S.watchdog);
   clearTimeout(S.slowHintTimer);
@@ -302,6 +303,7 @@ async function doSelect(startSeek) {
 
 function mountStream(gen, startSeek, useHls, extSubs) {
   const proxyUrl = S.curProxyBase;
+  S.hlsMode = !!useHls;   // 暂停预缓冲按此分流：HLS 调 hls.js 缓冲上限 / 直连走网关代拉
   showLoad(true, '正在加载视频流…');
   // 外挂字幕并行预取：此前在 canplay（视频已起播）后才开拉，字幕全程落后
   // 视频一个完整启动周期（网盘原画冷启动 30~60s）——字幕迟到被感知为「加载
@@ -404,6 +406,151 @@ function mountStream(gen, startSeek, useHls, extSubs) {
 let hls = null;
 function destroyHls() {
   if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
+  hlsSavedCfg = null;
+}
+
+// ===================== 暂停后台预缓冲 =====================
+// 默认链路暂停后不再加载缓存：hls.js 缓冲到播放位置 +30s（默认
+// maxBufferLength）即停；直连文件由 Chromium 原生拉流，暂停后引擎主动停止
+// 下载。此处补齐「暂停时后台预缓冲」（settings.pausePrebuffer 可关）：
+//   - HLS：暂停时动态调大 hls.js 缓冲上限（hls.config 为组件共享引用，运行
+//     时改写即时生效），让它继续向前拉 N 分钟；恢复播放还原（已缓冲数据保留）
+//   - 直连文件：让网关代拉（/api/stream/prefetch/*，按段落入本地字节缓存），
+//     续播/前跳进入已预取区间本地 206 秒出；进度条以浅青色段显示预取前沿
+let hlsSavedCfg = null;
+const pb = { timer: 0, epoch: 0, refined: false };
+
+function pbEnabled() { return store.getSettings().pausePrebuffer !== false; }
+function pbSeconds() {
+  const m = Number(store.getSettings().pausePrebufferMinutes) || 3;
+  return Math.max(1, Math.min(m, 20)) * 60;
+}
+
+// 当前播放位置所在缓冲区间的末端（暂停后即已缓存前沿；暂停中拖动后取新位置区间）
+function pbBufferedEndSec() {
+  try {
+    for (let i = 0; i < video.buffered.length; i++) {
+      if (video.buffered.start(i) <= video.currentTime + 0.5 && video.currentTime <= video.buffered.end(i)) {
+        return video.buffered.end(i);
+      }
+    }
+    if (video.buffered.length) return video.buffered.end(video.buffered.length - 1);
+  } catch (e) {}
+  return video.currentTime;
+}
+
+function pbHlsBoost() {
+  if (!hls) return;
+  if (!hlsSavedCfg) hlsSavedCfg = {
+    maxBufferLength: hls.config.maxBufferLength,
+    maxMaxBufferLength: hls.config.maxMaxBufferLength,
+    maxBufferSize: hls.config.maxBufferSize
+  };
+  const sec = pbSeconds();
+  hls.config.maxBufferLength = sec;
+  hls.config.maxMaxBufferLength = sec + 60;
+  hls.config.maxBufferSize = 320 * 1000 * 1000;
+}
+
+function pbHlsRestore() {
+  if (hls && hlsSavedCfg) Object.assign(hls.config, hlsSavedCfg);
+  hlsSavedCfg = null;
+}
+
+function pbHideBar() {
+  const el = $('#pgPrefetch');
+  if (el) { el.classList.add('hidden'); el.style.left = '0'; el.style.width = '0'; }
+}
+
+function pbStopAll() {
+  pb.epoch++;
+  if (pb.timer) { clearInterval(pb.timer); pb.timer = 0; }
+  pbHlsRestore();
+  fetch('/api/stream/prefetch/stop', { method: 'POST' }).catch(() => {});
+  pbHideBar();
+}
+
+async function pbDirectStart() {
+  if (!S.curProxyBase) return;
+  let url = '', headers = '{}';
+  try {
+    const u = new URL(S.curProxyBase, location.origin);
+    url = u.searchParams.get('url') || '';
+    headers = u.searchParams.get('headers') || '{}';
+  } catch (e) { return; }
+  if (!/^https?:/i.test(url)) return;
+  const d = video.duration;
+  if (!isFinite(d) || d <= 0) return;
+  const gen = S.gen, myEpoch = pb.epoch;
+  pb.refined = false;
+  try {
+    const r = await fetch('/api/stream/prefetch/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url, headers,
+        fromRatio: pbBufferedEndSec() / d,
+        capBytes: 64 * 1024 * 1024   // 起步上限，拿到总长后按码率精调（pbDirectTick）
+      })
+    });
+    if (gen !== S.gen || myEpoch !== pb.epoch) {
+      // 期间已换流/恢复播放：立刻撤掉刚挂上的任务
+      fetch('/api/stream/prefetch/stop', { method: 'POST' }).catch(() => {});
+      return;
+    }
+    if (!r.ok) return;
+    if (!pb.timer) pb.timer = setInterval(pbTick, 1000);
+  } catch (e) { /* 网关不可达：静默 */ }
+}
+
+async function pbDirectTick() {
+  const gen = S.gen;
+  try {
+    const r = await fetch('/api/stream/prefetch/status');
+    if (gen !== S.gen) return;
+    const st = await r.json();
+    if (gen !== S.gen) return;
+    // 码率精调：总长已知后按 设置时长 × 码率 重设预取上限（一次性）
+    const d = video.duration;
+    if (!pb.refined && st.total > 0 && isFinite(d) && d > 0) {
+      pb.refined = true;
+      const cap = Math.round(pbSeconds() * (st.total / d));
+      fetch('/api/stream/prefetch/cap', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ capBytes: Math.max(16 * 1024 * 1024, Math.min(cap, 480 * 1024 * 1024)) })
+      }).catch(() => {});
+    }
+    updatePbBar(st);
+  } catch (e) { /* 忽略单次轮询失败 */ }
+}
+
+function updatePbBar(st) {
+  const el = $('#pgPrefetch');
+  if (!el) return;
+  const d = video.duration;
+  if (!pb.timer || !st || !st.total || !isFinite(d) || d <= 0 || !(st.end > 0)) return pbHideBar();
+  const endSec = (st.end / st.total) * d;
+  const bufSec = pbBufferedEndSec();
+  if (endSec <= bufSec + 0.5) return pbHideBar();
+  el.classList.remove('hidden');
+  el.style.left = `${(bufSec / d) * 100}%`;
+  el.style.width = `${((endSec - bufSec) / d) * 100}%`;
+}
+
+// 暂停期间 1s 心跳：刷新缓冲条（HLS 暂停预缓冲时 hls.js 继续向前拉，而
+// timeupdate/progress 暂停中不触发，需要主动刷）；直连则轮询网关预取进度
+function pbTick() {
+  if (!S.canplayed || video.ended || !pbEnabled()) return pbStopAll();
+  updateProgressUI();
+  if (S.hlsMode) return;   // HLS：缓冲上限已交给 hls.js 自身，无需网关参与
+  pbDirectTick();
+}
+
+function onPausePrebuffer() {
+  if (!S.canplayed || video.ended || video.seeking) return;
+  if (!pbEnabled()) return;
+  if (S.hlsMode && hls) pbHlsBoost();
+  else if (!S.hlsMode) pbDirectStart();
+  if (!pb.timer) pb.timer = setInterval(pbTick, 1000);
 }
 
 function fail(kind, msg) {
@@ -1657,6 +1804,16 @@ setInterval(() => {
   }
 }, 5000);
 video.addEventListener('progress', updateProgressUI);
+
+// 暂停后台预缓冲：暂停挂起（HLS 调大缓冲上限 / 直连网关代拉），播放恢复还原
+video.addEventListener('pause', onPausePrebuffer);
+video.addEventListener('play', () => pbStopAll());
+video.addEventListener('seeked', () => {
+  // 暂停中拖动：原预取区间已不在新位置前方，换到新位置重启（HLS 由 hls.js
+  // 按调大后的缓冲上限自动跟到新位置，无需处理）
+  if (video.paused && !video.ended && S.canplayed && pbEnabled() && !S.hlsMode) pbDirectStart();
+});
+window.addEventListener('pagehide', () => pbStopAll());
 
 // 慢定位提示：网盘原画 seek 需要新建上游会话，长距离跳转 3s+ 无响应时
 // 给出安抚文案（只补提示；seekHintShown 标记确保只收自己打开的加载层，

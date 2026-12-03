@@ -101,6 +101,8 @@
         <div class="setting-row"><span>关闭窗口时最小化到托盘<em class="muted" style="font-style:normal;font-size:12px">（默认开启，右键托盘图标可退出）</em></span><div class="grow"></div><div class="switch" id="swCloseTray"></div></div>
         <div class="setting-row"><span>自动连播下一集</span><div class="grow"></div><div class="switch" id="swAutoNext"></div></div>
         <div class="setting-row"><span>弹幕默认开启</span><div class="grow"></div><div class="switch" id="swDanmuOn"></div></div>
+        <div class="setting-row"><span>暂停时后台预缓冲<em class="muted" style="font-style:normal;font-size:12px">（暂停期间继续向前缓存，续播/拖动更快出画；进度条浅青色段为预取前沿）</em></span><div class="grow"></div><div class="switch" id="swPausePrebuffer"></div></div>
+        <div class="setting-row"><span>预缓冲时长</span><div class="grow"></div><select class="input" id="selPrebufferMin" style="width:110px"><option value="1">1 分钟</option><option value="3">3 分钟</option><option value="5">5 分钟</option><option value="10">10 分钟</option></select></div>
       </div>
       <div class="card">
         <div class="card-head"><h3>服务状态</h3><div class="grow"></div><button class="btn sm" id="btnRefreshStatus">刷新</button></div>

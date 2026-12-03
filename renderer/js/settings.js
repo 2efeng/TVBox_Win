@@ -628,6 +628,8 @@ function initAppSwitches() {
   $('#swCloseTray').classList.toggle('on', readFlags().closeToTray !== false);
   $('#swAutoNext').classList.toggle('on', store.getSettings().autoNext !== false);
   $('#swDanmuOn').classList.toggle('on', store.getSettings().danmuDefaultOn !== false);
+  $('#swPausePrebuffer').classList.toggle('on', store.getSettings().pausePrebuffer !== false);
+  $('#selPrebufferMin').value = String(store.getSettings().pausePrebufferMinutes || 3);
 }
 $('#swAutostart').addEventListener('click', async (e) => {
   const on = !e.currentTarget.classList.contains('on');
@@ -663,6 +665,14 @@ $('#swDanmuOn').addEventListener('click', (e) => {
   const on = !e.currentTarget.classList.contains('on');
   e.currentTarget.classList.toggle('on', on);
   store.saveSettings({ danmuDefaultOn: on });
+});
+$('#swPausePrebuffer').addEventListener('click', (e) => {
+  const on = !e.currentTarget.classList.contains('on');
+  e.currentTarget.classList.toggle('on', on);
+  store.saveSettings({ pausePrebuffer: on });
+});
+$('#selPrebufferMin').addEventListener('change', (e) => {
+  store.saveSettings({ pausePrebufferMinutes: Number(e.target.value) || 3 });
 });
 
 async function refreshStatus() {
