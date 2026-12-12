@@ -13,10 +13,15 @@ app.commandLine.appendSwitch('autoplay-policy','no-user-gesture-required');
 const project=process.env.TVBOX_TEST_ARCHIVE || path.resolve(__dirname,'..');
 const local=name=>require(path.join(project,'main',name));
 const errors=[];
+const events = [];
+const phases = {};
+let inPlayer = false;
 const sites=['a','b'].map(key=>({key,name:key,api:'/spider/'+key}));
 const listen=async s=>{s.listen(0,'127.0.0.1');await once(s,'listening');return s.address().port;};
 const stub=http.createServer(async(req,res)=>{
-  req.resume();
+  // 真实后端会先读完 POST，不能直接应答并掩盖正文丢失。
+  const body = [];
+  for await (const chunk of req) body.push(chunk);
   const url=req.url.split('?')[0];
   let out={};
   if (url==='/config') out={sites};
@@ -26,22 +31,52 @@ const stub=http.createServer(async(req,res)=>{
     if (url.includes('/b/')) await delay(750);
     out={list:url.includes('/b/')?[{vod_name:'A',vod_id:'A2'}]:[{vod_name:'A',vod_id:'A1'},{vod_name:'B',vod_id:'B1'}]};
   }
-  if (url.endsWith('/detail')) out={list:[{vod_id:'v',vod_name:'Demo',vod_play_from:'first$$$other',vod_play_url:'01$ep1#02$ep2$$$01$ep3'}]};
-  if (url.endsWith('/play')) out={url:'http://127.0.0.1:'+stub.address().port+'/sound.wav'};
-  if (url==='/sound.wav') {
-    const b=Buffer.alloc(44+16000*180);
-    b.write('RIFF');b.writeUInt32LE(b.length-8,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);
-    b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(8000,24);b.writeUInt32LE(16000,28);
-    b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(b.length-44,40);
+  if (url === '/website/api/status' && inPlayer) {
+    phases.statusAt = Date.now();
+    await delay(120);
+    phases.statusDone = Date.now();
+    out = { data: { providers: { baidu: { login: true } } } };
+  }
+  if (url.endsWith('/detail')) {
+    assert(JSON.parse(Buffer.concat(body).toString()).id);
+    phases.detailAt = Date.now();
+    await delay(250);
+    phases.detailDone = Date.now();
+    out = { list: [{ vod_id: 'v', vod_name: 'Demo', vod_play_from: 'other$$$百度原画', vod_play_url: '第2集$ep4#第1集$ep3$$$01$ep1#02$ep2' }] };
+  }
+  if (url.endsWith('/play')) {
+    await delay(80);
+    if (phases.rejectLogin && ++phases.calls === 1) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'Cookie 已失效，请重新登录' }));
+    }
+    out = {
+      url: 'http://127.0.0.1:' + stub.address().port + '/spider/a/proxy/baidu/' + (phases.movie ? 'sample.mp4' : 'sound.wav'),
+      subs: [{ name: '本机字幕', url: '/api/demo.srt' }]
+    };
+  }
+  if (url === '/demo.srt') {
+    return res.writeHead(200, { 'Content-Type': 'text/plain' }).end('1\n00:00:00,050 --> 00:00:03,000\nLocal subtitle\n');
+  }
+  if (url === '/spider/a/proxy/baidu/sound.wav' || url === '/spider/a/proxy/baidu/sample.mp4') {
+    const b = phases.movie || waveFixture();
     const m=/bytes=(\d+)-(\d*)/.exec(req.headers.range||'');
     const start=Number(m?.[1]||0),end=Math.min(b.length-1,Number(m?.[2]||b.length-1));
-    res.writeHead(m?206:200,{'Content-Type':'audio/wav','Content-Length':end-start+1,'Accept-Ranges':'bytes',...(m?{'Content-Range':'bytes '+start+'-'+end+'/'+b.length}:{})});
+    if (start > end) return res.writeHead(416).end();
+    res.writeHead(m ? 206 : 200, { 'Content-Type': phases.movie ? 'video/mp4' : 'audio/wav', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', ...(m ? { 'Content-Range': 'bytes ' + start + '-' + end + '/' + b.length } : {}) });
     res.end(b.subarray(start,end+1));return;
   }
   res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(out));
 });
-function windowForTest(){
-  const win=new BrowserWindow({show:false,width:1360,height:850,webPreferences:{preload:path.join(project,'main','preload.js'),sandbox:true,backgroundThrottling:false}});
+function waveFixture() {
+    const b = Buffer.alloc(44 + 16000 * 180);
+    b.write('RIFF'); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16);
+    b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(8000, 24); b.writeUInt32LE(16000, 28);
+    b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(b.length - 44, 40);
+    return b;
+}
+function windowForTest(offscreen = false) {
+  const win = new BrowserWindow({ show: false, width: 1360, height: 850, webPreferences: { offscreen, preload: path.join(project, 'main', 'preload.js'), sandbox: true, backgroundThrottling: false } });
   win.webContents.on('console-message', (e,...args)=>{
     const msg=e.message||args[1]||'';
     if((e.level==='error'||args[0]===3)&&/Uncaught|SyntaxError|ReferenceError|TypeError|Failed to load module|preload script/i.test(msg)) {
@@ -72,7 +107,11 @@ app.whenReady().then(async()=>{
     try {assert.equal(e.senderFrame,e.sender.mainFrame); e.returnValue=profile(r);}
     catch(err){console.error(err.message);e.returnValue={error:err.message};}
   });
-  for (const name of ['info','cache','set-titlebar-theme','read-log','player-count','log-diagnostic']) ipcMain.handle('app:'+name,()=>({version:'test'}));
+  for (const name of ['info', 'cache', 'set-titlebar-theme', 'read-log', 'player-count']) ipcMain.handle('app:' + name, () => ({ version: 'test' }));
+  ipcMain.handle('app:log-diagnostic', (_event, entry) => {
+    events.push(local('diagnostics').playbackLog(entry, 'test'));
+    return true;
+  });
   local('updater').init();
   local('downloads').initDownloads({session:session.defaultSession,ipcMain,root,baseURL:()=>base,downloadsDir:root});
   // 使用相同入口检查工作区和解包后的 lib 路径。Worker 只执行测试内联函数。
@@ -127,9 +166,17 @@ app.whenReady().then(async()=>{
   assert.equal(profile({op:'get',key:'tvbox_user_sources'}).value.length,1);
   console.log('PASS playback context / source synchronization');
   const player=windowForTest();
-  const payload={mode:'detail',vodId:'v',siteKey:'a',sourceId:'builtin',vod:{vod_name:'Demo'},playUrl:'/api/spider/a/play',detailUrl:'/api/spider/a/detail'};
+  inPlayer = true;
+  const payload = { mode: 'detail', openedAt: Date.now(), vodId: 'v', siteKey: 'a', siteName: '网盘测试', sourceId: 'builtin', vod: { vod_name: 'Demo' }, playUrl: '/api/spider/a/play', detailUrl: '/api/spider/a/detail' };
   await player.loadURL(base+'/player.html#k=test&p='+encodeURIComponent(Buffer.from(JSON.stringify(payload)).toString('base64')));
   await until(player,"document.querySelector('video').readyState>=3 && document.querySelector('video').currentTime>0");
+  const ready = events.find(e => e.event === 'play_ok');
+  assert(ready?.pan);
+  assert(ready.detailMs >= 230 && ready.resolveMs >= 60 && ready.mediaMs >= 0);
+  assert(ready.readyMs >= ready.durationMs + 200);
+  assert(phases.statusAt < phases.detailDone && phases.detailAt < phases.statusDone);
+  assert.equal(ready.lineIndex, 0);
+  console.log('PASS parallel detail + account status / pan stream / timing', JSON.stringify(ready));
   await run(player,"document.querySelector('#btnInfo').click();document.querySelector('.sm-fav').click()");
   await until(player,"document.querySelectorAll('.info-rows strong').length>5");
   assert.equal(profile({op:'get',key:'tvboxw_favorites'}).value[0].vodId,'v');
@@ -137,8 +184,23 @@ app.whenReady().then(async()=>{
   await until(player,"document.querySelector('video').readyState>=3 && document.querySelector('video').currentTime>0.3");
   await delay(450);
   const history=profile({op:'get',key:'tvbox_play_history'}).value;
+  assert(events.some(e => e.event === 'play_end' && e.kind === 'change_episode' && e.epIndex === 0));
   assert.equal(history[0].epId,'ep2');
   assert.equal(history[0].episodes[0].epId,'ep1');
+  await run(player, "document.querySelector('video').currentTime=35");
+  await until(player, "!document.querySelector('video').seeking && document.querySelector('video').currentTime>=35");
+  await run(player, "document.querySelectorAll('.line-chips button')[1].click()");
+  await until(player, "document.querySelector('video').readyState>=3 && document.querySelector('video').currentTime>=35");
+  const switched = profile({ op: 'get', key: 'tvbox_play_history' }).value[0];
+  assert.equal(switched.epId, 'ep4');
+  assert.equal(switched.epIndex, 0);
+  assert(switched.currentTime >= 35);
+  assert(events.some(e => e.event === 'play_end' && e.kind === 'change_line' && e.seeks >= 1));
+  await run(player, "document.querySelectorAll('.line-chips button')[0].click()");
+  await until(player, "document.querySelector('video').readyState>=3 && document.querySelector('video').currentTime>=35");
+  assert.equal(profile({ op: 'get', key: 'tvbox_play_history' }).value[0].epId, 'ep2');
+  assert(events.some(e => e.event === 'play_ok' && e.epIndex === 1 && e.cacheHit));
+  console.log('PASS seek / reordered episode matching / line switch / cached resume');
   await run(player,"document.querySelector('video').dispatchEvent(new Event('ended'))");
   assert.equal(await run(player,"document.querySelector('#endedOverlay').classList.contains('hidden')"),false);
   await run(main,"document.querySelector('dialog[open]').close();document.querySelector('#navHome').click()");
@@ -174,9 +236,52 @@ app.whenReady().then(async()=>{
   await until(main,"document.body.dataset.skin==='journal' && document.querySelector('.focus-index button')");
   assert.equal(await run(main,"document.body.classList.contains('ap-bg-light')"),true);
   console.log('PASS cinema migration / three styles / small window nav / cover selection / live sync / isolated preferences / persistence');
+  phases.rejectLogin = true;
+  phases.calls = 0;
+  const retryPayload = { ...payload, vodId: 'retry', openedAt: Date.now() };
+  await player.loadURL(base + '/player.html?v=retry#p=' + encodeURIComponent(Buffer.from(JSON.stringify(retryPayload)).toString('base64')));
+  await until(player, "document.querySelector('video').readyState>=3 && document.querySelector('video').currentTime>0");
+  const recovered = events.findLast(e => e.event === 'play_ok');
+  assert.equal(recovered.attempt, 2);
+  assert.equal(phases.calls, 2);
+  assert.equal(recovered.lineIndex, 1);
+  assert.equal(recovered.epIndex, 1);
+  assert(events.some(e => e.session === recovered.session && e.reason === 'login' && e.stage === 'resolve'));
+  const closed = once(player, 'closed');
+  player.close();
+  await closed;
+  await delay(100);
+  assert(events.some(e => e.session === recovered.session && e.event === 'play_end' && e.kind === 'close'));
+  console.log('PASS login failure skips retry / same episode fallback / window close diagnostics');
+  if (process.env.TVBOX_TEST_MEDIA) {
+    phases.movie = fs.readFileSync(process.env.TVBOX_TEST_MEDIA);
+    const movie = windowForTest(true);
+    const args = { ...payload, vodId: 'movie', openedAt: Date.now() };
+    await movie.loadURL(base + '/player.html?v=movie#p=' + encodeURIComponent(Buffer.from(JSON.stringify(args)).toString('base64')));
+    await until(movie, "document.querySelector('video').videoWidth===360 && document.querySelector('video').currentTime>0.25");
+    const active = events.findLast(e => e.event === 'play_ok');
+    assert(active.pan && active.session !== recovered.session);
+    const frame = events.find(e => e.session === active.session && e.event === 'first_frame');
+    assert(frame?.frameMs >= active.readyMs);
+    await run(movie, "document.querySelector('video').pause()");
+    await delay(400);
+    await run(movie, "document.querySelector('video').currentTime=2.6");
+    await until(movie, "!document.querySelector('video').seeking");
+    await run(movie, "document.querySelector('video').play()");
+    await until(movie, "document.querySelector('video').currentTime>2.85");
+    const closing = once(movie, 'closed');
+    movie.close();
+    await closing;
+    await delay(100);
+    const stopped = events.find(e => e.session === active.session && e.event === 'play_end');
+    assert(stopped?.kind === 'close' && stopped.seeks >= 1 && stopped.frames > 3);
+    console.log('PASS H.264 playback / first frame / pause / seek / close', {
+      readyMs: active.readyMs, firstFrameMs: frame.frameMs, seeks: stopped.seeks, frames: stopped.frames, dropped: stopped.dropped
+    });
+  }
   assert.deepEqual(errors,[]);
   console.log('PASS settings / playback / stats / favorites / next episode / stop at last episode');
-  for (const win of [player,settings,main]) win.destroy();
+  for (const win of [settings, main]) win.destroy();
   gateway.stopServer();stub.close();
   clearTimeout(timer);app.exit(0);
 }).catch(e=>{console.error(e);app.exit(1);});

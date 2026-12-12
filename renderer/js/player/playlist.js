@@ -2,7 +2,7 @@ import { $, el, toast, attachImgFade } from '../ui.js';
 import { safeFetchJson, decodePanShare } from '../spider.js';
 import * as store from '../store.js';
 
-export function initPlaylist({ S, work, currentLine, currentEp, selectEp }) {
+export function initPlaylist({ S, work, currentLine, currentEp, selectEp, switchLine }) {
   // ===================== 侧栏 =====================
   $('#btnPanel').addEventListener('click', () => $('#sidePanel').classList.toggle('away'));
   $('#btnLocate').addEventListener('click', locateCurrentEp);
@@ -71,7 +71,7 @@ export function initPlaylist({ S, work, currentLine, currentEp, selectEp }) {
         chips.append(el('button', {
           class: `chip ${li === S.lineIndex ? 'active' : ''}`,
           title: `切换到线路：${l.name}`,
-          onclick: () => selectEp(li, 0, 0)
+          onclick: () => switchLine(li)
         }, l.name));
       });
       body.append(chips);
@@ -142,19 +142,27 @@ const LINE_PAN_MAP = [
   [/迅雷|thunder/i, 'thunder'],
   [/光鸭|guangya/i, 'guangya'],
 ];
-let _panLoginCache = null;   // { at, set } 已登录 provider 集合
-async function panLoginSet() {
-  if (_panLoginCache && Date.now() - _panLoginCache.at < 600000) return _panLoginCache.set;
-  const set = new Set();
-  try {
-    const r = await safeFetchJson('/website/api/status', null, 8000);
-    const provs = (r && r.data && r.data.providers) || {};
-    for (const [k, v] of Object.entries(provs)) {
-      if (v && v.login) set.add(k);
-    }
-  } catch (e) { /* 状态拿不到就不排序（保持原顺序） */ }
-  _panLoginCache = { at: Date.now(), set };
-  return set;
+let lastStatus = null;
+let statusPromise = null;
+
+function panLoginSet() {
+  if (lastStatus && Date.now() - lastStatus.at < 600000) return Promise.resolve(lastStatus.set);
+  if (!statusPromise) {
+    statusPromise = safeFetchJson('/website/api/status', null, 8000).then(result => {
+      const set = new Set(Object.entries(result?.data?.providers || {}).filter(([, v]) => v?.login).map(([k]) => k));
+      lastStatus = { at: Date.now(), set };
+      return set;
+    }).catch(() => new Set()).finally(() => { statusPromise = null; });
+  }
+  return statusPromise;
+}
+
+// 已知网盘站点把账号状态与详情重叠请求。普通站点待确认存在多条网盘线路时再请求。
+export function warmPanLogin(payload) {
+  const label = [payload.siteKey, payload.siteName, payload.detailUrl?.split('?')[0], payload.resume?.lineName].join(' ');
+  if (/玩偶|muou|push|盘搜|网盘|云盘|pansearch|pansoo/i.test(label) || LINE_PAN_MAP.some(([re]) => re.test(label))) {
+    panLoginSet();
+  }
 }
 /**
  * 已登录网盘线路排前、未登录网盘线路殿后，其余居中；组内保持原顺序。
@@ -163,7 +171,13 @@ async function panLoginSet() {
  */
 export async function preferLinesByLogin(lines) {
   if (!lines || lines.length <= 1) return lines;
-  const loggedIn = await panLoginSet();
+  if (!lines.some(line => LINE_PAN_MAP.some(([re]) => re.test(line.name || '')))) return lines;
+  // 状态服务异常时仍可按原顺序起播，后台完成的查询留给下次重排。
+  let timer;
+  const loggedIn = await Promise.race([
+    panLoginSet(),
+    new Promise(resolve => { timer = setTimeout(() => resolve(new Set()), 1500); })
+  ]).finally(() => clearTimeout(timer));
   if (!loggedIn.size) return lines;
   const rank = (line) => {
     for (const [re, prov] of LINE_PAN_MAP) {

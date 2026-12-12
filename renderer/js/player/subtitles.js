@@ -11,6 +11,9 @@ export function createSubtitles({
   rememberTrack, showOsd, logDiag
 }) {
   function cancelSubtitleRequests() {
+    S.externalCtl?.abort();
+    S.shareCtl?.abort();
+    S.externalCtl = S.shareCtl = null;
     S.subCtl?.abort();
     S.onlineCtl?.abort();
     S.subCtl = S.onlineCtl = null;
@@ -24,7 +27,7 @@ export function createSubtitles({
     S.manualTrack = false;
     updateSubBtn('none');
   }
-  window.addEventListener('pagehide', releaseSubtitleTap);
+  window.addEventListener('pagehide', () => { cancelSubtitleRequests(); releaseSubtitleTap(); });
   function subMemoryKey() { return subtitleKey(work, currentLine(), currentEp()); }
   function subMemory() { return store.readJSON(subMemoryKey(), null); }
   function clearChoice() {
@@ -89,6 +92,8 @@ export function createSubtitles({
 
   async function loadSubFromUrl(url, name, opts = {}) {
     const { gen = S.gen, quiet } = opts;
+    S.externalCtl?.abort();
+    const ctl = S.externalCtl = new AbortController();
     try {
       // 字幕 CDN 常校验 Referer/Cookie/UA（网盘外链尤甚）：必须与视频流一致带
       // S.curHeader——缺了会 403/挂起，串行队列被单个死链拖死。
@@ -97,7 +102,6 @@ export function createSubtitles({
         ? url
         : `/api/stream?url=${encodeURIComponent(url)}&headers=${encodeURIComponent(JSON.stringify(S.curHeader || {}))}`;
       // 死链封顶 20s：此前 fetch 无超时，首条挂链会把整条串行队列无限拖住
-      const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), 20000);
       let buf;
       try {
@@ -105,12 +109,13 @@ export function createSubtitles({
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         buf = await res.arrayBuffer();
       } finally { clearTimeout(timer); }
-      if (gen != null && gen !== S.gen) return false;   // 下载期间已换集/换线：丢弃
+      if (gen !== S.gen || S.externalCtl !== ctl) return false;   // 下载期间已换集/换线：丢弃
       if (quiet && (S.manualTrack || S.subtitleOff)) return false;
       await loadSubFromText(name || '网络字幕', buf);
       renderSubMenu();
       return true;
     } catch (e) {
+      if (gen !== S.gen || S.externalCtl !== ctl) return false;
       const msg = e.name === 'AbortError' ? '超时(20s)' : String(e.message || e);
       logDiag({ event: 'sub_fail' });
       if (!quiet) toast(`字幕加载失败：${msg}`, 'err');
@@ -123,11 +128,11 @@ export function createSubtitles({
     const list = (subs || []).slice(0, 4);
     for (let i = 0; i < list.length; i++) {
       if (gen != null && gen !== S.gen) return;   // 换集/换线：本集字幕整体作废
-      if (S.subExtracting) return;   // 用户已选内嵌/图形字幕且在渐进挂载：迟到的站点字幕不抢
+      if (S.subExtracting || S.manualTrack || S.subtitleOff) return;   // 用户已选内嵌/图形字幕且在渐进挂载：迟到的站点字幕不抢
       const ok = await loadSubFromUrl(list[i].url, list[i].name || `外挂字幕${i + 1}`, { gen, quiet: true });
       if (ok) { S.extSubApplied = true; return; }
     }
-    if (gen != null && gen === S.gen && list.length) {
+    if (gen === S.gen && list.length && !S.manualTrack && !S.subtitleOff && !S.subExtracting) {
       toast('外挂字幕全部加载失败（详情见播放诊断日志），可手动打开本地字幕', 'err', 4000);
     }
   }
@@ -136,6 +141,7 @@ export function createSubtitles({
   // 网关去分享目录找同名字幕（转存→直链），命中则并入预取队列自动挂载。
   // 失败静默（详情落诊断日志）——没有字幕是常态，不能打扰起播
   async function prefetchShareSubtitle(gen) {
+    if (subMemory() || S.manualTrack || S.subtitleOff || gen !== S.gen) return;
     const ep = currentEp();
     const pan = ep && ep.id ? decodePanInfo(ep.id) : null;
     if (!pan) { await prefetchOnlineSubtitle(gen); return; }   // 非分享集：直接在线兜底
@@ -144,9 +150,10 @@ export function createSubtitles({
       subFid: pan.subFid || '', subToken: pan.subToken || '', stoken: pan.stoken || '',
       name: (ep && ep.name) || ''
     });
+    const ctl = S.shareCtl = new AbortController();
     try {
-      const out = await safeFetchJson(`/api/subtitle/share?${q}`, null, 95000);
-      if (gen !== S.gen) return;
+      const out = await safeFetchJson(`/api/subtitle/share?${q}`, null, 95000, ctl.signal);
+      if (gen !== S.gen || ctl.signal.aborted) return;
       const subs = (out && out.subs) || [];
       if (!(out && out.cached) && out && out.error) {
         logDiag({ event: 'share_sub_miss', provider: pan.provider });
@@ -157,7 +164,9 @@ export function createSubtitles({
         await prefetchOnlineSubtitle(gen);   // 分享没字幕 → 在线兜底（不受网盘链路限制）
       }
     } catch (e) {
-      logDiag({ event: 'share_sub_miss', provider: pan.provider });
+      if (gen !== S.gen || ctl.signal.aborted) return;
+      logDiag({ event: 'share_sub_miss', provider: pan.provider, kind: 'request' });
+      await prefetchOnlineSubtitle(gen);
     }
   }
 
@@ -171,6 +180,7 @@ export function createSubtitles({
     const q = new URLSearchParams({ title: (S.vod && S.vod.vod_name) || '', ep: ep.name || '' });
     const ctl = new AbortController();
     S.onlineCtl = ctl;
+    const onlineAt = performance.now();
     const timer = setTimeout(() => ctl.abort(), 180000);   // 搜索+下载+翻译全程 3min 封顶
     const state = { list: [], seen: new Set() };
     let mounted = false, doneName = null;
@@ -190,6 +200,7 @@ export function createSubtitles({
             embeddedTextTrack.mode = 'showing';
             S.subExtracting = true;   // 让位机制同样生效：记忆字幕不覆盖在线轨
             mounted = true;
+            logDiag({ event: 'online_sub_first', waitMs: Math.round(performance.now() - onlineAt) });
           }
           addEmbeddedCues(state, 'embedded', msg.blocks);
         } else if (msg.type === 'done') doneName = msg;
@@ -208,7 +219,8 @@ export function createSubtitles({
         // 部分已挂载：保留展示（完整度由日志说话），不写记忆
         logDiag({ event: 'online_sub_partial', cues: state.list.length });
       } else {
-        logDiag({ event: 'online_sub_miss' });
+        const kind = e.name === 'AbortError' ? 'timeout' : /匹配|未搜到|缺少有效/.test(e.message) ? 'no_match' : 'request';
+        logDiag({ event: 'online_sub_miss', kind });
       }
     } finally {
       clearTimeout(timer);
@@ -317,7 +329,8 @@ export function createSubtitles({
       state.seen.add(key);
       const start = Math.max(0, b.ms) / 1000;
       let cue;
-      try { cue = new VTTCue(start, start + 5, String(b.text).replace(/\r/g, '')); } catch (e) { continue; }
+      const end = Number(b.end) > Number(b.ms) ? Number(b.end) / 1000 : start + 5;
+      try { cue = new VTTCue(start, end, String(b.text).replace(/\r/g, '')); } catch (e) { continue; }
       state.list.push(cue);
       const liveTrack = trackRef === 'embedded' ? embeddedTextTrack : trackRef;
       if (!liveTrack) continue;
@@ -365,6 +378,12 @@ export function createSubtitles({
     if (track.isText === false) {
       if (/PGS/i.test(track.codec || '') && S.mediaContainer === 'mkv') { startPgsSubtitle(track); renderSubMenu(); return; }
       toast(`暂不支持 ${track.codec || '该'} 图形字幕（目前支持 PGS 位图字幕）`, 'err', 5000);
+      return;
+    }
+    // 网盘 MKV 已有随播收集器时复用实际播放字节，避免整文件并发扫描与画面争带宽。
+    if (S.panProxy && S.mediaContainer === 'mkv' && subTap?.url === raw && subTap.ready) {
+      startTapTextSubtitle(track, true);
+      renderSubMenu();
       return;
     }
     try { embeddedTextTrack = video.addTextTrack('subtitles', `内嵌字幕${track.lang ? ' · ' + track.lang : ''}`, track.lang || ''); } catch (e) {}
@@ -457,6 +476,7 @@ export function createSubtitles({
     const ok = await tapOpen(tap);
     if (subTap !== tap || gen !== S.gen) return;
     if (!ok) { subTap = null; return; }   // 网关不支持：图形字幕/回退不可用，选轨时提示
+    tap.ready = true;
     if (tap.mode) tapSchedulePoll(tap);   // 开启期间用户已选轨：补上轮询
   }
   function releaseSubtitleTap() {
@@ -518,12 +538,15 @@ export function createSubtitles({
       const j = await r.json();
       if (subTap !== tap || tap.mode !== mode || tap.trackId !== trackId) return;
       tap.cursors.set(trackId, j.next);
+      const blocks = [];
+      const decoder = new TextDecoder();
       for (const ev of j.events) {
         if (ev.track !== trackId) continue;
         const bytes = b64ToBytes(ev.b64);
         if (mode === 'pgs') pgsAddCue(ev.ms, bytes);
-        else if (tapTextState) addEmbeddedCues(tapTextState, 'embedded', [{ ms: ev.ms, text: new TextDecoder('utf-8').decode(bytes) }]);
+        else if (tapTextState) blocks.push({ ms: ev.ms, end: ev.end, text: decoder.decode(bytes) });
       }
+      if (blocks.length) addEmbeddedCues(tapTextState, 'embedded', blocks);
     } catch (e) {
       // 网络异常：下个周期再取
     } finally {
@@ -533,7 +556,7 @@ export function createSubtitles({
 
   // ---- 文字轨回退：整轨提取不可用时，随播放渐进挂载（与在线字幕同一套 TextTrack 机制）----
   let tapTextState = null;
-  function startTapTextSubtitle(track) {
+  function startTapTextSubtitle(track, pan = false) {
     const tap = subTap && subTap.url === currentRawUrl() ? subTap : null;
     clearSubTracks();
     try { embeddedTextTrack = video.addTextTrack('subtitles', `内嵌 · ${track.name || '轨道'}`, track.lang || ''); } catch (e) {}
@@ -543,7 +566,7 @@ export function createSubtitles({
     tapTextState = { list: [], seen: new Set() };
     const name = `内嵌 · ${track.name || '轨道'}（随播放同步）`;
     updateSubBtn('external', name);
-    toast('文件较大，内嵌字幕改为随播放同步加载', '', 4000);   // 明确告知：整轨提取被拒，不是无声失败
+    if (!pan) toast('文件较大，内嵌字幕改为随播放同步加载', '', 4000);   // 明确告知：整轨提取被拒，不是无声失败
     showOsd(`字幕：${name}`);
     if (tap) { tap.mode = 'text'; tap.trackId = track.trackId; tap.cursors.set(track.trackId, 0); tapSchedulePoll(tap); tapFocus(tap, track.trackId); }
   }

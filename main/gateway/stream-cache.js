@@ -84,7 +84,10 @@ function serveDirectCacheRange(res, key, start, endEx) {
       if (rr.start <= availEnd && rr.start + rr.filled > availEnd) { availEnd = rr.start + rr.filled; merged = true; }
     }
   }
-  const deliverEnd = endEx != null ? Math.min(endEx, availEnd) : availEnd;
+  // 明确的闭区间读取（如字幕样本）只有完整覆盖才命中。
+  const required = Math.min(endEx ?? Infinity, entry.total || Infinity);
+  if (endEx != null && endEx - start <= 64 * 1024 * 1024 && required > availEnd) return false;
+  const deliverEnd = Math.min(required, availEnd);
   if (deliverEnd <= start) return false;
   // 按链拼装交付字节（惰性物化各 run 的 buf）
   const chunks = [];
@@ -92,9 +95,9 @@ function serveDirectCacheRange(res, key, start, endEx) {
   while (pos < deliverEnd) {
     const rr = entry.runs.find(r => r.start <= pos && pos < r.start + r.filled);
     if (!rr) break;
-    if (!rr.buf) rr.buf = Buffer.concat(rr.parts);
+    const bytes = rr.done ? rr.buf : Buffer.concat(rr.parts, rr.filled);
     const to = Math.min(rr.start + rr.filled, deliverEnd);
-    chunks.push(rr.buf.subarray(pos - rr.start, to - rr.start));
+    chunks.push(bytes.subarray(pos - rr.start, to - rr.start));
     pos = to;
   }
   if (pos <= start) return false;

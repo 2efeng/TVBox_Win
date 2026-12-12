@@ -8,6 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const { gatewayURL: BASE_URL } = require('./gateway/runtime');
 const updater = require('./updater');
+const { playbackLog, logPreview, redact } = require('./diagnostics');
 
 const APP_NAME = 'TVBox Win';
 
@@ -124,7 +125,7 @@ function logLine(msg) {
     let stat = null;
     try { stat = fs.statSync(logFile()); } catch (e) {}
     if (stat && stat.size > 300 * 1024) fs.writeFileSync(logFile(), '');   // 轻量轮转
-    fs.appendFileSync(logFile(), `[${new Date().toISOString()}] ${msg}\n`);
+    fs.appendFileSync(logFile(), `[${new Date().toISOString()}] ${redact(msg)}\n`);
   } catch (e) {}
 }
 // ---------- GPU 选择：排除虚拟显卡，强制 Chromium 使用真实硬件（否则无视频硬解，HEVC/4K 不可播） ----------
@@ -537,7 +538,7 @@ ipcMain.handle('app:read-log', async () => {
       const len = Math.min(size, 200 * 1024);
       const buffer = Buffer.alloc(len);
       const { bytesRead } = await handle.read(buffer, 0, len, size - len);
-      return (len < size ? '…仅显示最后 200 KiB\n' : '') + buffer.toString('utf8', 0, bytesRead);
+      return (len < size ? '…仅显示最后 200 KiB\n' : '') + logPreview(name, buffer.toString('utf8', 0, bytesRead), len < size);
     } catch (e) { return e.code === 'ENOENT' ? '' : '读取失败：' + e.message; }
     finally { await handle?.close(); }
   }
@@ -548,12 +549,7 @@ ipcMain.handle('app:read-log', async () => {
 ipcMain.handle('app:log-diagnostic', (_e, entry) => {
   try {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
-    const clean = {};
-    for (const [k, v] of Object.entries(entry)) {
-      if (v == null || !['event', 'site', 'siteName', 'lineIndex', 'epIndex', 'kind', 'provider', 'track', 'codec', 'cues', 'partial', 'durationMs', 'session', 'format', 'httpStatus'].includes(k)) continue;
-      let s = typeof v === 'string' ? v : (() => { try { return JSON.stringify(v); } catch (e2) { return String(v); } })();
-      clean[k] = s.length > 1000 ? s.slice(0, 1000) + '…' : s;   // 单字段截断，整行 ≤ ~4KB
-    }
+    const clean = playbackLog(entry, app.getVersion());
     const dir = path.join(dataRoot(), 'logs');
     fs.mkdirSync(dir, { recursive: true });
     const f = path.join(dir, 'play-debug.log');

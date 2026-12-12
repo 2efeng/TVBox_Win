@@ -49,6 +49,10 @@ test('动态绑定、连续流、缓存完整性与并发预取',{timeout:15000}
       const [,s,e]=req.headers.range.match(/bytes=(\d+)-(\d*)/);
       const last=Math.min(Number(e||media.length-1),media.length-1);
       if (req.url.includes('slow')) await delay(140);
+      if (req.url.includes('broken')) {
+        return res.socket.end('HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 40-49/100\r\nContent-Length: 10\r\n\r\nabc');
+      }
+      if (req.url.includes('ignored')) return res.writeHead(200).end('ignored');
       res.writeHead(206,{'Content-Range':'bytes '+s+'-'+last+'/'+media.length,'Content-Length':last-s+1,'Content-Type':'video/mp4'});
       return res.end(media.subarray(+s,last+1));
     }
@@ -97,6 +101,29 @@ test('动态绑定、连续流、缓存完整性与并发预取',{timeout:15000}
   assert.equal(job.total,media.length);
   await call('stop','b');
   assert.equal((await call('status','a')).total,media.length);
+  const waitForStop = async owner => {
+    for (let i = 0; i < 50; i++) {
+      const status = await call('status', owner);
+      if (!status.active) return status;
+      await delay(20);
+    }
+    assert.fail('预取未按时结束');
+  };
+  const done = await waitForStop('a');
+  assert.equal(done.error, '');
+  assert.equal(done.received, media.length - Math.floor(media.length * 0.2));
+  const cached = await fetch(base + '/api/stream?url=' + encodeURIComponent(target), { headers: { range: 'bytes=800000-800019' } });
+  assert.equal(cached.headers.get('x-tvbox-cache'), 'hit');
+  assert(Buffer.from(await cached.arrayBuffer()).equals(media.subarray(800000, 800020)));
   await call('stop','a');
+  for (const name of ['broken', 'ignored']) {
+    const job = await call('start', name, { url: target + name, fromByte: 40 });
+    assert(job.ok);
+    const status = await waitForStop(name);
+    assert(status.error);
+    assert.equal(status.received, 0);
+    assert.equal(require('../main/gateway/stream-cache').directStreamCache.has(target + name), false);
+    await call('stop', name);
+  }
   assert.equal(accidental,0);
 });

@@ -10,6 +10,21 @@ test('播放上下文往返保留中文和长剧集列表，兼容旧窗口的�
   assert.equal(readPayload('#p=%'), null);
 });
 
+test('手动、自动及转码换线按集号匹配，缺集和多季歧义不能套用旧进度', async () => {
+  const { matchEpisode } = await import('../renderer/js/player/playback-state.js');
+  const line = (...names) => ({ eps: names.map(name => ({ name, id: name + '-id' })) });
+  const original = line('01', '02', '03');
+  assert.equal(matchEpisode(original, 1, line('第3集', '第1集', '第2集')), 2);
+  assert.equal(matchEpisode(original, 1, line('EP02', 'EP01')), 0);
+  assert.equal(matchEpisode(original, 1, line('第1集', '第3集')), -1);
+  assert.equal(matchEpisode(original, 1, line('S01E02', 'S02E02')), -1);
+  assert.equal(matchEpisode(line('S01E02'), 0, line('S02E02')), -1);
+  assert.equal(matchEpisode(line('S02E02'), 0, line('第2季第2集', '第1季第2集')), 0);
+  assert.equal(matchEpisode(line('蓝光'), 0, line('正片')), 0);
+  assert.equal(matchEpisode(original, 0, line('第01集', '第01集')), -1);
+  assert.equal(matchEpisode(original, 2, undefined), -1);
+});
+
 test('轨道探测失败重试有上限，换集后不再应用旧结果', async t => {
   const { createTrackProbe } = await import('../renderer/js/player/track-probe.js');
   const pending = [];
@@ -70,4 +85,17 @@ test('分块字幕跨 UTF-8 字符、损坏行、末尾无换行和服务错误'
   await assert.rejects(collect('{"type":"error","error":"解析失败"}'), /解析失败/);
   assert.equal(fmtVttTime(59.9999), '00:01:00.000');
   assert.match(toVTT('1\n00:00:01,000 --> 00:00:02,000\n测试'), /^WEBVTT[\s\S]+测试/);
+});
+
+test('资源和账号问题与网络超时分类，失效的分享不触发转存刷新', async () => {
+  const { playbackFailure } = await import('../renderer/js/player/playback-state.js');
+  const classify = msg => playbackFailure('parse', msg);
+  assert.equal(classify('还没有配置光鸭 Token，请先去配置中心登录光鸭'), 'login');
+  assert.equal(classify('UC Cookie 已失效，请重新登录'), 'login');
+  assert.equal(classify('请先在配置中心登录移动云盘'), 'login');
+  assert.equal(classify('本月存储额度不足'), 'quota');
+  assert.equal(classify('该分享链接无法转存解析（分享可能已失效、已被取消或不含视频文件）'), 'unavailable');
+  assert.equal(classify('分享 stoken 已过期'), 'refresh');
+  assert.equal(classify('加载配置源失败，连接/握手超时'), 'timeout');
+  assert.equal(classify('Failed to fetch'), 'network');
 });

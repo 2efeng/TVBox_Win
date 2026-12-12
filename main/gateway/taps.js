@@ -83,7 +83,7 @@ function handleTap(req, res, pathname, searchParams) {
     const snap = tap.snapshot(after, track, 200, 6 * 1024 * 1024);
     res.writeHead(200, JSONT);
     return res.end(JSON.stringify({
-      events: snap.events.map((e) => ({ seq: e.seq, track: e.track, ms: e.ms, b64: e.data.toString('base64') })),
+      events: snap.events.map((e) => ({ seq: e.seq, track: e.track, ms: e.ms, end: e.end, b64: e.data.toString('base64') })),
       next: snap.next, latest: snap.latest, total: snap.total,
       tracks: Object.fromEntries([...tap.tracks].map(([id, t]) => [id, t.codec]))
     }));

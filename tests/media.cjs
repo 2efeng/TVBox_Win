@@ -3,7 +3,9 @@
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http'), assert = require('assert/strict'), cp = require('child_process'), { once } = require('events');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tvbox-media-'));
 const listen = async server => { server.listen(0, '127.0.0.1'); await once(server, 'listening'); return server.address().port };
+let panRequests = 0;
 const origin = http.createServer((req, res) => {
+ if (req.url.startsWith('/spider/')) panRequests++;
  const file = path.basename(req.url);
  if (!fs.existsSync(path.join(dir, file))) return res.writeHead(404).end();
  const buf = fs.readFileSync(path.join(dir, file));
@@ -15,7 +17,7 @@ const origin = http.createServer((req, res) => {
  res.end(buf.subarray(s, e + 1));
 });
 (async() => {
-const port = await listen(origin); process.env.TVBOX_WIN_PORT = String(port); process.env.TVBOX_PRELOAD_AUTOSTART = '0';
+const port = await listen(origin); process.env.TVBOX_WIN_PORT = process.env.TVBOX_WIN_BACKEND_PORT = String(port); process.env.TVBOX_PRELOAD_AUTOSTART = '0';
 const component = require('../main/ffmpeg')(() => dir);
 let ff = await component.ensure();
 console.log('component', component.status);
@@ -24,12 +26,14 @@ function make(...params) { cp.execFileSync(ff, ['-v', 'error', '-nostdin', ...pa
 fs.writeFileSync(path.join(dir, 's.srt'), '1\n00:00:00,500 --> 00:00:01,800\nEpisode 1\n\n2\n00:00:02,000 --> 00:00:03,800\nSecond line\n');
 make('-f', 'lavfi', '-i', 'testsrc2=size=360x240:rate=24:duration=5', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=5', '-i', 's.srt', '-map', '0', '-map', '1', '-map', '1', '-map', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a:0', 'ac3', '-c:a:1', 'aac', '-c:s', 'srt', 'sample.mkv');
 make('-i', 'sample.mkv', '-map', '0:v', '-map', '0:a:1', '-map', '0:s:0', '-c', 'copy', '-c:s', 'mov_text', '-movflags', '+faststart', 'sample.mp4');
+make('-i', 'sample.mkv', '-map', '0', '-c', 'copy', '-c:s', 'ass', 'ass.mkv');
+make('-i', 'sample.mkv', '-map', '0:v', '-map', '0:a', '-c', 'copy', '-movflags', '+faststart', 'mixed.mp4');
 make('-i', 'sample.mp4', '-sn', '-c', 'copy', '-f', 'hls', '-hls_time', '2', 'sample.m3u8');
 const gw = require('../main/server');
 const bound = await gw.startServer({ dataRoot: dir });
 const base = 'http://127.0.0.1:' + bound + '/api/';
 const url = ext => encodeURIComponent('http://127.0.0.1:' + port + '/sample.' + ext);
-const fetch0 = async(route) => fetch(base + route, { signal: AbortSignal.timeout(10000) });
+const fetch0 = async (route, options) => fetch(base + route, { signal: AbortSignal.timeout(10000), ...options });
 try {
  for (const ext of ['mkv', 'mp4']) {
   const tracks = await (await fetch0('media_tracks?url=' + url(ext))).json();
@@ -53,14 +57,90 @@ try {
     assert.equal(tap.events.length, 2);
   }
  }
+ // 模拟实际网盘原画，播放后才开启字幕，必须可以从现有 Range 缓存回放。
+ const pan = 'http://127.0.0.1:' + bound + '/spider/test/proxy/baidu/';
+ for (const file of ['sample.mkv', 'ass.mkv']) {
+   const raw = pan + file;
+   const target = encodeURIComponent(raw);
+   const meta = await (await fetch0('media_tracks?url=' + target)).json();
+   const tracks = meta.subtitleTracks.map(t => ({ id: t.trackId, codec: t.codec }));
+   assert.equal(tracks.length, 1);
+   const data = fs.readFileSync(path.join(dir, file));
+   let offset = 0;
+   for (let part = 0; offset < data.length && part < 10; part++) {
+     const stream = await fetch0('stream?url=' + target, { headers: { range: 'bytes=' + offset + '-' } });
+     assert.equal(stream.status, 206);
+     const received = Buffer.from(await stream.arrayBuffer());
+     assert(received.length && received.equals(data.subarray(offset, offset + received.length)), '错误的媒体区间 ' + offset);
+     offset += received.length;
+   }
+   assert.equal(offset, data.length);
+   const before = panRequests;
+   const postTap = action => fetch0('subtitle/tap/' + action + '?owner=media-test', {
+     method: 'POST', headers: { 'content-type': 'application/json' },
+     body: JSON.stringify({ url: raw, tracks, focus: tracks[0].id })
+   });
+   const started = await (await postTap('start')).json();
+   assert(started.ok && started.replayed > 0);
+   const cues = await (await fetch0('subtitle/tap/cues?url=' + target + '&track=' + tracks[0].id)).json();
+   assert.equal(panRequests, before);
+   assert.deepEqual(cues.events.map(ev => Buffer.from(ev.b64, 'base64').toString()), ['Episode 1', 'Second line']);
+   assert.deepEqual(cues.events.map(ev => ev.end - ev.ms), [1300, 1800]);
+   assert((await postTap('stop')).ok);
+   console.log(file, 'cached subtitle playback with correct durations, no extra media requests');
+   const embedded = await fetch0('subtitle/embed?url=' + target + '&track=' + tracks[0].id);
+   const batch = (await embedded.text()).trim().split('\n').map(s => JSON.parse(s));
+   assert.equal(batch.at(-1).type, 'done', batch.at(-1).error);
+   assert.deepEqual(batch.filter(e => e.type === 'blocks').flatMap(e => e.blocks.map(b => b.text)), ['Episode 1', 'Second line']);
+ }
+ // 选轨必须在后端原画、缓存和普通直连上都生效，并保持原始缓存不变。
+ const inspector = require('../lib/media-inspector');
+ for (const file of ['sample.mkv', 'mixed.mp4']) {
+   const original = fs.readFileSync(path.join(dir, file));
+   const swap = file.endsWith('mkv') ? inspector.swapMkvAudioTrack : inspector.swapMp4AudioTrack;
+   const selected = swap(original, 1);
+   assert(!selected.equals(original), '测试文件缺少第二音轨');
+   assert.equal(selected.length, original.length);
+   const raw = encodeURIComponent(pan + file);
+   const direct = encodeURIComponent('http://127.0.0.1:' + port + '/' + file);
+   for (const [source, index] of [[raw, 1], [raw, 1], [raw, null], [direct, 1], [direct, null]]) {
+     const route = 'stream?url=' + source + (index == null ? '' : '&audio_track=' + index);
+     const response = await fetch0(route, { headers: { range: 'bytes=0-' } });
+     const data = Buffer.from(await response.arrayBuffer());
+     const expected = index == null ? original : selected;
+     assert.equal(response.status, 206);
+     assert.equal(data.length, Number(response.headers.get('content-length')));
+     assert(data.length >= 256 * 1024);
+     assert(data.equals(expected.subarray(0, data.length)), '音轨文件头错误或响应错序');
+   }
+   fs.writeFileSync(path.join(dir, 'swapped-' + file), selected);
+   const meta = await (await fetch0('media_tracks?url=' + encodeURIComponent(pan + 'swapped-' + file))).json();
+   assert.equal(meta.audioTracks[0].codec, 'AAC');
+   assert.equal(meta.audioTracks[1].codec, 'AC3');
+   make('-i', 'swapped-' + file, '-map', '0:a:0', '-t', '1', '-f', 'null', '-');
+   console.log(file, 'selected AAC and kept original on raw, cached and direct media');
+ }
  const hls = await(await fetch0('stream?url=' + url('m3u8'))).text();
  console.log('HLS rewritten', hls.includes('/api/stream?')); assert(hls.includes('/api/stream?'));
+ // 解码选中的第二条音轨，校验 PCM 与本机直接解码的字节完全相同。
+ const selectedAudio = await fetch0('audio_pcm?track=1&rate=2&url=' + encodeURIComponent(pan + 'sample.mkv'));
+ const pcm = Buffer.from(await selectedAudio.arrayBuffer());
+ const expected = cp.execFileSync(ff, ['-v', 'error', '-nostdin', '-i', 'sample.mkv', '-map', '0:a:1',
+   '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1'],
+   { cwd: dir, windowsHide: true, timeout: 15000, maxBuffer: 2 * 1024 * 1024 });
+ assert(pcm.length && pcm.equals(expected), '本地解码未返回所选音轨');
+ console.log('PCM track=1 rate=2 matches FFmpeg', pcm.length, 'bytes');
  for (const ss of [0, 2]) {
-  const r = await fetch0('audio_pcm?ss=' + ss + '&url=' + url('mkv'));
+  const audioUrl = ss ? encodeURIComponent(pan + 'sample.mkv') : url('mkv');
+  const r = await fetch0('audio_pcm?ss=' + ss + '&url=' + audioUrl);
   const audio = Buffer.from(await r.arrayBuffer());
   console.log('PCM', ss, r.status, r.headers.get('content-type'), audio.length, 'bytes'); assert(audio.length >= (4.8 - ss) * 192000); assert(audio.some(b => b !== 0));
  }
 } finally { gw.stopServer(); }
+cp.execFileSync(process.execPath, [path.resolve(__dirname, '../scripts/smoke.js')], {
+ env: { ...process.env, TVBOX_TEST_MEDIA: path.join(dir, 'sample.mp4') },
+ stdio: 'inherit', windowsHide: true, timeout: 55000
+});
 })().catch(e => { console.error(e); process.exitCode = 1 }).finally(() => {
  origin.closeAllConnections(); origin.close();
  if (path.dirname(dir) === path.resolve(os.tmpdir()) && /^tvbox-media-[a-zA-Z0-9]{6}$/.test(path.basename(dir)))fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });

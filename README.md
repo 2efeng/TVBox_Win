@@ -112,6 +112,7 @@ TVBox_Win/
 │   ├── preload.js            三个窗口共用的原生能力接口
 │   ├── server.js             回环网关启停、路由分发、后端反向代理
 │   ├── gateway/              流代理、缓存、预取、字幕和静态资源
+│   ├── diagnostics.js        播放事件、网关统计与日志脱敏
 │   ├── backend-bridge.js     后端子进程启动、重启、日志、出网配置
 │   ├── profile.js            固定目录持久化和并发写入检查
 │   └── …                     音频组件、更新、下载和接口缓存
@@ -160,7 +161,7 @@ TVBox_Win/
 
 - `npm test` 运行 Node 测试和隔离的离屏 Electron 测试，使用本机模拟数据。安装保护测试需要已缓存的 NSIS 或环境变量 `MAKENSIS` 指向编译器。
 - `npm run test:smoke` 单独测试页面和 Worker 加载。可用 `TVBOX_TEST_ARCHIVE` 指向打包的 `app.asar`，旁边需要对应的 `app.asar.unpacked`。
-- `npm run test:media` 在临时目录生成 MKV、MP4 和 HLS，检查多音轨、字幕首次及缓存读取、PCM 解码和拖动。优先使用系统 FFmpeg，未找到时会联网下载并校验组件。
+- `npm run test:media` 在临时目录生成 MKV、MP4 和 HLS，检查多音轨、字幕首次及缓存读取、PCM 解码和拖动，并在离屏播放器中验证合成视频首帧、暂停和关窗。优先使用系统 FFmpeg，未找到时会联网下载并校验组件。
 - `npm run dist` 生成两个 Windows x64 文件，便携版使用独立配置排除预置库，测试代码与本地开发数据不进入发行包。
 
 ---
@@ -177,11 +178,14 @@ GPU（NVIDIA/AMD/Intel 均可），配合内置 hls.js 1.7.4（支持 TS 封装 
 需先在「设置中心 → 网盘账号」登录对应网盘（夸克/UC/百度扫码登录即可）。登录后可直接解析网盘直链，
 大文件自动走转存。
 
-**Q: 怎么查看"后台"（引擎日志）？**
-三个途径：
-1. **应用内查看**：设置中心 → 应用设置 → 服务状态 → 「引擎日志」，可切 main.log（网关）/ backend.log（引擎），支持自动刷新；
-2. **日志文件**：`<数据目录>\logs\`（main.log + backend.log），托盘右键 →「打开日志目录」直达；
-3. **数据目录**：托盘右键 →「打开数据目录」，或设置中心「📁 打开数据目录」按钮。
+**怎样排查起播慢、拖动卡住或没有声音？**
+
+播放时按 **Q** 查看线路解析、媒体加载、点击到可播放和视频首帧的耗时，以及当前连续缓冲、卡顿和丢帧。诊断时先记下播放时间，再到「设置中心 → 应用设置 → 服务状态 → 引擎日志」查看记录，也可在托盘菜单打开日志目录。
+
+- `play-debug.log` 按 `session` 和 `attempt` 区分窗口与播放尝试。`play_ok` 表示已可播放，`first_frame` 记录视频帧回调，`play_end` 汇总关窗、换线、拖动与卡顿。均使用毫秒记录耗时。
+- `main.log` 中的 `[Stream]` 用 `session.attempt` 关联原画分段。`cancelBeforeHead` 表示请求方提前取消，`detachedComplete` 表示取消后网关收完了当前段，`recovered` 表示补流成功，`shortRead` 表示收到的数据仍不完整。内部探测、预取和本地解码归入 `internal`。
+- `backend.log` 每 30 秒汇总推流和健康检查。看到 `early_close` 时，请结合播放器事件和网关统计判断原因。单独的提前关闭记录无法证明画面卡顿。
+- 日志时间戳中的 `Z` 表示 UTC。新版会过滤媒体地址和敏感字段。升级前的原始文件仍可能含有签名链接，分享日志时请留意个人信息。
 
 **Q: 本机配置、Cookie 之类保存在哪？**
 程序优先将数据保存在 EXE 所在目录的 `data` 下。目录不可写时使用 `%APPDATA%\TVBox Win\appdata`，开发版使用项目根目录。以托盘的「打开数据目录」为准。
@@ -190,7 +194,7 @@ GPU（NVIDIA/AMD/Intel 均可），配合内置 hls.js 1.7.4（支持 TS 封装 
 |---|---|
 | `wexfnwconfig.json` | **配置库**：网盘 Cookie/Token、站源启停排序、代理设置、Emby 等 |
 | `data/fake115share.db` | 115 预置分享库 |
-| `logs/main.log` · `logs/backend.log` | 网关日志 · 引擎日志 |
+| `logs/main.log` · `logs/backend.log` · `logs/play-debug.log` | 网关、引擎及播放日志 |
 | `vod_cache*/` | 视频流缓存（可随时整个删除，自动重建） |
 | `userdata/` | 订阅、分集进度、收藏、偏好和按集保存的字幕 |
 | 浏览器 localStorage | 按页面来源保存的源缓存、临时播放数据 |

@@ -2,16 +2,20 @@
 export function createTrackProbe({ state, currentUrl, request, apply, notify }) {
   const cache = new Map();
   let failures = 0;
-  let retry;
+  let retry, requestController;
   function reset() {
     clearTimeout(retry);
+    requestController?.abort();
+    requestController = null;
     failures = 0;
   }
   async function probe(force = false) {
     const { gen, curHeader } = state;
     const url = currentUrl();
     if (!url) return;
-    const current = () => state.gen === gen && currentUrl() === url;
+    requestController?.abort();
+    const controller = requestController = new AbortController();
+    const current = () => !controller.signal.aborted && state.gen === gen && currentUrl() === url;
     const hit = cache.get(url);
     try {
       let meta;
@@ -19,7 +23,7 @@ export function createTrackProbe({ state, currentUrl, request, apply, notify }) 
         meta = hit.meta;
       } else {
         const params = new URLSearchParams({ url, headers: JSON.stringify(curHeader || {}) });
-        meta = await request('/api/media_tracks?' + params, null, 120000);
+        meta = await request('/api/media_tracks?' + params, null, 120000, controller.signal);
         if (!current()) return;
         if (meta?.error) throw Error(meta.error);
         cache.set(url, { at: Date.now(), meta });

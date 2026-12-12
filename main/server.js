@@ -247,6 +247,7 @@ function bindWithRetry(port, attempts) {
 
 function stopServer() {
   prefetch.stopAll();
+  runtime.streamStats.flush();
   clearStreams();
   clearTaps();
   runtime.streamBytes = 0;

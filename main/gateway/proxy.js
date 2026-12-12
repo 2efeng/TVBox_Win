@@ -1,11 +1,11 @@
 const http = require('http');
 const https = require('https');
 const { Transform } = require('stream');
-const { swapMp4AudioTrack, swapMkvAudioTrack } = require('../../lib/media-inspector');
+const { audioSelection, createAudioHeader } = require('./audio-header');
 const { rawBackendStream } = require('./backend-stream');
 const { serveDirectCacheRange } = require('./stream-cache');
 const { subtitleTapFor } = require('./taps');
-const { isBackendProxyStreamUrl, BACKEND_PORT, gatewayURL, streamDebug, runtime } = require('./runtime');
+const { isBackendProxyStreamUrl, BACKEND_PORT, streamDebug, runtime } = require('./runtime');
 
 // 上游连接复用：HLS 一个视频几十段，每段省一次 TCP+TLS 握手（约 100-300ms/段）
 const upstreamAgents = {
@@ -40,20 +40,22 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
 
   const parsedUrl = new URL(targetUrl);
   const clientLib = parsedUrl.protocol === 'https:' ? https : http;
+  const audioTrack = audioSelection(req);
   const reqTag = 'st-' + Math.random().toString(36).slice(2, 8);
   // 后端推流地址（任意蜘蛛 /spider/<x>/proxy/，如 muou 网盘原画多线程代理）：
   // 响应头含中文文件名会被 Node HTTP 解析器拒收（实测 muou 站夸克原画
   // 100% 复现 Invalid header value char → 502 → 播放器跳极速线）。
   // 改走原始 socket 转发（头清洗 + 206 补 CL + 超时重试）。
   if (isBackendProxyStreamUrl(targetUrl)) {
-    streamDebug(`${reqTag} start raw-backend-stream range=${req.headers.range || '-'} url=${targetUrl.slice(0, 90)}`);
+    streamDebug(`${reqTag} start raw-backend-stream range=${req.headers.range || '-'} host=${parsedUrl.hostname}`);
     return rawBackendStream(res, {
       method: req.method,
       pathWithQuery: parsedUrl.pathname + parsedUrl.search,
       srcHeaders: { range: req.headers.range, 'user-agent': req.headers['user-agent'] },
-      port: Number(parsedUrl.port) || BACKEND_PORT,
+      port: BACKEND_PORT,   // 目标可能已经是网关回环地址，避免再进一次代理
       tag: reqTag,
-      srcUrl: targetUrl
+      srcUrl: targetUrl, audioTrack,
+      playback: new URL(req.url, 'http://localhost').searchParams.get('playback')
     });
   }
   // 本地后端推流地址（夸克等网盘原画多线程代理）：Chrome 播放器会「首发-
@@ -61,7 +63,7 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
   // 允许超时重试一次，避免 demuxer 拿不到 moov 报 data source error
   const isSelfBackendProxy = /^127\.0\.0\.1$/.test(parsedUrl.hostname) && /\/spider\/push\/proxy\//.test(parsedUrl.pathname);
   const upstreamTimeout = isSelfBackendProxy ? 45000 : UPSTREAM_TIMEOUT;
-  streamDebug(`${reqTag} start range=${req.headers.range || '-'} self=${isSelfBackendProxy} to=${upstreamTimeout} url=${targetUrl.slice(0, 90)}`);
+  streamDebug(`${reqTag} start range=${req.headers.range || '-'} self=${isSelfBackendProxy} to=${upstreamTimeout} host=${parsedUrl.hostname}`);
 
   const makeAttempt = () => clientLib.request(targetUrl, {
     method: 'GET',
@@ -170,165 +172,25 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
       proxyRes.statusCode = 200;
     }
 
-    proxyRes.on('data', b => { runtime.streamBytes += b.length; });
+    const media = proxyRes.statusCode === 200 || proxyRes.statusCode === 206;
+    const crStart = /bytes\s+(\d+)-/i.exec(proxyRes.headers['content-range'] || '');
+    let offset = proxyRes.statusCode === 206 ? (crStart ? Number(crStart[1]) : Math.max(0, rangeStart)) : 0;
+    const header = media && !offset ? createAudioHeader(audioTrack) : null;
+    proxyRes.on('data', chunk => {
+      runtime.streamBytes += chunk.length;
+      if (media) subtitleTapFor(cacheKey)?.feed(offset, chunk);
+      offset += chunk.length;
+    });
+    proxyRes.on('error', () => { if (!res.destroyed) res.destroy(); });
     res.writeHead(proxyRes.statusCode, resHeaders);
-
-    const reqUrlObj = new URL(req.url, gatewayURL());
-    const hasAudioTrackParam = reqUrlObj.searchParams.has('audio_track');
-    const targetAudioTrack = hasAudioTrackParam ? parseInt(reqUrlObj.searchParams.get('audio_track'), 10) : -1;
-    const rangeHeader = req.headers.range || '';
-    const isStartOfFile = !rangeHeader || rangeHeader.startsWith('bytes=0-');
-
-    let isSmallProbe = false;
-    if (rangeHeader && rangeHeader.startsWith('bytes=0-')) {
-      const m = rangeHeader.match(/bytes=0-(\d+)/);
-      if (m && parseInt(m[1], 10) < 131072) isSmallProbe = true;
-    }
-
-    if (!isSmallProbe && hasAudioTrackParam && targetAudioTrack >= 0 && isStartOfFile &&
-        (contentTypeHeader === 'video/mp4' || contentTypeHeader === 'video/x-matroska' ||
-         targetUrl.includes('.mp4') || targetUrl.includes('.mkv') || !isM3u8)) {
-      let initialChunks = [];
-      let totalBytes = 0;
-      let intercepted = false;
-      let passthrough = false;        // moov 在文件尾：放弃拦截，已缓冲块透传
-      let targetScanBytes = 8 * 1024 * 1024;
-      let detectedHeader = false;
-
-      // 音轨改写绝不能向响应流抛异常：截断的 moov/Tracks 会让二进制解析
-      // 抛 RangeError——不兜底则已缓冲的首部块丢失（流缺 ftyp/moov 无法
-      // 解码）或 res.end 被跳过（响应挂死）。失败一律退回原始缓冲透传
-      const trySwap = (fullBuf) => {
-        try {
-          const isEbml = fullBuf[0] === 0x1a && fullBuf[1] === 0x45 && fullBuf[2] === 0xdf && fullBuf[3] === 0xa3;
-          const out = isEbml
-            ? swapMkvAudioTrack(fullBuf, targetAudioTrack)
-            : swapMp4AudioTrack(fullBuf, targetAudioTrack);
-          return out && out.length ? out : fullBuf;
-        } catch (e) {
-          streamDebug(`${reqTag} audio swap failed, passthrough: ${e.message}`);
-          return fullBuf;
-        }
-      };
-
-      const flushBuffered = () => {
-        // 顺序写回已缓冲块（分片 + 背压，避免单次大块 write 卡事件循环）
-        let i = 0;
-        const writeNext = () => {
-          while (i < initialChunks.length) {
-            if (res.destroyed || res.writableEnded) { initialChunks = null; return; }
-            if (!res.write(initialChunks[i++])) { res.once('drain', writeNext); return; }
-          }
-          initialChunks = null;
-        };
-        writeNext();
-      };
-
-      proxyRes.on('data', (chunk) => {
-        if (intercepted && passthrough) {
-          if (!res.destroyed && !res.writableEnded) {
-            if (!res.write(chunk)) {
-              proxyRes.pause();
-              res.once('drain', () => { if (!proxyRes.destroyed) proxyRes.resume(); });
-            }
-          }
-          return;
-        }
-        if (intercepted) {
-          if (!res.destroyed && !res.writableEnded) {
-            if (!res.write(chunk)) {
-              proxyRes.pause();
-              res.once('drain', () => { if (!proxyRes.destroyed) proxyRes.resume(); });
-            }
-          }
-          return;
-        }
-
-        initialChunks.push(chunk);
-        totalBytes += chunk.length;
-        if (!detectedHeader && totalBytes >= 64) {
-          const probe = Buffer.concat(initialChunks);
-          if (probe[0] === 0x1a && probe[1] === 0x45 && probe[2] === 0xdf && probe[3] === 0xa3) {
-            detectedHeader = true;
-            targetScanBytes = 256 * 1024;
-          } else {
-            const prefix = (probe.toString('hex', 0, 4) === '89504e47') ? 8 : 0;
-            let p = prefix;
-            while (p + 8 <= probe.length) {
-              let sz = probe.readUInt32BE(p);
-              const ty = probe.toString('latin1', p + 4, p + 8);
-              if (sz === 1 && p + 16 <= probe.length) {
-                sz = Number(probe.readBigUInt64BE(p + 8));
-                if (sz < 16) break;
-              }
-              if (ty === 'moov') {
-                detectedHeader = true;
-                targetScanBytes = Math.min(p + sz + 64, 8 * 1024 * 1024);
-                break;
-              }
-              // moov 在文件尾（ftyp→mdat 布局）：扫到 mdat 即放弃拦截转透传，
-              // 不再白拉最多 8MB 才失败
-              if (ty === 'mdat') {
-                intercepted = true;
-                passthrough = true;
-                flushBuffered();
-                return;
-              }
-              if (sz < 8 || p + sz > probe.length) break;
-              p += sz;
-            }
-          }
-        }
-        if (totalBytes >= targetScanBytes) {
-          intercepted = true;
-          const fullBuf = Buffer.concat(initialChunks);
-          initialChunks = null;
-          const modified = trySwap(fullBuf);
-          // 改写结果分片写回（256KB + 背压），多播放器并发内存峰值显著下降
-          if (!res.destroyed && !res.writableEnded) {
-            let off = 0;
-            const writeSlice = () => {
-              while (off < modified.length) {
-                if (res.destroyed || res.writableEnded) return;
-                const end = Math.min(off + 256 * 1024, modified.length);
-                if (!res.write(modified.subarray(off, end))) {
-                  off = end;
-                  res.once('drain', writeSlice);
-                  return;
-                }
-                off = end;
-              }
-            };
-            writeSlice();
-          }
-        }
+    if (header) {
+      // 使用同一条 pipe 链保序并传递背压，避免首部还在排队时后续数据先发。
+      const selected = new Transform({
+        transform(chunk, _encoding, cb) { cb(null, header.write(chunk)); },
+        flush(cb) { cb(null, header.finish()); }
       });
-
-      proxyRes.on('end', () => {
-        if (!intercepted && initialChunks && initialChunks.length > 0) {
-          const fullBuf = Buffer.concat(initialChunks);
-          const modified = trySwap(fullBuf);
-          if (!res.destroyed && !res.writableEnded) res.write(modified);
-          initialChunks = null;
-        }
-        if (!res.destroyed && !res.writableEnded) res.end();
-      });
-
-      proxyRes.on('error', () => { if (!res.destroyed) res.destroy(); });
-      return;
-    }
-
-    // 内嵌字幕收集器（CDN 直链等通用路径）：透传的同时按文件偏移喂入
-    const subTap = subtitleTapFor(targetUrl);
-    if (subTap) {
-      const crStart = /bytes\s+(\d+)-/i.exec(proxyRes.headers['content-range'] || '');
-      let off = proxyRes.statusCode === 206 ? (crStart ? Number(crStart[1]) : Math.max(0, rangeStart)) : 0;
-      const tapper = new Transform({
-        transform(c, _encoding, cb) { subTap.feed(off, c); off += c.length; cb(null, c); }
-      });
-      // 上游半途出错：两头一起掐断，别让下游挂着等一个永远不会来的结尾
-      proxyRes.on('error', () => { try { tapper.destroy(); } catch (e) {} if (!res.destroyed) res.destroy(); });
-      proxyRes.pipe(tapper).pipe(res);
+      selected.on('error', () => res.destroy());
+      proxyRes.pipe(selected).pipe(res);
       return;
     }
     proxyRes.pipe(res);

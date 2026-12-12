@@ -15,7 +15,7 @@ export function infoPanel(video, state, details, onOffset) {
       onOffset(key, n);
     };
   }
-  let lastTransfer, speed, timer, cache = 0, codec = '', frames, frameTime, fps = 0;
+  let lastTransfer, speed, timer, cache = 0, frames, frameTime, fps = 0;
   async function update() {
     const q = video.getVideoPlaybackQuality();
     const t = performance.now();
@@ -23,10 +23,11 @@ export function infoPanel(video, state, details, onOffset) {
     frames = q.totalVideoFrames; frameTime = t;
     const d = details();
     const decoded = (video.webkitVideoDecodedByteCount || 0) + (video.webkitAudioDecodedByteCount || 0);
+    const stallMs = (state.stallMs || 0) + (state.stallAt != null ? t - state.stallAt : 0);
     const rows = [
       ['播放线路', d.line || '—'],
       ['封装', state.hlsMode ? 'HLS' : state.mediaContainer?.toUpperCase() || '自动'],
-      ['视频', [codec, video.videoWidth ? video.videoWidth + ' × ' + video.videoHeight : '—'].filter(Boolean).join(' · ')],
+      ['视频', [d.codec, video.videoWidth ? video.videoWidth + ' × ' + video.videoHeight : '—'].filter(Boolean).join(' · ')],
       ['实时帧率', fps.toFixed(1) + ' fps'],
       ['丢帧 / 总帧', q.droppedVideoFrames + ' / ' + q.totalVideoFrames],
       ['音轨', state.audioTracks?.[Math.max(0, state.audioIdx)]?.codec || '默认'],
@@ -34,10 +35,12 @@ export function infoPanel(video, state, details, onOffset) {
       ['字幕', d.sub || '关闭'],
       ['已缓冲', Math.max(0, d.buffered - video.currentTime).toFixed(1) + ' 秒'],
       ['网关流量', speed == null ? '采样中' : speed.toFixed(2) + ' MiB/s'],
-      ['卡顿', (state.stalls || 0) + ' 次 · ' + ((state.stallMs + (state.stallAt ? performance.now() - state.stallAt : 0)) / 1000).toFixed(1) + ' 秒'],
+      ['卡顿', (state.stalls || 0) + ' 次 · ' + (stallMs / 1000).toFixed(1) + ' 秒'],
       ['视频首帧', state.frameMs ? (state.frameMs / 1000).toFixed(2) + ' 秒' : '—'],
       ['网关流缓存', (cache / 1048576).toFixed(1) + ' MiB'],
       ['已解码数据', (decoded / 1048576).toFixed(1) + ' MiB'],
+      ['线路解析', state.resolveMs != null ? (state.resolveMs / 1000).toFixed(2) + ' 秒' + (state.fromCache ? ' · 缓存' : '') : '—'],
+      ['媒体加载', state.mediaMs != null ? (state.mediaMs / 1000).toFixed(2) + ' 秒' : '—'],
       ['点击到可播放', state.startMs != null ? (state.startMs / 1000).toFixed(2) + ' 秒' : '加载中']
     ];
     data.replaceChildren(...rows.map(([a, b]) => el('div', {}, el('span', {}, a), el('strong', {}, b))));
@@ -55,7 +58,7 @@ export function infoPanel(video, state, details, onOffset) {
     panel.classList.toggle('hidden');
     clearInterval(timer);
     if (!panel.classList.contains('hidden')) {
-      codec = details().codec || ''; frameTime = 0; lastTransfer = null; speed = null; fps = 0;
+      frameTime = 0; lastTransfer = null; speed = null; fps = 0;
       update(); timer = setInterval(update, 1000);
     }
   }

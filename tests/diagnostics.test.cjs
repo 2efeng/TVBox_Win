@@ -1,0 +1,68 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { compactBackendLog, playbackLog, logPreview, createStreamStats, redact } = require('../main/diagnostics');
+
+test('高频推流和健康检查按时间窗口合并，不保留带有签名的播放地址', () => {
+  let now = 10;
+  const lines = [];
+  const sink = compactBackendLog(line => lines.push(line), () => now);
+  for (let i = 0; i < 100; i++) {
+    const reqId = 'req-' + i;
+    sink.line(JSON.stringify({ reqId, time: now, req: { url: '/spider/muou/proxy/baidu/privatevalue?pst=privatevalue' } }));
+    now += 500;
+    sink.line(JSON.stringify({ reqId, time: now, res: { statusCode: 206 }, msg: i === 5 ? 'stream closed prematurely' : 'request completed' }));
+  }
+  sink.line(JSON.stringify({ reqId: 'detail', req: { url: '/spider/muou/detail?token=privatevalue' }, time: now }));
+  sink.line(JSON.stringify({ reqId: 'detail', res: { statusCode: 200 }, responseTime: 2281, time: now + 2281 }));
+  sink.line('[QuarkPlay] api.request.start {"step":"api.request.start","params":{"pwd_id":"privatevalue"}}');
+  sink.flush();
+  assert(!lines.join('').includes('privatevalue'));
+  const events = lines.map(line => JSON.parse(line));
+  assert.equal(events.length, 4);
+  const summary = events.find(e => e.event === 'requests');
+  assert.equal(summary.count, 100);
+  assert.equal(summary.completed, 99);
+  assert.equal(summary.earlyClose, 1);
+  assert.equal(summary.maxMs, 500);
+  assert(events.some(e => e.route === 'spider/muou/detail' && e.ms === 2281));
+  assert(events.some(e => e.event === 'early_close'));
+});
+
+test('播放日志只保留允许的字段和数字，丢弃直链、异常正文和请求头', () => {
+  const d = playbackLog({ event: 'play_ok', session: 'test', durationMs: 1300.3, site: 'https://example.test/key', stage: 'buffer',
+    pan: true, headers: { Cookie: 'privatevalue' }, readyMs: 1599.7, msg: 'raw', url: 'unknown', mediaMs: NaN }, '1.6.6');
+  assert.deepEqual(d, { version: '1.6.6', event: 'play_ok', session: 'test', durationMs: 1300, stage: 'buffer', pan: true, readyMs: 1600 });
+  assert(!redact('ffmpeg http://127.0.0.1/video?pst=privatevalue').includes('privatevalue'));
+  assert(!redact('Cookie: privatevalue').includes('privatevalue'));
+});
+
+test('设置窗口读取旧日志时隐藏地址、账号字段和被截断的第一行', () => {
+  const stamp = '[2026-12-12T17:11:22.000Z] ';
+  const play = { event: 'play_fail', kind: 'parse', direct: 'privatevalue', epId: 'privatevalue',
+    resp: { header: { Cookie: 'privatevalue' } }, durationMs: '3100' };
+  const preview = logPreview('play-debug.log', 'privatevalue\n' + stamp + JSON.stringify(play), true);
+  assert.equal(preview, stamp + JSON.stringify({ event: 'play_fail', kind: 'parse', durationMs: 3100 }));
+  const backend = logPreview('backend.log', JSON.stringify({ time: 100, req: {
+    url: '/spider/a/proxy/baidu/privatevalue?token=privatevalue', headers: { Cookie: 'privatevalue' }
+  } }));
+  assert.equal(JSON.parse(backend).route, 'stream/a/baidu');
+  assert(!backend.includes('privatevalue'));
+});
+
+test('原画诊断按窗口与播放代次汇总，区分取消、短读和补流，不信任 URL 作为会话标识', () => {
+  const summaries = [];
+  const stats = createStreamStats(s => summaries.push(s));
+  const key = '152c8db0-d54f-482c-8a22-6a8d18293357.';
+  stats.record(key + 1, 'cancelBeforeHead');
+  stats.record(key + 1, 'shortRead', 2, 8);
+  stats.record(key + 2, 'recovered', 8, 8);
+  stats.record('https://example.test/privatevalue', 'cacheHit');
+  stats.flush();
+  assert.equal(summaries.length, 3);
+  assert.equal(summaries[0].count, 2);
+  assert.equal(summaries[0].missingBytes, 6);
+  assert.equal(summaries[0].cancelBeforeHead, 1);
+  assert.equal(summaries[1].recovered, 1);
+  assert.equal(summaries[2].playback, 'internal');
+  assert(!JSON.stringify(summaries).includes('privatevalue'));
+});

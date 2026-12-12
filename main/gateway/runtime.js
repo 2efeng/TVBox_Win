@@ -1,11 +1,15 @@
 // 网关只监听一个回环端口。绑定成功后才读取 port，所有回环 URL 走同一入口。
 const fs = require('fs');
 const path = require('path');
+const { redact, createStreamStats } = require('../diagnostics');
 const { BACKEND_URL, BACKEND_PORT } = require('../backend-bridge');
 
 const PREFERRED_PORT = Number(process.env.TVBOX_WIN_PORT) || 8990;
 const serverInfo = { port: PREFERRED_PORT };
-const runtime = { dataRoot: '.', streamBytes: 0 };
+const runtime = {
+  dataRoot: '.', streamBytes: 0,
+  streamStats: createStreamStats(stats => console.log('[Stream] ' + JSON.stringify(stats)))
+};
 const gatewayURL = () => 'http://127.0.0.1:' + serverInfo.port;
 
 function streamURL(target, headers, continuous = false) {
@@ -29,7 +33,7 @@ function streamDebug(msg) {
   try {
     const dir = path.join(runtime.dataRoot, 'logs');
     fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(path.join(dir, 'stream-debug.log'), '[' + new Date().toISOString() + '] ' + msg + '\n');
+    fs.appendFileSync(path.join(dir, 'stream-debug.log'), '[' + new Date().toISOString() + '] ' + redact(msg) + '\n');
   } catch {}
 }
 function contDbg(msg) { streamDebug('[cont] ' + msg); }

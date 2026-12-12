@@ -1,322 +1,315 @@
+'use strict';
+
 const net = require('net');
 const { BACKEND_PORT, runtime, CONT_DEBUG, contDbg } = require('./runtime');
 const { subtitleTapFor } = require('./taps');
+const { createAudioHeader, swapHeader } = require('./audio-header');
+const { createChunkDecoder } = require('./chunk-decoder');
 const {
   pushStreamCache, streamCacheEntry, finalizeRun, evictStreamEntryBudget, evictStreamCacheGlobal
 } = require('./stream-cache');
 
-// 开式（bytes=X-）请求改写为有界请求的分段大小（= 每个缓存 run 的捕获
-// 上限）。实测：有界请求完整结束、从不中止（5/5 即时成功）；开式请求被
-// 播放器读到足量后中止时，推流会话会往已死 socket 持续写、缓冲塞满后
-// 永久阻塞响应槽位——其后所有请求饥饿 30s~永久（黑屏 0:00 根因）。
-// 配合 pushStreamCache：中止的有界请求脱离客户端拉完入缓存，重叠区间
-// 后续直接本地服务。播放器对短 206 会自动发起下一段请求，行为透明
-const PUSH_BOUNDED_CHUNK = 2 * 1024 * 1024;
-// 闭区间请求按开式处理的长度阈值。Chromium 对已知总长的大文件发的是
-// 「bytes=N-(N+2GiB-1)」（32 位长度上限）闭区间，并非开式——只认开式时它整段
-// 漏网：请求原样发给后端，后端真推 2GiB；播放器读到探测量即中止，本函数按
-// 「脱离客户端拉完入缓存」把剩余部分后台拉完，一条最多 2GiB、全速拉数分钟
-//（实测百度原画两条并发各 ~170s、网关内存冲到 8.5GB），同一直链上本地音频
-// 解码的小段请求被挤到秒级延迟、反复断流直到停用（用户侧表现：画面因缓存
-// 命中照常流畅、声音全程无声）。阈值取 64MiB：连续流/预取的 4MiB 段、嗅探与
-// 字幕提取的精确小区间（最大 ~20MiB）都不受影响
-const RANGE_REWRITE_MIN = 64 * 1024 * 1024;
+const MiB = 1024 * 1024;
+const PROBE_SIZE = 2 * MiB;
+const SEQUENTIAL_SIZE = 4 * MiB;
+const RANGE_REWRITE_MIN = 64 * MiB;
+const MAX_HEAD = 64 * 1024;
 
-/* ===================== 后端推流的原始 socket 转发（通用版） =====================
- * 后端各蜘蛛（push/muou/…）的推流响应会带 Content-Disposition 等含非 ASCII 字符
- * 的头（中文文件名），Node HTTP 客户端解析器直接拒绝（Invalid header value
- * char）→ 表现为 502。此函数绕过 Node 解析器：裸 socket 收发 + 头清洗
- * （文件名头重编码为 filename*，其余非法头丢弃）+ chunked 解码重新分帧 +
- * 206 自动补 Content-Length + 响应头超时重试（后端多线程会话偶发 wedge）。
- * 两个入口共用：
- *   - 网关路由 /spider/<name>/proxy/（直连访问后端推流）
- *   - handleStreamProxy 的目标 URL 指向后端推流地址时（如 /api/stream 包装
- *     http://127.0.0.1:9989/spider/muou/proxy/quark/...）
- */
-function rawBackendStream(res, opts) {
-  const { method = 'GET', pathWithQuery, srcHeaders = {}, port = BACKEND_PORT, tag = 'bs', srcUrl = '' } = opts;
-  // 内嵌字幕收集器：本体每段解码后的字节按文件绝对偏移喂入
-  const subTap = subtitleTapFor(srcUrl);
-  let sock = null;
-  let phase = 'head';
-  let buf = Buffer.alloc(0);
-  let status = 200;
-  let outHeaders = [];
+// Chromium 会用开区间或超长闭区间探测媒体。限制单段大小，不改变小范围精确读。
+// 先稳定读完两个相邻小段才放大；拖动、慢段、取消或断流都会退回探测档。
+function planRange(header, entry) {
+  const m = /^bytes=(\d+)-(\d*)$/i.exec(String(header || ''));
+  if (!m) return { header, start: null, streaming: false };
+  const start = Number(m[1]);
+  const end = m[2] ? Number(m[2]) : null;
+  if (!Number.isSafeInteger(start) || (end != null && (!Number.isSafeInteger(end) || start > end))) {
+    return { header, start: null, streaming: false };
+  }
+  const streaming = end == null || end - start + 1 > RANGE_REWRITE_MIN;
+  if (!streaming) return { header, start, end, streaming };
+  const previous = entry?.sequence;
+  const streak = previous && previous.next === start && Date.now() - previous.at < 5000 ? previous.streak : 0;
+  const size = streak >= 2 ? SEQUENTIAL_SIZE : PROBE_SIZE;
+  const bound = Math.min(start + size - 1, entry?.total ? entry.total - 1 : Infinity, end ?? Infinity);
+  return { start, end: bound, streaming, streak, header: bound >= start ? 'bytes=' + start + '-' + bound : header };
+}
+
+function serveCached(res, entry, range, audioTrack) {
+  if (!entry || range.start == null) return false;
+  const { start, end, streaming } = range;
+  const target = streaming ? start : Math.min(end, entry.total ? entry.total - 1 : Infinity);
+  let run;
+  for (const candidate of entry.runs) {
+    const tail = candidate.start + candidate.filled;
+    if (candidate.start > start || tail <= target) continue;
+    if (!run || tail > run.start + run.filled) run = candidate;
+  }
+  if (!run) return false;
+  const last = Math.min(end, run.start + run.filled - 1);
+  if (last < start) return false;
+  // 单字节长度探测或过短的缓存片段不适合作为播放器文件头。
+  if (streaming && !start && last + 1 < Math.min(entry.total || Infinity, 256 * 1024)) return false;
+  // 填充中的段不能复用旧快照，避免响应实际长度小于 Content-Length。
+  const bytes = run.done ? run.buf : Buffer.concat(run.parts, run.filled);
+  res.writeHead(206, {
+    'Content-Type': entry.contentType || 'video/mp4',
+    'Content-Range': 'bytes ' + start + '-' + last + '/' + (entry.total || '*'),
+    'Content-Length': String(last - start + 1),
+    'Accept-Ranges': 'bytes',
+    'X-Tvbox-Cache': 'hit',
+    'Access-Control-Allow-Origin': '*'
+  });
+  res.end(swapHeader(bytes.subarray(start - run.start, last + 1 - run.start), audioTrack));
+  entry.at = Date.now();
+  return true;
+}
+
+// 部分后端返回非 ASCII 文件名，不能直接让 Node 的 HTTP 解析器处理。
+// 在向客户端发出 206 之前校验区间、总长及长度，错误响应不进入视频缓存。
+function parseHead(head, range) {
+  const lines = head.split('\r\n');
+  const code = Number(lines[0].split(' ')[1]);
+  if (!Number.isInteger(code) || code < 200 || code > 599) throw Error('invalid response status');
+  const headers = {};
   let chunked = false;
-  let chunkRemain = 0;
-  let trailer = false;
-  let headerTimer = null;
-  let retried = false;
-  let declaredLen = null;      // 响应头声明的体长度（判定「没给满就断」）
-  let bodyBytes = 0;           // 实际写给下游的体字节数
-  // 响应体停摆检测：推流会话 wedge 时会「头到了、体再无字节」（实测起播后
-  // seek 永久黑屏 0:00，原实现此阶段无任何超时）。连续 30s 零字节且非
-  // 背压暂停 → 掐断上下游，转成媒体层错误让播放器走自动重试/换线恢复
-  let lastBodyData = 0;
-  let bodyBackpressured = false;
-  let bodyTimer = null;
-  // ---------- 推流字节缓存 ----------
-  // Chromium 的媒体探测模式必然产生「被中止的开式请求」（读到 256KB~1MB
-  // 足量后掐断再按需取段），而推流会话被中止后会卡死响应槽位（实测其后
-  // 请求饥饿 30s~永久 → 黑屏 0:00）。对策：
-  //   1. 开式请求统一改写为有界请求（bytes=X-Y，Y=X+2MB）——有界请求
-  //      完整结束、从不中止（实测 5/5 即时成功）
-  //   2. 播放器读足量后中止有界响应时，网关「脱离客户端」继续把该请求
-  //      拉完写入缓存（不掐后端槽位）
-  //   3. 与缓存重叠的后续区间直接本地 206 服务（后端零接触，瞬时返回）
-  const crm0 = /^bytes=(\d+)-(\d*)/i.exec(String(srcHeaders.range || ''));
-  const reqStart = crm0 ? Number(crm0[1]) : null;
-  let reqEnd = crm0 && crm0[2] ? Number(crm0[2]) : null;
-  // 超长闭区间按开式处理：rangeHdr 是改写后的语义（发往后端与缓存命中判定都用它）
-  let rangeHdr = srcHeaders.range;
-  if (reqStart != null && reqEnd != null && reqEnd - reqStart + 1 > RANGE_REWRITE_MIN) {
-    reqEnd = null;
-    rangeHdr = `bytes=${reqStart}-`;
+  for (const line of lines.slice(1)) {
+    const i = line.indexOf(':');
+    if (i <= 0) continue;
+    const key = line.slice(0, i).trim().toLowerCase();
+    let value = line.slice(i + 1).trim();
+    if (!/^[\w-]+$/.test(key) || ['connection', 'keep-alive', 'trailer'].includes(key)) continue;
+    if (key === 'transfer-encoding') {
+      chunked = /chunked/i.test(value);
+      continue;
+    }
+    if (/[^\x20-\x7E]/.test(value)) {
+      if (key !== 'content-disposition') continue;
+      const match = value.match(/filename="?([^";]*)/i);
+      if (!match) continue;
+      value = "attachment; filename*=UTF-8''" + encodeURIComponent(Buffer.from(match[1], 'latin1').toString('utf8'));
+    }
+    headers[key] = value;
   }
-  let bodyOff = reqStart != null ? reqStart : 0;   // 本体首字节在文件里的偏移（字幕收集器用）
+  if (chunked) delete headers['content-length'];
+  let length = headers['content-length'] != null ? Number(headers['content-length']) : null;
+  if (length != null && (!Number.isSafeInteger(length) || length < 0)) throw Error('invalid length');
+  let total = 0, start = 0;
+  if (code === 206) {
+    const cr = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(headers['content-range'] || '');
+    if (!cr) throw Error('missing Content-Range');
+    start = Number(cr[1]);
+    const end = Number(cr[2]);
+    total = cr[3] === '*' ? 0 : Number(cr[3]);
+    if (![start, end, total].every(Number.isSafeInteger) || end < start || (total && end >= total) ||
+        (range.start != null && (start !== range.start || end > range.end)) ||
+        (length != null && length !== end - start + 1)) throw Error('misaligned range');
+    length = end - start + 1;
+    headers['content-length'] = String(length);
+  }
+  return { code, headers, chunked, length, total, start };
+}
+
+function rawBackendStream(res, opts) {
+  const { method = 'GET', pathWithQuery, srcHeaders = {}, port = BACKEND_PORT, tag = 'bs',
+    srcUrl = '', audioTrack = null, playback, stats = runtime.streamStats, headTimeoutMs = 45000, retryDelayMs = 500 } = opts;
   let entry = pushStreamCache.get(pathWithQuery);
-  if (reqStart != null && entry) {
-    const run = entry.runs.find(r => r.start <= reqStart && reqStart < r.start + r.filled);
-    if (run) {
-      const availEnd = run.start + run.filled;
-      const deliverEnd = reqEnd != null ? Math.min(reqEnd + 1, availEnd) : availEnd;
-      // 流式请求（开式/超长闭区间改写后）部分覆盖也照常给：206 带实际覆盖区间，
-      // 播放器/连续流按区间续要下一段。精确闭区间仍要求整段覆盖——嗅探/字幕提取
-      // 按声明长度解析字节，给短了会破坏字节级假设
-      if ((reqEnd == null || reqEnd + 1 <= availEnd) && deliverEnd > reqStart) {
-        // 填充中的 run 每次现拼：run.buf 是首次命中时的快照，不会随后续数据增长。
-        // 拿旧快照按新进度切片，响应会比 Content-Length 短——下游按断流处理
-        //（实测声明 524288 只到 458466；播放器的请求同样中招）
-        const buf = run.done && run.buf && run.buf.length === run.filled ? run.buf : Buffer.concat(run.parts);
-        res.writeHead(206, {
-          'Content-Type': entry.contentType || 'video/mp4',
-          'Content-Range': `bytes ${reqStart}-${deliverEnd - 1}/${entry.total || '*'}`,
-          'Content-Length': String(deliverEnd - reqStart),
-          'Accept-Ranges': 'bytes',
-          'X-Tvbox-Cache': 'hit',
-          'Access-Control-Allow-Origin': '*'
-        });
-        res.end(buf.subarray(reqStart - run.start, deliverEnd - run.start));
-        entry.at = Date.now();
-        return;
-      }
-    }
+  const range = planRange(srcHeaders.range, entry);
+  if (method === 'GET' && serveCached(res, entry, range, audioTrack)) {
+    stats.record(playback, 'cacheHit');
+    return;
   }
-  // 未命中缓存：走后端，并注册捕获 run（本次响应体 → 缓存，供后续区间复用）。
-  // 预取扩容过的 entry（budget 被拉高）按其预算保留，默认 48MB（原 2 run × 2MB
-  // 收得太紧：暂停预取需连续囤数 MB～数百 MB，链式 run 会被 2 上限互相挤掉）
-  let run = null;
-  if (reqStart != null) {
-    entry = streamCacheEntry(pushStreamCache, pathWithQuery);
-    const boundEnd = reqEnd != null ? reqEnd + 1 : reqStart + PUSH_BOUNDED_CHUNK;
-    run = { start: reqStart, parts: [], filled: 0, bound: boundEnd - reqStart, done: false, buf: null };
-    entry.runs.unshift(run);
-    evictStreamEntryBudget(entry);
-    evictStreamCacheGlobal();
-  }
-  let detached = false;   // 客户端已中止：后台继续拉完入缓存，不再写 res
+  let audioHeader;
+  const startedAt = Date.now();
+  let socket, headTimer, retryTimer, bodyTimer, response, run, decodeChunked;
+  let done = false, detached = false, paused = false, retried = false;
+  let received = 0, lastData = 0, resumed = false;
 
-  const attempt = () => {
-    sock = net.connect(port, '127.0.0.1');
-    // 响应头超时：后端多线程会话在前一会话收尾期间可能排队 45s+
-    headerTimer = setTimeout(() => {
-      if (phase !== 'head') return;
-      try { sock.destroy(); } catch (e) {}
-    }, 45000);
-
-    sock.on('error', () => {
-      clearTimeout(headerTimer);
-      if (phase === 'head' && !retried && !res.headersSent) {
-        retried = true;
-        setTimeout(attempt, 500);
-        return;
-      }
-      if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'text/plain' }); res.end('proxy error'); }
-      finishBody(true);
-    });
-
-    sock.on('connect', () => {
-      // 开式（bytes=X-，含超长闭区间改写）→ 有界（bytes=X-Y）：见 PUSH_BOUNDED_CHUNK / RANGE_REWRITE_MIN 注释
-      let range = rangeHdr;
-      const om = /^bytes=(\d+)-$/i.exec(String(range || ''));
-      if (om) {
-        const start = Number(om[1]);
-        const end = entry.total ? Math.min(start + PUSH_BOUNDED_CHUNK, entry.total) - 1 : start + PUSH_BOUNDED_CHUNK - 1;
-        if (end >= start) range = `bytes=${start}-${end}`;
-      }
-      const lines = [`${method} ${pathWithQuery} HTTP/1.1`, `Host: 127.0.0.1:${port}`, 'Connection: close'];
-      for (const [k, v] of Object.entries(srcHeaders)) {
-        if (k === 'range') continue;   // Range 用上方改写后的值
-        if (['connection', 'host', 'content-length', 'accept-encoding'].includes(k)) continue;
-        if (v == null) continue;
-        lines.push(`${k}: ${Array.isArray(v) ? v.join(', ') : v}`);
-      }
-      if (range) lines.push(`Range: ${range}`);
-      sock.write(lines.join('\r\n') + '\r\n\r\n');
-      if (CONT_DEBUG) contDbg(`[${tag}] send ${range || '-'}`);
-    });
-
-    sock.on('data', onData);
-    sock.on('end', () => finishBody(false));
-  };
-
-  // 后端响应结束（有界请求完成 / 连接关闭 / 闪断）：缓存收尾 + 客户端收尾。
-  // 响应体没给满就断时（上游半截关闭、socket 闪断），响应头的 Content-Length 已发
-  // 给下游——此时 res.end() 或只清理不收尾，下游要挂到 keep-alive 超时 / 自身
-  // 停摆看门狗才发现（实测 5~30s）；直接掐断，下游立刻按失败重试
-  const finishBody = (aborted) => {
-    if (CONT_DEBUG) contDbg(`[${tag}] finish aborted=${aborted} bodyBytes=${bodyBytes} declared=${declaredLen} detached=${detached} filled=${run ? run.filled : -1}`);
-    if (run && !run.done) { finalizeRun(run); }
-    if (!detached && !res.writableEnded) {
-      const short = res.headersSent && declaredLen != null && bodyBytes < declaredLen;
-      if (aborted || short) { try { res.destroy(); } catch (e) {} }
-      else { try { res.end(); } catch (e) {} }
-    }
-    cleanup();
-  };
-
-  const cleanup = () => {
-    clearTimeout(headerTimer);
+  function finish(reason = '') {
+    if (done) return;
+    clearTimeout(headTimer);
+    clearTimeout(retryTimer);
     clearInterval(bodyTimer);
-    try { sock?.destroy(); } catch (e) {}
-  };
-  // 客户端在响应体中途离开：若 run 仍在捕获中 → 脱离客户端后台拉完入缓存（不掐
-  // 后端槽位——那正是会话卡死的根源）；否则照旧清理。
-  // 客户端常是在「停止读取 → 缓冲写满（背压）」之后才走的，此刻后端 socket 停在
-  // pause 上，而 drain 永远不会再触发——不恢复的话这条后台拉取永久停摆：后端会话
-  // 被白白占住、缓存永远填不满（实测 0-2097151 的拉取停在 1048368 再无下文）
-  const detach = (why) => {
-    if (phase === 'body' && run && !run.done && run.filled < run.bound) {
-      detached = true;
-      bodyBackpressured = false;
-      lastBodyData = Date.now();
-      if (sock && !sock.destroyed) sock.resume();
-      if (CONT_DEBUG) contDbg(`[${tag}] client ${why} → detached filled=${run.filled}/${run.bound}`);
+    const short = method !== 'HEAD' && response?.length != null && received !== response.length;
+    // 206 中途断开：同一响应内仅补一次缺口，已送出的前缀不能重发。
+    // 客户端取消、畸形响应、无范围支持的 200 都不能这样补。
+    if (short && run && !resumed && received > 0 && !detached && !res.destroyed && !res.writableEnded &&
+        ['', 'proxy error', 'proxy closed', 'incomplete chunk'].includes(reason)) {
+      resumed = true;
+      const previous = socket;
+      socket = null;
+      previous?.destroy();
+      retryTimer = setTimeout(attempt, Math.min(200, retryDelayMs));
       return;
     }
-    cleanup();
-  };
-  res.on('close', () => detach('gone'));
-  res.on('error', () => detach('error'));
+    done = true;
+    socket?.destroy();
+    let outcome = resumed ? 'recovered' : 'completed';
+    if (reason === 'client closed') outcome = response ? 'clientClosed' : 'cancelBeforeHead';
+    else if (reason === 'header timeout') outcome = 'headerTimeout';
+    else if (reason === 'body timeout') outcome = 'bodyTimeout';
+    else if (reason === 'invalid stream response' || reason === 'oversized response head') outcome = 'invalid';
+    else if (short) outcome = 'shortRead';
+    else if (reason || response?.code >= 400) outcome = 'upstreamError';
+    else if (detached) outcome = 'detachedComplete';
+    stats.record(playback, outcome, received, short ? response.length : 0);
+    if (CONT_DEBUG) contDbg('[' + tag + '] ' + (reason || (short ? 'short' : 'end')) + ' bytes=' + received + ' detached=' + detached);
+    if (run) {
+      if (run.filled && !short && !reason) {
+        finalizeRun(run);
+        if (range.streaming && !detached && !resumed && Date.now() - startedAt < 2000) {
+          entry.sequence = { next: range.start + received, at: Date.now(), streak: range.streak + 1 };
+        }
+      } else {
+        const i = entry.runs.indexOf(run);
+        if (i >= 0) {
+          entry.bytes -= run.filled;
+          entry.runs.splice(i, 1);
+        }
+      }
+      evictStreamEntryBudget(entry);
+    }
+    if (detached || res.destroyed || res.writableEnded) return;
+    if (reason || short) {
+      if (res.headersSent) return res.destroy();
+      res.writeHead(reason === 'header timeout' ? 504 : 502, { 'Content-Type': 'text/plain' });
+      return res.end(reason || 'short response');
+    }
+    res.end(audioHeader?.finish() || undefined);
+  }
+
+  function detach() {
+    if (done || detached) return;
+    // 仅收尾已经核实且有界的媒体段。忽略 Range 的 200 全量响应不能后台读完整部片。
+    if (!socket || !run || run.done || run.bound > SEQUENTIAL_SIZE) return finish('client closed');
+    detached = true;
+    paused = false;
+    lastData = Date.now();
+    socket.resume();
+  }
+  res.on('close', detach);
+  res.on('error', detach);
   res.on('drain', () => {
-    bodyBackpressured = false;
-    lastBodyData = Date.now();
-    if (sock && !sock.destroyed && !detached) { sock.resume(); if (CONT_DEBUG) contDbg(`[${tag}] resume@${bodyBytes}`); }
+    if (done || detached) return;
+    paused = false;
+    lastData = Date.now();
+    socket?.resume();
   });
 
-  const capture = (decoded) => {
-    if (!run || run.filled >= run.bound) return;
-    const take = Math.min(decoded.length, run.bound - run.filled);
-    run.parts.push(decoded.subarray(0, take));
-    run.filled += take;
-    entry.bytes += take;
-    if (entry.bytes > entry.budget) evictStreamEntryBudget(entry);
-    evictStreamCacheGlobal();
-    if (run.filled >= run.bound) { finalizeRun(run); }
-  };
-  const writeBody = (decoded) => {
-    runtime.streamBytes += decoded.length;
-    capture(decoded);
-    if (subTap) { subTap.feed(bodyOff, decoded); bodyOff += decoded.length; }
+  function writeBody(data) {
+    if (done || !data.length) return;
+    if (response.length != null && received + data.length > response.length) throw Error('excess response body');
+    const offset = response.start + received;
+    received += data.length;
+    runtime.streamBytes += data.length;
+    if (run) {
+      run.parts.push(data);
+      run.filled += data.length;
+      entry.bytes += data.length;
+      if (entry.bytes > entry.budget) evictStreamEntryBudget(entry);
+      evictStreamCacheGlobal();
+    }
+    if (response.code === 200 || response.code === 206) subtitleTapFor(srcUrl)?.feed(offset, data);
     if (detached) return;
-    bodyBytes += decoded.length;
-    if (!res.write(decoded)) { sock.pause(); bodyBackpressured = true; if (CONT_DEBUG) contDbg(`[${tag}] backpressure@${bodyBytes}`); }
-  };
-
-  const emitRaw = (data) => {
-    if (chunkRemain === -1) { writeBody(data); return; }
-    // chunked 解码
-    let pos = 0;
-    while (pos < data.length) {
-      if (chunkRemain > 0) {
-        const take = Math.min(chunkRemain, data.length - pos);
-        writeBody(data.subarray(pos, pos + take));
-        chunkRemain -= take;
-        pos += take;
-      } else if (!trailer) {
-        const nl = data.indexOf('\r\n', pos);
-        if (nl < 0) return;
-        const sizeStr = data.subarray(pos, nl).toString('latin1').split(';')[0].trim();
-        const size = parseInt(sizeStr, 16);
-        if (!Number.isFinite(size)) { trailer = true; pos = data.length; break; }
-        if (size === 0) { trailer = true; return finishBody(false); }
-        chunkRemain = size;
-        pos = nl + 2;
-      } else { pos = data.length; }
+    const output = audioHeader ? audioHeader.write(data) : data;
+    if (output && !res.write(output)) {
+      socket.pause();
+      paused = true;
     }
-  };
+  }
 
-  const onData = (d) => {
-    if (phase === 'body') { lastBodyData = Date.now(); return emitRaw(d); }
-    clearTimeout(headerTimer);
-    buf = Buffer.concat([buf, d]);
-    const idx = buf.indexOf('\r\n\r\n');
-    if (idx < 0) return;
-    const head = buf.slice(0, idx).toString('latin1');
-    const lines = head.split('\r\n');
-    status = parseInt((lines[0] || '').split(' ')[1], 10) || 200;
-    for (let i = 1; i < lines.length; i++) {
-      const ci = lines[i].indexOf(':');
-      if (ci <= 0) continue;
-      const name = lines[i].slice(0, ci).trim();
-      let val = lines[i].slice(ci + 1).trim();
-      if (/^(connection|keep-alive)$/i.test(name)) continue;
-      if (/^transfer-encoding$/i.test(name)) {
-        if (/chunked/i.test(val)) chunked = true;
-        continue;
+  function receiveHead(head, requested) {
+    const parsed = parseHead(head, requested);
+    const { code, headers, chunked, length, total } = parsed;
+    if (response) {
+      // 补流必须精确对应剩余区间。文件大小或版本发生变化时，不能拼接不同文件。
+      if (code !== 206 || total !== response.total || length !== response.length - received ||
+          ['etag', 'last-modified'].some(k => response.headers[k] && response.headers[k] !== headers[k])) {
+        throw Error('invalid resumed range');
       }
-      // 头清洗：非 ASCII（如中文文件名）——文件名头重编码，其余丢弃
-      if (/[^\x20-\x7E]/.test(val) || /[\x00-\x08\x0a-\x1f\x7f]/.test(val)) {
-        if (/^content-disposition$/i.test(name)) {
-          const m = val.match(/filename="?([^";]*)"?:?/i);
-          if (m) val = `attachment; filename*=UTF-8''${encodeURIComponent(Buffer.from(m[1], 'latin1').toString('utf8'))}`;
-          else continue;
-        } else continue;
-      }
-      if (/^content-type$/i.test(name) && entry) entry.contentType = val;
-      outHeaders.push([name, val]);
-      if (/^content-length$/i.test(name)) declaredLen = Number(val);
-      // 记录文件总长（供后续开式请求的有界化裁剪与缓存 206）
-      const crm = /^bytes\s+\d+-\d+\/(\d+)$/i.exec(val);
-      if (/^content-range$/i.test(name) && crm && entry) entry.total = Number(crm[1]);
+      response.chunked = chunked;
+    } else {
+      response = parsed;
+      res.writeHead(code, headers);
     }
-    phase = 'body';
-    if (CONT_DEBUG) contDbg(`[${tag}] head ${status} declared=${declaredLen} chunked=${chunked}`);
-    chunkRemain = chunked ? 0 : -1;
-    // 响应体停摆看门狗：30s 零字节且非背压（背压=播放器暂停/读满，属正常）
-    // → 掐断上下游，让媒体层报错、播放器走自动重试/换线（原实现体阶段
-    // 无任何超时，会话 wedge 时永久黑屏 0:00）。detached 模式只掐后端，
-    // 缓存保留已捕获部分
-    lastBodyData = Date.now();
-    clearInterval(bodyTimer);
+    if (CONT_DEBUG) contDbg('[' + tag + '] ' + code + ' length=' + length + ' chunked=' + chunked);
+    if (!resumed && method === 'GET' && code === 206 && range.start != null && length > 0) {
+      if (total && entry?.total && total !== entry.total) pushStreamCache.delete(pathWithQuery);
+      entry = streamCacheEntry(pushStreamCache, pathWithQuery);
+      if (total) entry.total = total;
+      if (headers['content-type']) entry.contentType = headers['content-type'];
+      if (range.streaming) entry.sequence = null;
+      run = { start: range.start, parts: [], filled: 0, bound: length, done: false, buf: null };
+      entry.runs.unshift(run);
+    }
+    if (!resumed && (code === 200 || code === 206) && !response.start) audioHeader = createAudioHeader(audioTrack);
+    decodeChunked = chunked ? createChunkDecoder(writeBody, () => finish()) : null;
+    if (method === 'HEAD' || code === 204 || code === 304 || length === 0) return finish();
+    lastData = Date.now();
     bodyTimer = setInterval(() => {
-      if (phase !== 'body' || bodyBackpressured) return;
-      if (Date.now() - lastBodyData > 30000) {
-        if (run && !run.done) { finalizeRun(run); }
-        if (detached) { try { sock?.destroy(); } catch (e) {} cleanup(); return; }
-        try { sock?.destroy(); } catch (e) {}
-        try { res.destroy(); } catch (e) {}
-        cleanup();
-      }
+      if (!paused && Date.now() - lastData > 30000) finish('body timeout');
     }, 5000);
-    if (bodyTimer.unref) bodyTimer.unref();
-    // 206 必须带 Content-Length（Chromium 媒体栈要求；fastify chunked 流不带时
-    // 从 Content-Range 计算补齐）
-    if (status === 206) {
-      const crHeader = outHeaders.find(h => /^content-range$/i.test(h[0]));
-      const hasCL = outHeaders.some(h => /^content-length$/i.test(h[0]));
-      const m = crHeader && crHeader[1].match(/bytes\s+(\d+)-(\d+)\/(\d+)/i);
-      if (m && !hasCL) {
-        const len = String(Number(m[2]) - Number(m[1]) + 1);
-        outHeaders.push(['Content-Length', len]);
-        declaredLen = Number(len);
-      }
-    }
-    res.writeHead(status, outHeaders);
-    const rest = buf.slice(idx + 4);
-    if (rest.length) emitRaw(rest);
-  };
+    bodyTimer.unref();
+  }
 
+  function attempt() {
+    if (done) return;
+    let head = Buffer.alloc(0);
+    const requested = resumed ? { start: response.start + received, end: response.start + response.length - 1 } : range;
+    if (resumed) requested.header = 'bytes=' + requested.start + '-' + requested.end;
+    const active = socket = net.connect(port, '127.0.0.1');
+    function interrupted(reason) {
+      if (done || socket !== active) return;
+      clearTimeout(headTimer);
+      active.destroy();
+      if (!response && !retried && !res.destroyed) {
+        retried = true;
+        socket = null;
+        retryTimer = setTimeout(attempt, retryDelayMs);
+      } else finish(reason);
+    }
+    // 只有收到完整响应头才撤销定时器。只收到半个头也必须重试或回复 504。
+    headTimer = setTimeout(() => interrupted('header timeout'), headTimeoutMs);
+    active.once('error', () => interrupted('proxy error'));
+    active.once('close', () => interrupted('proxy closed'));
+    active.once('end', () => {
+      if (done || active !== socket) return;
+      if (head) return interrupted('empty response');
+      finish(response.chunked && (response.length == null || received !== response.length) ? 'incomplete chunk' : '');
+    });
+    active.once('connect', () => {
+      if (done || active !== socket) return;
+      const lines = [method + ' ' + pathWithQuery + ' HTTP/1.1', 'Host: 127.0.0.1:' + port, 'Connection: close'];
+      for (const [key, value] of Object.entries(srcHeaders)) {
+        if (value == null || ['range', 'connection', 'host', 'content-length', 'accept-encoding'].includes(key)) continue;
+        lines.push(key + ': ' + (Array.isArray(value) ? value.join(', ') : value));
+      }
+      if (requested.header) lines.push('Range: ' + requested.header);
+      active.write(lines.join('\r\n') + '\r\n\r\n');
+      if (CONT_DEBUG) contDbg('[' + tag + '] send ' + (requested.header || '-'));
+    });
+    active.on('data', data => {
+      if (done || active !== socket) return;
+      try {
+        if (head) {
+          head = Buffer.concat([head, data]);
+          const idx = head.indexOf('\r\n\r\n');
+          if (idx > MAX_HEAD || (idx < 0 && head.length > MAX_HEAD)) return finish('oversized response head');
+          if (idx < 0) return;
+          clearTimeout(headTimer);
+          receiveHead(head.toString('latin1', 0, idx), requested);
+          data = head.subarray(idx + 4);
+          head = null;
+        }
+        if (done || active !== socket || !data.length) return;
+        lastData = Date.now();
+        if (decodeChunked) decodeChunked(data);
+        else writeBody(data);
+        if (!done && active === socket && response.length != null && received === response.length && !response.chunked) finish();
+      } catch (err) {
+        finish('invalid stream response');
+      }
+    });
+  }
   attempt();
 }
 

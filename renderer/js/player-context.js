@@ -26,7 +26,7 @@ export function resumeInfo(h) {
     epName: h.epName, epId: h.epId, startSeek: h.startSeek ?? h.currentTime ?? 0 };
 }
 export function launchPlayerWindow(payload) {
-  const params = new URLSearchParams({ p: encodePayload(payload) });
+  const params = new URLSearchParams({ p: encodePayload({ ...payload, openedAt: Date.now() }) });
   window.open('/player.html?v=' + Date.now() + '#' + params.toString(), '_blank');
 }
 export function playShare({ vodId, vodName, vodPic }, resume = null) {

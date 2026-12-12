@@ -5,7 +5,7 @@ const shareSub = require('../../lib/share-subtitle');
 const onlineSub = require('../../lib/online-subtitle');
 const childProcess = require('child_process');
 const bridge = require('../backend-bridge');
-const { runtime, streamURL } = require('./runtime');
+const { runtime, streamURL, isBackendProxyStreamUrl } = require('./runtime');
 const { validUrl, json } = require('./http');
 const audioComponent = require('../ffmpeg')(() => runtime.dataRoot);
 
@@ -42,6 +42,9 @@ const PCM_BYTES_PER_SEC = 48000 * 4;     // s16le 48k 立体声
 
 function startPcm(res, target, searchParams) {
   const ss = Math.max(0, Number(searchParams.get('ss') || 0) || 0);
+  const index = Number(searchParams.get('track'));
+  const track = Number.isInteger(index) && index >= 0 && index <= 999 ? index : 0;
+  const rate = Math.min(4, Math.max(0.25, Number(searchParams.get('rate')) || 1));
   audioComponent.ensure().then(ff => {
     if (res.destroyed) return;
     if (!ff) return json(res, 200, { error: 'ffmpeg 不可用' });
@@ -50,7 +53,7 @@ function startPcm(res, target, searchParams) {
       '-hide_banner', '-loglevel', 'error',
       ...(ss > 0 ? ['-ss', String(ss)] : []),
       '-i', inner,
-      '-map', '0:a:0', '-ac', '2', '-ar', '48000',
+      '-map', '0:a:' + track, '-ac', '2', '-ar', '48000',
       '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1'
     ];
     const child = childProcess.spawn(ff, args, { windowsHide: true });
@@ -72,7 +75,8 @@ function startPcm(res, target, searchParams) {
       sent += c.length;
       if (!res.write(c)) { peerFull = true; gate(); }
       // 已产出时长超出领先额度：按额度增长速度算出回落时刻，到点再放行
-      const produced = sent / PCM_BYTES_PER_SEC;
+      // PCM 字节代表媒体时间，按实际倍速折算成播放所需的墙钟时间。
+      const produced = sent / PCM_BYTES_PER_SEC / rate;
       const due = produced <= PCM_CATCHUP_RATE * crossSec ? produced / PCM_CATCHUP_RATE : produced - PCM_BURST_SEC;
       const waitMs = (due - (Date.now() - bornAt) / 1000) * 1000 - PCM_BURST_HYST * 1000;
       if (waitMs > 0 && !paceWait) {
@@ -106,25 +110,26 @@ function subtitleStream(res, start) {
     'Access-Control-Allow-Origin': '*',
     'X-Accel-Buffering': 'no'
   });
-  let closed = false;
-  res.on('close', () => { closed = true; });
+  const controller = new AbortController();
+  const { signal } = controller;
+  res.on('close', () => { if (!res.writableEnded) controller.abort(); });
   const sendLine = (obj) => {
-    if (closed || res.writableEnded) return;
+    if (signal.aborted || res.writableEnded) return;
     try { res.write(JSON.stringify(obj) + '\n'); } catch (e) {}
   };
   const onBlocks = blocks => { if (blocks?.length) sendLine({ type: 'blocks', blocks }); };
   const onProgress = (done, total) => sendLine({ type: 'progress', done, total });
-  start(onBlocks, onProgress)
+  start(onBlocks, onProgress, signal)
     .then(({ name, codec, format, cues, text }) => sendLine({ type: 'done', name, codec, format, cues, text }))
     .catch(err => sendLine({ type: 'error', error: err.message || String(err) }))
-    .finally(() => { if (!closed && !res.writableEnded) res.end(); });
+    .finally(() => { if (!signal.aborted && !res.writableEnded) res.end(); });
 }
 
 function handleMedia(res, pathname, searchParams) {
   syncGatewayOutbound();
   if (pathname === '/api/subtitle/online') {
     const input = { title: searchParams.get('title') || '', ep: searchParams.get('ep') || '' };
-    return subtitleStream(res, onBlocks => onlineSub.resolveOnlineSubtitle(input, onBlocks));
+    return subtitleStream(res, (onBlocks, _onProgress, signal) => onlineSub.resolveOnlineSubtitle({ ...input, signal }, onBlocks));
   }
   if (pathname === '/api/subtitle/share') {
     return shareSub.resolveShareSubtitle({
@@ -150,8 +155,11 @@ function handleMedia(res, pathname, searchParams) {
   }
   if (!validUrl(target)) return json(res, 400, { error: 'Invalid url parameter' });
   const track = searchParams.get('track');
-  return subtitleStream(res, (onBlocks, onProgress) =>
-    extractSubtitleTrack(viaStream, headers, track ? Number(track) : null, { onBlocks, onProgress }));
+  return subtitleStream(res, (onBlocks, onProgress, signal) =>
+    extractSubtitleTrack(viaStream, headers, track ? Number(track) : null, {
+      onBlocks, onProgress, signal, pan: isBackendProxyStreamUrl(target),
+      continuousUrl: streamURL(target, JSON.stringify(headers), true)
+    }));
 }
 
 module.exports = { handleMedia, audioComponent };

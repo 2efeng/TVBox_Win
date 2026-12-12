@@ -1,3 +1,4 @@
+import { bufferedEnd } from './playback-monitor.js';
 import { $ } from '../ui.js';
 import * as store from '../store.js';
 
@@ -13,7 +14,7 @@ export function createPrebuffer({ video, S, instanceId, getHls, updateProgressUI
   let hlsSavedCfg = null;
   const cacheLimit = () => ({ low: 64, balanced: 192, high: 480 }[store.getSettings().cacheMode] || 192) * 1024 * 1024;
   const prefetchURL = (action, task = pb.task) => '/api/stream/prefetch/' + action + '?owner=' + instanceId + '&task=' + task;
-  const pb = { task: '', timer: 0, epoch: 0, refined: false };
+  const pb = { task: '', timer: 0, pending: 0, epoch: 0, refined: false };
 
   function pbEnabled() { return store.getSettings().pausePrebuffer !== false; }
   function pbSeconds() {
@@ -23,15 +24,7 @@ export function createPrebuffer({ video, S, instanceId, getHls, updateProgressUI
 
   // 当前播放位置所在缓冲区间的末端（暂停后即已缓存前沿；暂停中拖动后取新位置区间）
   function pbBufferedEndSec() {
-    try {
-      for (let i = 0; i < video.buffered.length; i++) {
-        if (video.buffered.start(i) <= video.currentTime + 0.5 && video.currentTime <= video.buffered.end(i)) {
-          return video.buffered.end(i);
-        }
-      }
-      if (video.buffered.length) return video.buffered.end(video.buffered.length - 1);
-    } catch (e) {}
-    return video.currentTime;
+    return bufferedEnd(video);
   }
 
   function pbHlsBoost() {
@@ -60,6 +53,7 @@ export function createPrebuffer({ video, S, instanceId, getHls, updateProgressUI
   }
 
   function pbStopAll() {
+    clearTimeout(pb.pending);
     pb.epoch++;
     if (pb.timer) { clearInterval(pb.timer); pb.timer = 0; }
     pbHlsRestore();
@@ -69,7 +63,7 @@ export function createPrebuffer({ video, S, instanceId, getHls, updateProgressUI
   }
 
   async function pbDirectStart() {
-    if (!S.curProxyBase) return;
+    if (!video.paused || video.seeking || !S.canplayed || !S.curProxyBase) return;
     let url = '', headers = '{}';
     try {
       const u = new URL(S.curProxyBase, location.origin);
@@ -79,6 +73,8 @@ export function createPrebuffer({ video, S, instanceId, getHls, updateProgressUI
     if (!/^https?:/i.test(url)) return;
     const d = video.duration;
     if (!isFinite(d) || d <= 0) return;
+    const fromRatio = pbBufferedEndSec() / d;
+    if (fromRatio <= 0 || fromRatio >= 1) return;
     const gen = S.gen, myEpoch = ++pb.epoch;
     const task = pb.task = crypto.randomUUID();
     pb.refined = false;
@@ -87,7 +83,7 @@ export function createPrebuffer({ video, S, instanceId, getHls, updateProgressUI
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           url, headers,
-          fromRatio: pbBufferedEndSec() / d,
+          fromRatio,
           capBytes: 64 * 1024 * 1024   // 起步上限，拿到总长后按码率精调（pbDirectTick）
         })
       });
@@ -96,9 +92,11 @@ export function createPrebuffer({ video, S, instanceId, getHls, updateProgressUI
         fetch(prefetchURL('stop', task), { method: 'POST' }).catch(() => {});
         return;
       }
-      if (!r.ok || !(await r.json()).ok || task !== pb.task) return;
+      const result = r.ok ? await r.json() : null;
+      if (task !== pb.task) return;
+      if (!result?.ok) return pbStopAll();
       if (!pb.timer) pb.timer = setInterval(pbTick, 1000);
-    } catch (e) { /* 网关不可达：静默 */ }
+    } catch { if (task === pb.task) pbStopAll(); }
   }
 
   async function pbDirectTick() {
@@ -111,8 +109,11 @@ export function createPrebuffer({ video, S, instanceId, getHls, updateProgressUI
       if (gen !== S.gen || task !== pb.task) return;
       // 码率精调：总长已知后按 设置时长 × 码率 重设预取上限（一次性）
       const d = video.duration;
+      if (st.error) return pbStopAll();
+      let updatingCap = false;
       if (!pb.refined && st.total > 0 && isFinite(d) && d > 0) {
         pb.refined = true;
+        updatingCap = true;
         const cap = Math.round(pbSeconds() * (st.total / d));
         fetch(prefetchURL('cap', task), {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -120,6 +121,10 @@ export function createPrebuffer({ video, S, instanceId, getHls, updateProgressUI
         }).catch(() => {});
       }
       updatePbBar(st);
+      if (!st.active && !updatingCap) {
+        clearInterval(pb.timer);
+        pb.timer = 0;
+      }
     } catch (e) { /* 忽略单次轮询失败 */ }
   }
 
@@ -139,25 +144,30 @@ export function createPrebuffer({ video, S, instanceId, getHls, updateProgressUI
   // 暂停期间 1s 心跳：刷新缓冲条（HLS 暂停预缓冲时 hls.js 继续向前拉，而
   // timeupdate/progress 暂停中不触发，需要主动刷）；直连则轮询网关预取进度
   function pbTick() {
-    if (!S.canplayed || video.ended || !pbEnabled()) return pbStopAll();
+    if (!S.canplayed || !video.paused || video.ended || !pbEnabled()) return pbStopAll();
     updateProgressUI();
     if (S.hlsMode) return;   // HLS：缓冲上限已交给 hls.js 自身，无需网关参与
     pbDirectTick();
   }
 
   function onPausePrebuffer() {
-    if (!S.canplayed || video.ended || video.seeking) return;
-    if (!pbEnabled()) return;
-    if (S.hlsMode && getHls()) pbHlsBoost();
-    else if (!S.hlsMode) pbDirectStart();
-    if (!pb.timer) pb.timer = setInterval(pbTick, 1000);
+    clearTimeout(pb.pending);
+    // 暂停紧接着关窗或拖动时，不要刚发出请求就取消。
+    pb.pending = setTimeout(() => {
+      if (!S.canplayed || !video.paused || video.ended || video.seeking || S.skippedEnd || !pbEnabled()) return;
+      if (!S.hlsMode) {
+        if (!pb.task) pbDirectStart();
+      } else if (getHls()) {
+        pbHlsBoost();
+        if (!pb.timer) pb.timer = setInterval(pbTick, 1000);
+      }
+    }, 350);
   }
   video.addEventListener('pause', onPausePrebuffer);
-  video.addEventListener('play', () => pbStopAll());
+  video.addEventListener('play', pbStopAll);
+  video.addEventListener('seeking', pbStopAll);
   video.addEventListener('seeked', () => {
-    // 暂停中拖动：原预取区间已不在新位置前方，换到新位置重启（HLS 由 hls.js
-    // 按调大后的缓冲上限自动跟到新位置，无需处理）
-    if (video.paused && !video.ended && S.canplayed && pbEnabled() && !S.hlsMode) pbDirectStart();
+    if (video.paused && !video.ended) onPausePrebuffer();
   });
   window.addEventListener('pagehide', pbStopAll);
   return { stop: pbStopAll, bufferedEnd: pbBufferedEndSec, restoreHls: pbHlsRestore };

@@ -21,7 +21,7 @@ const contStreamAgent = new http.Agent({ keepAlive: true, maxSockets: CONT_AHEAD
 // 段（seg）：{ start, end, parts, bytes, sent, done, failed, lastByteAt, pres, creq }。
 // 按入队顺序交付：只有队首段边收边发（sent 可 >0），其余段囤到轮到自己
 function contSeg(start, end) {
-  return { start, end, parts: [], bytes: 0, sent: 0, done: false, failed: false, lastByteAt: 0, pres: null, creq: null };
+  return { start, end, parts: [], bytes: 0, sent: 0, done: false, failed: false, retries: 0, lastByteAt: 0, pres: null, creq: null };
 }
 function contDropSeg(seg) {
   try { seg.creq?.destroy(); } catch (e) {}
@@ -40,7 +40,11 @@ function contEnd(c, why) {
   clearInterval(c.watchdog);
   for (const s of c.active) contDropSeg(s);
   c.active.length = 0;
-  if (c.headSent) { if (!c.res.writableEnded) c.res.end(); return; }
+  if (c.headSent) {
+    if (why) c.res.destroy();
+    else if (!c.res.writableEnded) c.res.end();
+    return;
+  }
   if (why) {
     c.res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
     return c.res.end('Proxy Error: ' + why);
@@ -94,13 +98,15 @@ function contPump(c) {
 function contIssue(c, seg) {
   seg.failed = false;
   seg.lastByteAt = 0;
-  seg.creq = http.get(c.loopUrl, { headers: { range: `bytes=${seg.start}-${seg.end}` }, agent: contStreamAgent }, (pres) => {
+  const request = seg.creq = http.get(c.loopUrl, { headers: { range: `bytes=${seg.start}-${seg.end}` }, agent: contStreamAgent }, (pres) => {
+    if (request !== seg.creq) return pres.destroy();
     seg.pres = pres;
     if (c.finished || c.clientGone) { pres.destroy(); return; }
     if (CONT_DEBUG) contDbg(`[${c.id}] resp head ${seg.start}-${seg.end} status=${pres.statusCode}`);
     contSegHead(c, seg, pres);
   });
-  seg.creq.on('error', (e) => {
+  request.on('error', (e) => {
+    if (request !== seg.creq) return;
     if (CONT_DEBUG) contDbg(`[${c.id}] req err ${seg.start}-${seg.end} ${e.message}`);
     contSegFail(c, seg, 'loopback ' + e.message);
   });
@@ -140,9 +146,12 @@ function contSegHead(c, seg, pres) {
   const cr = pres.headers['content-range'] || '';
   const cm = /bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec(cr);
   // 上游无视 Range：起始段直通全量；带偏移的段对不上（下游按偏移读会错位）
-  if (code === 200 && seg.start > 0) return contSegFail(c, seg, 'no range support');
+  if (code === 200 && (seg.start > 0 || c.headSent)) return contSegFail(c, seg, 'no range support');
   if (code !== 200 && code !== 206) return contSegFail(c, seg, 'upstream ' + code);
-  if (cm && Number(cm[1]) !== seg.start) return contSegFail(c, seg, 'range misalign');
+  if (code === 206 && (!cm || Number(cm[1]) !== seg.start || Number(cm[2]) < seg.start ||
+      (cm[3] !== '*' && (Number(cm[2]) >= Number(cm[3]) || (c.total && c.total !== Number(cm[3])))))) {
+    return contSegFail(c, seg, 'range misalign');
+  }
   if (cm && /^\d+$/.test(cm[3])) c.total = Number(cm[3]);
   if (code === 200) seg.end = Infinity;
   if (!c.headSent) {
@@ -159,7 +168,7 @@ function contSegHead(c, seg, pres) {
   seg.lastByteAt = Date.now();
   contPump(c);   // 得知总长 → 放开并发段
   pres.on('data', (d) => {
-    if (seg.done || seg.failed || c.finished || c.clientGone) return;
+    if (seg.pres !== pres || seg.done || seg.failed || c.finished || c.clientGone) return;
     seg.lastByteAt = Date.now();
     const room = seg.end - seg.start + 1 - seg.bytes;
     if (room <= 0) return;                     // 上游无视闭区间多给的尾巴：丢弃
@@ -168,12 +177,13 @@ function contSegHead(c, seg, pres) {
     seg.bytes += take.length;
     contFlush(c);
   });
-  pres.on('end', () => contSegEnd(c, seg));
+  pres.on('end', () => { if (seg.pres === pres) contSegEnd(c, seg); });
   // 半途断开：响应没读完就关了（上游闪断 / 被网关掐断）
   pres.on('close', () => {
-    if (!pres.complete) { if (CONT_DEBUG) contDbg(`[${c.id}] close incomplete ${seg.start}-${seg.end} got=${seg.bytes}`); contSegFail(c, seg, 'aborted'); }
+    if (seg.pres === pres && !pres.complete) { if (CONT_DEBUG) contDbg(`[${c.id}] close incomplete ${seg.start}-${seg.end} got=${seg.bytes}`); contSegFail(c, seg, 'aborted'); }
   });
   pres.on('error', (e) => {
+    if (seg.pres !== pres) return;
     if (CONT_DEBUG) contDbg(`[${c.id}] stream err ${seg.start}-${seg.end} ${e.message} got=${seg.bytes}`);
     contSegFail(c, seg, 'stream error');
   });
@@ -186,7 +196,6 @@ function contSegEnd(c, seg) {
   if (!seg.bytes) return contSegFail(c, seg, 'empty segment');
   seg.done = true;
   c.warmed = true;
-  c.retries = 0;
   const short = seg.bytes < seg.end - seg.start + 1;
   if (CONT_DEBUG) contDbg(`seg end ${seg.start}-${seg.end} got=${seg.bytes}${short ? ' SHORT' : ''} total=${c.total}`);
   if (short && c.total && seg.start + seg.bytes < c.total) {
@@ -207,17 +216,15 @@ function contSegFail(c, seg, why) {
   contDropSeg(seg);
   if (CONT_DEBUG) contDbg(`seg fail ${seg.start}-${seg.end} sent=${seg.sent} got=${seg.bytes} why=${why} passthrough=${c.passthrough}`);
   if (c.passthrough) return contEnd(c, why);
-  const now = Date.now();
-  if (now - c.lastFailAt > 2000) c.retries++;   // 同一波故障（多段同时失败）只计一轮
-  c.lastFailAt = now;
-  if (c.retries > CONT_MAX_RETRY) return contEnd(c, why);
+  // 每段独立计数。快速 503 之间间隔往往小于 2 秒，按时间去重会导致重试永不封顶。
+  if (++seg.retries > CONT_MAX_RETRY) return contEnd(c, why);
   // 队首段可能已部分交付：从已交付处续发；其余段整段重发。sent 必须随本次
   // 尝试清零——按累计值算续发起点会越过段尾，该段被误判为已完成（数据出空洞）
   const from = seg.start + seg.sent;
   seg.parts = []; seg.bytes = 0; seg.sent = 0; seg.pres = null; seg.creq = null;
   if (from > seg.end) { seg.done = true; contFlush(c); contPump(c); return; }
   seg.start = from;
-  setTimeout(() => { if (!c.finished && !c.clientGone) contIssue(c, seg); }, 500 * c.retries);
+  setTimeout(() => { if (!c.finished && !c.clientGone) contIssue(c, seg); }, 500 * seg.retries);
 }
 
 function handleContinuousStream(req, res, targetUrl, headersStr) {
@@ -233,8 +240,6 @@ function handleContinuousStream(req, res, targetUrl, headersStr) {
     nextStart: cliStart,      // 尚未发出的下一段起点
     id: Math.random().toString(36).slice(2, 6),
     warmed: false,            // 已有段完整到达：可并发多发
-    retries: 0,               // 连续失败轮数（任一段完整到达即清零）
-    lastFailAt: 0,
     backpressured: false,
     headSent: false,
     finished: false,          // 交付完成 / 上游失败终止

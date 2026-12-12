@@ -9,6 +9,7 @@ const http = require('http');
 const tls = require('tls');
 const path = require('path');
 const fs = require('fs');
+const { attachBackendLog } = require('./diagnostics');
 
 const BACKEND_PORT = Number(process.env.TVBOX_WIN_BACKEND_PORT) || 9989;
 const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`;
@@ -39,42 +40,31 @@ function backendScript() {
 
 let logStream = null;
 let logRotateTimer = null;
+let currentLog = null;
 function logFileOf(dataDir) { return path.join(dataDir, 'logs', 'backend.log'); }
 function ensureLogStream(dataDir) {
   if (logStream) return logStream;
   try {
     fs.mkdirSync(path.join(dataDir, 'logs'), { recursive: true });
     logStream = fs.createWriteStream(logFileOf(dataDir), { flags: 'a' });
-    logStream.on('error', () => {});
+    const stream = logStream;
+    stream.on('error', () => { if (logStream === stream) logStream = null; });
   } catch (e) { logStream = null; }
   return logStream;
 }
-/** 5MB 轮转：copy 为 .1 后重建流并重接管当前子进程输出（仅进程存活期间有 pipe，开销可忽略） */
+// 日志逐行过滤后按需获取当前输出流，轮转时不再拆掉子进程管道。
 function startLogRotation(dataDir) {
   if (logRotateTimer) return;
   logRotateTimer = setInterval(() => {
+    const file = logFileOf(dataDir);
     try {
-      const f = logFileOf(dataDir);
-      if (!fs.existsSync(f) || fs.statSync(f).size < LOG_ROTATE_BYTES) return;
-      const hadProc = proc && !proc.killed;
-      // 必须先 unpipe 再 end：pipe 挂着时 end 后继续写会派生
-      // ERR_STREAM_WRITE_AFTER_END（uncaughtException 刷屏），且旧 pipe
-      // 不摘除会让下一次 pipe 变成双写
-      if (hadProc && proc) {
-        try { proc.stdout.unpipe(logStream); } catch (e) {}
-        try { proc.stderr.unpipe(logStream); } catch (e) {}
-      }
-      if (logStream) { try { logStream.end(); } catch (e) {} logStream = null; }
-      try { fs.copyFileSync(f, f + '.1'); } catch (e) {}
-      try { fs.unlinkSync(f); } catch (e) {}
-      if (hadProc && proc && proc.stdout) {
-        const ls = ensureLogStream(dataDir);
-        if (ls) {
-          try { proc.stdout.pipe(ls, { end: false }); proc.stderr.pipe(ls, { end: false }); } catch (e) {}
-        }
-      }
-    } catch (e) {}
-  }, 60e3);
+      if (!logStream || fs.statSync(file).size < LOG_ROTATE_BYTES) return;
+      logStream.end();
+      logStream = null;
+      // 同目录改名，失败时保留原文件，下次继续尝试。
+      fs.renameSync(file, file + '.1');
+    } catch {}
+  }, 60000);
   logRotateTimer.unref();
 }
 
@@ -267,11 +257,10 @@ function doSpawn() {
 
   console.log(`[BackendBridge] backend spawned (#${startCount}) port=${BACKEND_PORT}`);
 
-  // 引擎 stdout/stderr → logs/backend.log（5MB 轮转）
-  const ls = ensureLogStream(dataDir);
-  if (ls) {
-    try { proc.stdout.pipe(ls, { end: false }); proc.stderr.pipe(ls, { end: false }); } catch (e) {}
-  }
+  currentLog = attachBackendLog(proc, line => {
+    const stream = ensureLogStream(dataDir);
+    if (stream && !stream.destroyed && !stream.writableEnded) stream.write(line);
+  });
   startLogRotation(dataDir);
 
   proc.on('exit', (code) => {
@@ -307,6 +296,9 @@ function start() {
 
 function stop() {
   stopping = true;
+  currentLog?.flush();
+  clearInterval(logRotateTimer);
+  logRotateTimer = null;
   if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
   if (proc) {
     try { proc.kill(); } catch (e) {}

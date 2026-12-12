@@ -83,7 +83,7 @@ function prefetchStep(job) {
   if (job.total && job.next >= job.total) { job.active = false; return; }   // 到文件尾
   if (job.received >= job.cap) { job.active = false; return; }              // 到预取上限
   const start = job.next;
-  const end = job.total ? Math.min(start + PREFETCH_CHUNK, job.total) - 1 : start + PREFETCH_CHUNK - 1;
+  const end = Math.min(start + PREFETCH_CHUNK, job.total || Infinity, start + job.cap - job.received) - 1;
   job.busy = true;   // 单步在途标记：cap 放开等入口不可重入（否则并发步骤双计 received）
   const isBackend = isBackendProxyStreamUrl(job.url);
   const cacheKey = prefetchCacheKey(job.url);
@@ -92,48 +92,43 @@ function prefetchStep(job) {
   // 后端推流 rawBackendStream 已自行捕获入 pushStreamCache，本任务只记账不重复落
   let storeLocal = !isBackend;
   let got = 0;
-  let progressed = false;
+  let expected = 0, response;
   let finished = false;
 
   const req = http.get(proxyUrl, { headers: { range: `bytes=${start}-${end}` }, agent: loopbackAgent, timeout: 30000 }, (pres) => {
     if (job.stopped || jobs.get(job.owner) !== job) { try { pres.destroy(); } catch (e) {} return; }
-    if (pres.statusCode >= 400) {
-      // 令牌过期 / 上游故障：停任务（不重试轰炸，下次暂停由播放器重新拉起）
-      pres.resume();
+    const cm = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(pres.headers['content-range'] || '');
+    if (pres.statusCode !== 206 || !cm || Number(cm[1]) !== start || Number(cm[2]) > end || Number(cm[2]) < start) {
       job.active = false;
-      job.error = `upstream ${pres.statusCode}`;
+      job.busy = false;
+      job.error = pres.statusCode === 206 ? 'range misalign' : 'upstream ' + pres.statusCode;
+      finished = true;
+      pres.destroy();
       return;
     }
-    if (pres.statusCode === 200 && start > 0) {
-      // 中段区间回 200 = 上游不支持 Range（无法按字节预取，播放器本身也
-      // 无法 seek）——停任务，避免每段都整文件重拉的空转
-      try { pres.destroy(); } catch (e) {}
-      job.active = false;
-      job.error = 'no range support';
+    response = pres;
+    expected = Number(cm[2]) - start + 1;
+    const total = cm[3] === '*' ? job.total : Number(cm[3]);
+    if ((total && Number(cm[2]) >= total) || (job.total && total !== job.total) ||
+        (pres.headers['content-length'] != null && Number(pres.headers['content-length']) !== expected)) {
+      job.error = 'range changed';
+      job.active = job.busy = false;
+      finished = true;
+      pres.destroy();
       return;
     }
-    const cm = /bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec(pres.headers['content-range'] || '');
-    if (cm) {
-      if (Number(cm[1]) !== start) {
-        pres.resume();
-        job.active = false;
-        job.error = 'range misalign';
-        return;
-      }
-      if (cm[3] !== '*') job.total = Number(cm[3]);
-    }
+    if (total) job.total = total;
     if (pres.headers['x-tvbox-cache']) storeLocal = false;   // 本地缓存已直出：勿重复落
     if (pres.headers['content-type']) job.contentType = pres.headers['content-type'];
 
     pres.on('data', (c) => {
-      progressed = true;
       got += c.length;
       if (storeLocal && run.filled < run.bound) {
         const take = Math.min(c.length, run.bound - run.filled);
         run.parts.push(c.subarray(0, take));
         run.filled += take;
       }
-      if (got >= run.bound) { try { pres.destroy(); } catch (e) {} }   // 上游无视闭区间时掐断
+      if (got > expected) pres.destroy();
     });
     pres.on('close', onDone);
     pres.on('error', onDone);
@@ -145,11 +140,10 @@ function prefetchStep(job) {
     job.busy = false;
     try { req.destroy(); } catch (e) {}
     if (job.stopped || jobs.get(job.owner) !== job) return;
-    const delivered = Math.min(got, run.bound);
-    if (!progressed) {
-      // 零字节：上游停摆/会话 wedge——停任务避免空转
+    if (!got || !response?.complete || got !== expected) {
+      // 中断或长度不匹配的预取不能记为成功，避免缓存缺口和反复空转。
       job.active = false;
-      job.error = 'no data';
+      job.error = got ? 'incomplete range' : 'no data';
       return;
     }
     if (storeLocal && run.filled > 0) {
@@ -165,13 +159,13 @@ function prefetchStep(job) {
       evictStreamEntryBudget(entry);
       evictStreamCacheGlobal();
     }
-    job.next = start + delivered;
-    job.received += delivered;
+    job.next = start + got;
+    job.received += got;
     if (job.total && job.next >= job.total) job.active = false;   // 文件尾
     else prefetchStep(job);
   }
   req.on('error', onDone);
-  req.on('timeout', () => { try { req.destroy(); } catch (e) {} });
+  req.on('timeout', () => req.destroy(new Error('prefetch timeout')));
   job.req = req;
 }
 
@@ -238,7 +232,7 @@ function handlePrefetch(req, res, pathname, searchParams) {
       if (j && Number(p.capBytes) > 0) {
         j.cap = capFor(p.capBytes);
         prefetchRaiseBudget(j.url, j.cap);
-        if (j.received < j.cap && (!j.total || j.next < j.total)) { j.active = true; prefetchStep(j); }
+        if (!j.error && j.received < j.cap && (!j.total || j.next < j.total)) { j.active = true; prefetchStep(j); }
       }
       json(res, 200, { ok: true, cap: j?.cap || 0 });
     });

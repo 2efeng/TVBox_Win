@@ -1,0 +1,183 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { once } = require('node:events');
+const { setTimeout: wait } = require('node:timers/promises');
+const { rawBackendStream } = require('../main/gateway/backend-stream');
+const { handleContinuousStream } = require('../main/gateway/continuous');
+const { serverInfo } = require('../main/gateway/runtime');
+const { clearStreams, pushStreamCache } = require('../main/gateway/stream-cache');
+
+const MiB = 1024 * 1024;
+async function bind(s) {
+  s.listen(0, '127.0.0.1');
+  await once(s, 'listening');
+  return s.address().port;
+}
+async function fixture(t, serve, options = {}) {
+  const calls = [];
+  const upstream = http.createServer((req, res) => {
+    calls.push(req.headers.range);
+    serve(req, res, calls.length);
+  });
+  const port = await bind(upstream);
+  const proxy = http.createServer((req, res) => {
+    if (req.url === '/continuous') return handleContinuousStream(req, res, 'http://localhost/demo', '{}');
+    rawBackendStream(res, { port, pathWithQuery: '/media', srcHeaders: { range: req.headers.range }, ...options });
+  });
+  const prior = serverInfo.port;
+  const entry = await bind(proxy);
+  serverInfo.port = entry;
+  t.after(() => {
+    serverInfo.port = prior;
+    for (const s of [proxy, upstream]) { s.closeAllConnections(); s.close(); }
+    clearStreams();
+  });
+  const url = 'http://127.0.0.1:' + entry;
+  const read = (range, path = '/media', timeout = 3000) => fetch(url + path, {
+    headers: { Range: 'bytes=' + range }, signal: AbortSignal.timeout(timeout)
+  });
+  return { read, calls, url };
+}
+test('原画分块响应支持多块、跨包的 CRLF、扩展字段与尾部，缓存和原始字节一致', async t => {
+  const { read, calls } = await fixture(t, async (_req, res) => {
+    const sock = res.socket;
+    for (const line of [
+      'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-8/100\r\nTran',
+      'sfer-Encoding: chunked\r\nConnection: close\r\n\r\n3;test=true\r',
+      '\nabc\r', '\n3\r\ndef\r\n', '3\r\n', 'ghi\r\n0\r\nX-Trailer: 1\r\n\r\n'
+    ]) { sock.write(line); await wait(5); }
+    sock.end();
+  });
+  const a = await read('0-8');
+  assert.equal(a.headers.get('content-length'), '9');
+  assert.equal(await a.text(), 'abcdefghi');
+  const b = await read('1-7');
+  assert.equal(await b.text(), 'bcdefgh');
+  assert.equal(b.headers.get('x-tvbox-cache'), 'hit');
+  assert.equal(calls.length, 1);
+});
+
+test('错误响应、错位区间和忽略 Range 的返回值不会成为下一次播放的缓存', async t => {
+  const { read, calls } = await fixture(t, (_req, res, n) => {
+    if (n === 1) return res.writeHead(503).end('rejected');
+    if (n === 2) return res.writeHead(206, { 'Content-Range': 'bytes 0-7/20' }).end('badbytes');
+    if (n === 3) return res.writeHead(200).end('fullfile');
+    res.writeHead(206, { 'Content-Range': 'bytes 8-15/20', 'Content-Length': '8' }).end('nextdata');
+  });
+  for (const code of [503, 502, 200, 206]) {
+    const r = await read('8-15');
+    assert.equal(r.status, code);
+    const text = await r.text();
+    if (code === 206) assert.equal(text, 'nextdata');
+  }
+  assert.equal(await (await read('8-15')).text(), 'nextdata');
+  assert.equal(calls.length, 4);
+});
+
+test('响应头只到一半、后端一直不结束也会超时重试并收尾', async t => {
+  const { read, calls } = await fixture(t, (_req, res) => res.socket.write('HTTP/1.1 206 Partial Content\r\n'), { headTimeoutMs: 80, retryDelayMs: 20 });
+  const r = await read('0-9', '/media', 2000);
+  assert.equal(r.status, 504);
+  await r.text();
+  assert.equal(calls.length, 2);
+  assert.equal(pushStreamCache.get('/media')?.runs.length || 0, 0);
+});
+
+test('连续流遇到快速重复 503 仅重试三次，不在后台无限请求', async t => {
+  const { read, calls } = await fixture(t, (_req, res) => res.writeHead(503).end('busy'));
+  const r = await read('0-100', '/continuous', 6500);
+  await r.text();
+  assert.equal(r.status, 502);
+  assert.equal(calls.length, 4);
+});
+
+test('顺播逐步合并分段，随机跳转回落小段，精确请求按原始区间取数', async t => {
+  const total = 48 * MiB;
+  const { read, calls } = await fixture(t, (req, res) => {
+    const [, start, end] = req.headers.range.match(/^bytes=(\d+)-(\d+)$/);
+    const n = Number(end) - Number(start) + 1;
+    res.writeHead(206, { 'Content-Range': 'bytes ' + start + '-' + end + '/' + total, 'Content-Length': n });
+    res.end(Buffer.alloc(n, Number(start) / MiB));
+  });
+  let pos = 0;
+  for (const len of [2, 2, 4, 4]) {
+    const r = await read(pos + '-' + (pos + 2147483647));
+    const buf = Buffer.from(await r.arrayBuffer());
+    assert.equal(buf.length, len * MiB);
+    assert.equal(buf[0], pos / MiB);
+    pos += buf.length;
+  }
+  assert.equal((await (await read(24 * MiB + '-')).arrayBuffer()).byteLength, 2 * MiB);
+  assert.equal((await (await read('0-' + (4 * MiB - 1))).arrayBuffer()).byteLength, 4 * MiB);
+  assert.equal(calls.at(-1), 'bytes=0-' + (4 * MiB - 1));
+});
+
+test('半途断开只补缺少的后缀，返回内容、缓存和字节统计均一致', async t => {
+  const events = [];
+  const { read, calls } = await fixture(t, (_req, res, n) => {
+    const head = 'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes ';
+    if (n === 1) return res.socket.end(head + '10-17/40\r\nContent-Length: 8\r\nETag: "abc"\r\n\r\nabc');
+    res.socket.end(head + '13-17/40\r\nETag: "abc"\r\nTransfer-Encoding: chunked\r\n\r\n5\r\ndefgh\r\n0\r\n\r\n');
+  }, { retryDelayMs: 10, stats: { record: (...e) => events.push(e) } });
+  const r = await read('10-17');
+  assert.equal(r.status, 206);
+  assert.equal(r.headers.get('content-range'), 'bytes 10-17/40');
+  assert.equal(await r.text(), 'abcdefgh');
+  assert.equal(await (await read('10-17')).text(), 'abcdefgh');
+  assert.deepEqual(calls, ['bytes=10-17', 'bytes=13-17']);
+  assert.deepEqual(events.map(e => e[1]), ['recovered', 'cacheHit']);
+  assert.equal(events[0][2], 8);
+  assert.equal(pushStreamCache.get('/media').bytes, 8);
+});
+
+test('补流拒绝文件版本变化，重复短读也不能无限补发或污染缓存', async t => {
+  const events = [];
+  const { read, calls } = await fixture(t, (_req, res, n) => {
+    const part = n % 2 ? '0-7/32\r\nContent-Length: 8' : '3-7/32\r\nContent-Length: 5';
+    const etag = n === 2 ? 'changed' : 'same';
+    res.socket.end('HTTP/1.1 206 Partial Content\r\nContent-Range: bytes ' + part +
+      '\r\nETag: "' + etag + '"\r\n\r\n' + (n === 2 ? 'defgh' : 'abc'));
+  }, { retryDelayMs: 10, stats: { record: (...e) => events.push(e) } });
+  for (let n = 1; n <= 2; n++) {
+    await assert.rejects(async () => (await read('0-7')).text());
+    assert.equal(calls.length, n * 2);
+    assert.equal(pushStreamCache.get('/media').bytes, 0);
+    assert.equal(pushStreamCache.get('/media').runs.length, 0);
+  }
+  assert.deepEqual(events.map(e => e[1]), ['invalid', 'shortRead']);
+  assert.equal(events.at(-1)[3] - events.at(-1)[2], 2);
+});
+
+test('取消未收到响应头的请求应立即关闭，已开始的有界分段只收尾一次', async t => {
+  const events = [];
+  let first;
+  const requested = new Promise(resolve => { first = resolve; });
+  const { url, read, calls } = await fixture(t, (_req, res, n) => {
+    if (n === 1) return first();
+    res.writeHead(206, { 'Content-Range': 'bytes 0-7/40', 'Content-Length': 8 });
+    res.write('abc');
+    setTimeout(() => res.end('defgh'), 100);
+  }, { retryDelayMs: 5, stats: { record: (...e) => events.push(e) } });
+  const controller = new AbortController();
+  const request = fetch(url + '/media', { headers: { Range: 'bytes=10-20' }, signal: controller.signal });
+  await requested;
+  controller.abort();
+  await assert.rejects(request, { name: 'AbortError' });
+  const r = await read('0-7');
+  await r.body.cancel();
+  for (let n = 0; n < 50 && events.length < 2; n++) await wait(20);
+  assert.deepEqual(events.map(e => e[1]).sort(), ['cancelBeforeHead', 'detachedComplete']);
+  assert.equal(await (await read('0-7')).text(), 'abcdefgh');
+  assert.equal(calls.length, 2);
+});
+
+test('分块数据出现畸形分隔符时不能保留错误前缀', async t => {
+  const { read, calls } = await fixture(t, (_req, res, n) => {
+    if (n === 1) return res.socket.end('HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-7/32\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nbadX\r\n');
+    res.writeHead(206, { 'Content-Range': 'bytes 0-2/32', 'Content-Length': 3 }).end('abc');
+  });
+  await assert.rejects(async () => (await read('0-7')).text());
+  assert.equal(await (await read('0-2')).text(), 'abc');
+  assert.equal(calls.length, 2);
+});
