@@ -7,7 +7,9 @@
 export function safeFetchJson(url, postData, timeoutMs = 60000, signal = null) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
-  if (signal) signal.addEventListener('abort', () => ctl.abort(), { once: true });
+  const abort = () => ctl.abort();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
   const opts = { method: postData ? 'POST' : 'GET', signal: ctl.signal, headers: {} };
   if (postData) {
     opts.headers['content-type'] = 'application/json';
@@ -16,10 +18,13 @@ export function safeFetchJson(url, postData, timeoutMs = 60000, signal = null) {
   return fetch(url, opts)
     .then(async (r) => {
       const text = await r.text();
-      if (!text) return { list: [], class: [] };
-      try { return JSON.parse(text); } catch (e) { return { list: [], class: [] }; }
+      if (!text && r.ok && (r.status === 204 || url.split('?')[0].endsWith('/init'))) return {};
+      let data;
+      try { data = JSON.parse(text); } catch { throw new Error(r.ok ? '站点返回数据不完整或格式错误' : '请求失败 HTTP ' + r.status); }
+      if (!r.ok || data == null) throw new Error(data?.error || data?.message || '请求失败 HTTP ' + r.status);
+      return data;
     })
-    .finally(() => clearTimeout(timer));
+    .finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', abort); });
 }
 
 // 兼容原协议：site.api 以 /spider/ 开头 → /api<site.api>/<action>（网关剥 /api 转后端）
@@ -106,7 +111,6 @@ export function decodePanInfo(epId) {
 
 export function buildProxyUrl(rawUrl, header, extraParams = '') {
   const headers = encodeURIComponent(JSON.stringify(header || {}));
-  const sep = rawUrl.includes('?') ? '&' : '?';
   return `/api/stream?url=${encodeURIComponent(rawUrl)}&headers=${headers}${extraParams}`;
 }
 

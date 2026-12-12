@@ -1,8 +1,4 @@
-/**
- * TVBox Win — 持久化状态（localStorage）
- * 历史/源等沿用原 TVBox_Web 的 key，升级用户可无损迁移；
- * 新增能力使用 tvboxw_ 前缀。
- */
+import { toast } from './ui.js';
 
 const K = {
   SOURCES: 'tvbox_user_sources',        // [{name,url,lastUpdated?}]
@@ -12,31 +8,164 @@ const K = {
   SEARCH_HISTORY: 'tvbox_search_history',
   FAVS: 'tvboxw_favorites',
   SETTINGS: 'tvboxw_settings',
+  HEALTH: 'tvboxw_health', TRACKS: 'tvboxw_tracks', FLAGS: 'tvboxw_appflags',
   RATE: 'tvbox_player_rate',
   DANMU: 'tvboxw_danmu',
   APPEARANCE: 'tvboxw_appearance',
   SRC_CACHE: 'tvboxw_src_cache'          // url → {sites,lives,stats,warnings,updatedAt}
 };
 
-function readJSON(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw == null) return fallback;
-    const v = JSON.parse(raw);
-    return v == null ? fallback : v;
-  } catch (e) { return fallback; }
+const native = window.tvboxNative?.profile;
+const durable = key => key !== K.SRC_CACHE && !!native;
+function request(op, key, value, revision) {
+  const result = native({ op, key, value, revision });
+  if (!result || result.error) throw Error(result?.error || '数据目录不可用');
+  return result;
 }
-function writeJSON(key, val) {
-  try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+let lastWarning = 0;
+function warn(e) {
+  if (Date.now() - lastWarning < 4000) return;
+  lastWarning = Date.now();
+  setTimeout(() => toast('数据读写失败，请检查存储空间和目录权限。' + e.message, 'err', 6000), 0);
+}
+function legacy(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+// 仅在固定目录中没有该项时复制当前来源的旧数据。旧值保留，后续清空或删除不会再导入。
+function snapshot(key, fallback) {
+  if (!durable(key)) return { value: legacy(key) ?? fallback };
+  const entry = request('get', key);
+  if (entry.value != null) return entry;
+  if (entry.revision === 0 && !key.startsWith('tvbox_sub_')) {
+    const old = legacy(key);
+    if (old != null) {
+      request('put', key, old, 0);
+      return request('get', key);
+    }
+  }
+  return { value: fallback, revision: entry.revision };
+}
+export function saveTrackPrefs(key, prefs) { return change(K.TRACKS, {}, tracks => ({ ...tracks, [key]: prefs })); }
+export function recordHealth(id, ok, ms, play = false, priority) {
+  if (!id) return;
+  return change(K.HEALTH, {}, stats => {
+    const h = stats[id] ||= { requests: 0, ms: 0, streak: 0, plays: 0, playsOk: 0 };
+    if (priority !== undefined) h.priority = priority;
+    if (ok !== null) {
+      h.ms = h.requests ? (h.ms * 0.75 + ms * 0.25) : ms;
+      h.requests++;
+      h.streak = ok ? 0 : h.streak + 1;
+      if (ok) h.okAt = Date.now();
+      if (play) { h.plays++; if (ok) h.playsOk++; }
+    }
+    h.at = Date.now();
+    const ids = Object.keys(stats);
+    if (ids.length > 500) delete stats[ids.sort((a, b) => stats[a].at - stats[b].at)[0]];
+    return stats;
+  });
+}
+
+export function readJSON(key, fallback) {
+  try { return snapshot(key, fallback).value; }
+  catch (e) { warn(e); return fallback; }
+}
+function change(key, fallback, update) {
+  try {
+    for (let i = 0; i < 5; i++) {
+      const current = snapshot(key, fallback);
+      const value = update(current.value);
+      if (value === undefined) return true;
+      if (durable(key)) {
+        if (request('put', key, value, current.revision).conflict) continue;
+      } else if (value == null) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    }
+    throw Error('其他窗口正在保存，请重试');
+  } catch (e) { warn(e); return false; }
+}
+export function writeJSON(key, value) { return change(key, null, () => value); }
+
+export function exportProfile() {
+  const data = {};
+  for (const key of Object.values(K)) {
+    if (key === K.SRC_CACHE) continue;
+    const value = snapshot(key, null).value;
+    if (value != null) data[key] = value;
+  }
+  return data;
+}
+export function importProfile(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('用户数据无效');
+  const keys = Object.values(K).filter(k => k !== K.SRC_CACHE && Object.hasOwn(data, k));
+  const before = exportProfile();
+  const done = [];
+  for (const key of keys) {
+    if (!writeJSON(key, data[key])) {
+      for (const k of done) if (k in before) writeJSON(k, before[k]);
+      throw Error('导入未完成，请检查备份和磁盘空间');
+    }
+    done.push(key);
+  }
+  broadcast('config-changed', {});
 }
 
 // ---------- 源配置 ----------
 export function getSources() { return readJSON(K.SOURCES, []); }
-export function saveSources(list) { writeJSON(K.SOURCES, list); }
+export function sourceTypeBadge(url) {
+  if (!url) return { label: '?', cls: 'gray' };
+  if (url === 'drpy-corpus://') return { label: 'JS库', cls: 'acc' };
+  if (url === 'builtin://node' || url.endsWith('.js.md5')) return { label: 'Node', cls: 'ok' };
+  return { label: 'TVBox', cls: 'acc' };
+}
+
+function defaultSourceName(url) {
+  if (url === 'drpy-corpus://') return '内置 JS 源库';
+  if (url === 'builtin://node') return '内置 Node 站点';
+  try { return new URL(url).hostname; } catch { return url.slice(0, 24); }
+}
+export function addSource(name, url) {
+  if (!url) { toast('请填写源地址', 'err'); return null; }
+  let updated;
+  const ok = change(K.SOURCES, [], list => {
+    if (list.some(s => s.url === url)) { updated = null; return; }
+    updated = [...list, { name: name || defaultSourceName(url), url }];
+    return updated;
+  });
+  if (!ok) return null;
+  if (!updated) toast('该源已存在', 'err');
+  return updated;
+}
+export function removeSource(url) {
+  // 窗口中的下标可能已过期，删除时按地址定位。
+  let index;
+  if (!change(K.SOURCES, [], list => {
+    index = list.findIndex(s => s.url === url);
+    if (index >= 0) return list.filter((_, i) => i !== index);
+  })) return null;
+  const list = getSources();
+  if (index >= 0) {
+    deleteSourceCache(url);
+    const active = getActiveSourceIdx();
+    const next = Math.min(active - (index < active ? 1 : 0), list.length - 1);
+    if (active !== next) setActiveSourceIdx(next);
+    if (index === active) setActiveSiteKey('');
+    broadcast('config-changed', {});
+  }
+  return list;
+}
+export function markSourceUpdated(url, at = Date.now()) {
+  return change(K.SOURCES, [], list => {
+    const source = list.find(s => s.url === url);
+    if (!source) return;
+    source.lastUpdated = at;
+    return list;
+  });
+}
 
 // ---------- 外观设置（卡片大小 / 配色 / 视图等） ----------
 export function getAppearance() { return readJSON(K.APPEARANCE, {}); }
-export function saveAppearance(v) { writeJSON(K.APPEARANCE, v || {}); }
+export function saveAppearance(v) { return writeJSON(K.APPEARANCE, v || {}); }
 
 // ---------- 源站点列表缓存（秒开站点列表 + 离线兜底） ----------
 // 内存写穿层：热路径（排序比较器/跨源定位）不再每次整表 JSON.parse 数百 KB
@@ -53,83 +182,85 @@ function srcMap() {
 }
 export function getSourceCache(url) { return srcMap()[url] || null; }
 export function setSourceCache(url, data) {
-  const map = srcMap();
-  map[url] = { ...data, updatedAt: data.updatedAt || Date.now() };
-  try {
-    writeJSON(K.SRC_CACHE, map);
-  } catch (e) {
-    // 超出 localStorage 配额：只保留当前源的缓存
-    try { writeJSON(K.SRC_CACHE, { [url]: map[url] }); _srcMap = { [url]: map[url] }; } catch (e2) {}
+  const map = { ...srcMap(), [url]: { ...data, updatedAt: data.updatedAt || Date.now() } };
+  try { localStorage.setItem(K.SRC_CACHE, JSON.stringify(map)); _srcMap = map; }
+  catch {
+    try {
+      const reduced = { [url]: map[url] };
+      localStorage.setItem(K.SRC_CACHE, JSON.stringify(reduced));
+      _srcMap = reduced;
+    } catch (e) { _srcMap = null; warn(e); }
   }
 }
-export function deleteSourceCache(url) {
-  const map = srcMap();
-  if (map[url]) { delete map[url]; writeJSON(K.SRC_CACHE, map); }
+export function clearSourceCache() { _srcMap = null; localStorage.removeItem(K.SRC_CACHE); }
+function deleteSourceCache(url) {
+  const map = { ...srcMap() };
+  if (map[url]) { delete map[url]; if (writeJSON(K.SRC_CACHE, map)) _srcMap = map; }
 }
 export function getActiveSourceIdx() {
   const n = Number(readJSON(K.ACTIVE_SRC, -1));
   return Number.isInteger(n) ? n : -1;
 }
-export function setActiveSourceIdx(i) { writeJSON(K.ACTIVE_SRC, i); }
+export function setActiveSourceIdx(i) { return writeJSON(K.ACTIVE_SRC, i); }
 export function getActiveSiteKey() { return readJSON(K.ACTIVE_SITE, '') || ''; }
 export function setActiveSiteKey(k) { writeJSON(K.ACTIVE_SITE, k || ''); }
 
-// ---------- 播放历史（与原项目同格式，上限 200） ----------
-// 写穿缓存：播放期间 updateHistoryProgress 每 5s 一次 + 跨窗口 storage
-// 事件触发全量重读——无缓存时等于每 5s 一次大对象 JSON.parse
-let _histCache = null, _favCache = null;
-window.addEventListener('storage', (e) => {
-  if (e.key === K.HISTORY) _histCache = null;
-  if (e.key === K.FAVS) _favCache = null;
-});
-export function getHistory() { if (!_histCache) _histCache = readJSON(K.HISTORY, []); return _histCache; }
-
+// ---------- 作品与分集进度 ----------
+export const sameWork = (a, b) => a.siteKey === b.siteKey && String(a.vodId) === String(b.vodId) &&
+  (!a.sourceId || !b.sourceId || a.sourceId === b.sourceId);
+export const episodeKey = row => JSON.stringify([row.lineName ?? row.lineIndex, row.epId || row.epName || row.epIndex]);
+export const getHistory = () => readJSON(K.HISTORY, []);
+export function findHistory(work) { return getHistory().find(h => sameWork(h, work)); }
 export function savePlayHistory(entry) {
-  if (!entry || !entry.vodId || !entry.siteKey) return;
-  const list = getHistory().filter(h =>
-    !(h.vodId === entry.vodId && h.siteKey === entry.siteKey));
-  entry.updatedAt = Date.now();
-  list.unshift(entry);
-  const out = list.slice(0, 200);
-  writeJSON(K.HISTORY, out);
-  _histCache = out;
+  if (!entry?.siteKey || entry.vodId == null) return false;
+  return change(K.HISTORY, [], list => {
+    const prior = list.find(h => sameWork(h, entry));
+    const episodes = prior?.episodes || [];
+    const row = { ...entry, updatedAt: Date.now() };
+    if (prior && episodeKey(prior) !== episodeKey(row)) {
+      const { episodes: ignored, ...old } = prior;
+      episodes.unshift(old);
+    }
+    row.episodes = episodes.filter((ep, i, arr) => episodeKey(ep) !== episodeKey(row) &&
+      arr.findIndex(x => episodeKey(x) === episodeKey(ep)) === i).slice(0, 79);
+    return [row, ...list.filter(h => !sameWork(h, row))].slice(0, 200);
+  });
 }
-
-export function updateHistoryProgress(siteKey, vodId, currentTime, duration) {
-  if (!siteKey || !vodId) return;
-  const list = getHistory();
-  const it = list.find(h => h.vodId === vodId && h.siteKey === siteKey);
-  if (!it) return;
-  // 永不把有效进度覆盖为 0
-  if (currentTime > 0) it.currentTime = Math.floor(currentTime);
-  if (duration && Number.isFinite(duration)) it.duration = Math.floor(duration);
-  it.updatedAt = Date.now();
-  writeJSON(K.HISTORY, list);
+export function updateHistoryProgress(work, currentTime, duration) {
+  if (!work) return;
+  change(K.HISTORY, [], list => {
+    const row = list.find(h => sameWork(h, work));
+    if (!row) return;
+    const it = [row, ...(row.episodes || [])].find(h => episodeKey(h) === episodeKey(work) && h.playSession === work.playSession);
+    if (!it) return;
+    if (currentTime > 0 && isFinite(currentTime)) it.currentTime = Math.floor(currentTime);
+    if (duration > 0 && isFinite(duration)) it.duration = Math.floor(duration);
+    it.updatedAt = Date.now();
+    return list;
+  });
 }
-
-export function removeHistoryItem(siteKey, vodId) {
-  const out = getHistory().filter(h => !(h.vodId === vodId && h.siteKey === siteKey));
-  writeJSON(K.HISTORY, out);
-  _histCache = out;
+export function removeHistoryItem(item) {
+  return change(K.HISTORY, [], list => list.flatMap(h => {
+    if (!sameWork(h, item)) return [h];
+    const kept = [h, ...(h.episodes || [])].filter(ep => episodeKey(ep) !== episodeKey(item));
+    return kept.length ? [{ ...kept[0], episodes: kept.slice(1) }] : [];
+  }));
 }
-export function clearHistory() { writeJSON(K.HISTORY, []); _histCache = []; }
+export function clearHistory() { return writeJSON(K.HISTORY, []); }
 
 // ---------- 收藏 ----------
-export function getFavorites() { if (!_favCache) _favCache = readJSON(K.FAVS, []); return _favCache; }
-export function isFavorite(siteKey, vodId) {
-  return getFavorites().some(f => f.siteKey === siteKey && f.vodId === vodId);
+export const getFavorites = () => readJSON(K.FAVS, []);
+export function isFavorite(siteKey, vodId, sourceId) {
+  return getFavorites().some(f => sameWork(f, { siteKey, vodId, sourceId }));
 }
+export function updateFavorites(update) { return change(K.FAVS, [], update); }
 export function toggleFavorite(item) {
-  let list = getFavorites();
-  const exists = list.some(f => f.siteKey === item.siteKey && f.vodId === item.vodId);
-  if (exists) list = list.filter(f => !(f.siteKey === item.siteKey && f.vodId === item.vodId));
-  else {
-    list.unshift({ ...item, addedAt: Date.now() });
-    if (list.length > 500) list.length = 500;
-  }
-  writeJSON(K.FAVS, list);
-  _favCache = list;
-  return !exists;
+  let added = false;
+  const ok = updateFavorites(list => {
+    added = !list.some(f => sameWork(f, item));
+    return added ? [{ ...item, addedAt: Date.now() }, ...list].slice(0, 500) : list.filter(f => !sameWork(f, item));
+  });
+  return ok ? added : null;
 }
 
 // ---------- 搜索历史 ----------
@@ -149,6 +280,7 @@ export function clearSearchHistory() { writeJSON(K.SEARCH_HISTORY, []); }
 const DEFAULT_SETTINGS = {
   danmuDefaultOn: true,
   autoNext: true,
+  cacheMode: 'balanced', autoNextMode: 'line', skipIntro: 0, skipOutro: 0, seekStep: 5,
   pausePrebuffer: true,       // 暂停时后台预缓冲（HLS 调大缓冲上限 / 直连网关预取）
   pausePrebufferMinutes: 3,   // 预缓冲时长（分钟）：暂停期间向前囤的量
   sourceAutoUpdateHours: 12   // 源配置自动更新间隔（0=关闭）
@@ -157,7 +289,7 @@ export function getSettings() {
   return { ...DEFAULT_SETTINGS, ...readJSON(K.SETTINGS, {}) };
 }
 export function saveSettings(patch) {
-  writeJSON(K.SETTINGS, { ...getSettings(), ...patch });
+  return change(K.SETTINGS, {}, settings => ({ ...settings, ...patch }));
 }
 
 // ---------- 跨窗口联动 ----------

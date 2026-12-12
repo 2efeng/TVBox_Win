@@ -6,7 +6,6 @@
  */
 const childProcess = require('child_process');
 const http = require('http');
-const net = require('net');
 const tls = require('tls');
 const path = require('path');
 const fs = require('fs');
@@ -315,26 +314,6 @@ function stop() {
   }
 }
 
-function healthCheck(timeout = 1200) {
-  return new Promise((resolve) => {
-    const req = http.get(`${BACKEND_URL}/health`, (res) => {
-      res.resume();
-      resolve(res.statusCode === 200);
-    });
-    req.on('error', () => resolve(false));
-    req.setTimeout(timeout, () => { req.destroy(); resolve(false); });
-  });
-}
-
-async function waitReady(maxMs = 20000) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < maxMs) {
-    if (await healthCheck(1000)) return true;
-    await new Promise(r => setTimeout(r, 500));
-  }
-  return false;
-}
-
 let _proxyInfoCache = { at: 0, val: null };
 function getProxyInfo(dataDir) {
   // 网关主进程激活 proxy-preload 所需的完整配置（嗅探/提取出网与解析同出口）。
@@ -351,4 +330,4 @@ function getProxyInfo(dataDir) {
   return val;
 }
 
-module.exports = { init, start, stop, healthCheck, waitReady, getProxyInfo, BACKEND_URL, BACKEND_PORT };
+module.exports = { init, start, stop, getProxyInfo, BACKEND_URL, BACKEND_PORT };

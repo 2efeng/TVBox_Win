@@ -39,11 +39,7 @@ if not exist "node_modules\electron\dist\electron.exe" (
 )
 
 echo [i] 正在启动 TVBox Win ...
-if exist "%~dp0node_modules\electron\dist\electron.exe" (
-  start "" "%~dp0node_modules\electron\dist\electron.exe" "%~dp0."
-) else (
-  start "" cmd /c "npx electron ."
-)
+start "" "%~dp0node_modules\electron\dist\electron.exe" "%~dp0."
 echo [i] 已启动。首次冷启动后端引擎约需 5~20 秒，窗口显示「服务正常」即可使用。
 timeout /t 3 >nul
 exit /b 0

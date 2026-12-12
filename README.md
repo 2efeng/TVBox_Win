@@ -1,10 +1,20 @@
 # TVBox Win — 影视聚合播放器 · Windows 桌面版
 
-基于 **Electron** 的原生 Windows 桌面影视聚合播放器：内嵌双引擎后端（零 npm 运行时依赖），
-「胶片暗房」暗色界面（暖黑底 + 放映白强调，主题色/背景可调），支持 TVBox 订阅源、
-网盘直链解析、多音轨/多字幕硬解播放与弹幕渲染。**纯本机运行，无任何外部服务依赖。**
+基于 **Electron** 的原生 Windows 桌面影视聚合播放器：内嵌双引擎后端（含自动更新模块），
+提供三套可切换的布局和独立配色，支持 TVBox 订阅源、
+网盘直链解析、多音轨/多字幕硬解播放与弹幕渲染。**网关与引擎均由本机运行。** 在线内容、字幕服务和更新需要网络连接。
 
-![main](docs/screenshots/main-grid.png)
+![暮色影院预览](docs/screenshots/styles/cinema.png)
+
+**右上角 → 外观 → 界面风格**。默认使用暮色影院，旧版未指定风格或使用已下架风格时自动切换到影院。已选松间画报、深海蓝的用户保留原有选择。设置和播放器窗口实时跟随。也可以关闭「首页焦点」或切换到紧凑列表。
+
+| 风格 | 适合场景 |
+|---|---|
+| [暮色影院](docs/screenshots/styles/cinema.png) | 从推荐影片开始选片，点击海报和箭头手动翻页 |
+| [松间画报](docs/screenshots/styles/journal.png) | 白天浏览，点击编号片单切换推荐 |
+| [深海蓝](docs/screenshots/styles/ocean.png) | 窗口较小或需要密集浏览，导航位于标题栏 |
+
+下载仓库后可打开 [风格对比页](docs/screenshots/styles/index.html)，在同一窗口里切换预览。预览使用项目已有海报与模拟数据。
 
 ---
 
@@ -45,6 +55,13 @@
 
 ---
 
+## 使用提示
+
+- 按 Q 查看播放信息和调整同步，按 D 下载支持的直链视频。下载管理支持排队、暂停、恢复和取消，退出前请先完成任务。
+- 在「应用设置」调整缓存档位、首选语言、文字字幕字号、跳片头片尾、快进步长和连播行为。音频延时只作用于 FFmpeg 本地解码。
+- 点「站点健康」查看搜索与起播统计，按需测试或调整排序。点击同片聚合卡片可选择其他来源。
+- 本地验证使用 `npm test`，包括回环网关测试及隔离的离屏页面测试。开发建议使用 Node.js 24。打包使用 `npm run dist`。
+
 ## 🚀 快速开始
 
 ### 方式一：下载安装包（推荐，无需 Node.js）
@@ -53,18 +70,18 @@
 
 | 产物 | 说明 |
 |---|---|
-| `TVBoxWin-Setup-x64.exe` | 安装版，一键安装（**推荐**；支持应用内自动更新） |
-| `TVBoxWin-Portable-x64.exe` | 便携版单文件，双击即用（每次启动需自解压，稍慢；不支持自更新） |
+| `TVBoxWin-Setup.exe` | 安装版，一键安装（**推荐**；支持应用内自动更新） |
+| `TVBoxWin-Portable.exe` | 便携版单文件，双击即用（每次启动需自解压，稍慢；不支持自更新） |
 
-数据全部落在本机（`%APPDATA%\TVBox Win\appdata\`），后端引擎/爬虫沙箱/网盘解析全部内嵌在应用内运行，
-**无任何外部服务依赖、无控制台黑框**。
+数据全部落在本机（`<数据目录>\`），后端引擎/爬虫沙箱/网盘解析全部内嵌在应用内运行，
+**无需单独搭建服务**。
 
 安装版会自动更新：启动后静默检查新版本 → 后台下载 → **退出应用时自动安装**；也可在
 「设置中心 → 版本更新」手动检查、查看下载进度或立即重启安装。
 
 ### 方式二：源码运行（开发者）
 
-需要 Node.js ≥ 18：
+推荐使用 Node.js 24 运行开发和测试命令。
 
 ```
 双击【启动.bat】   → 自动安装依赖（npm install，失败自动切国内镜像）并启动
@@ -73,7 +90,7 @@
 ```
 
 ### 端口说明
-默认网关 **8990**、后端引擎 **9989**。网关端口被占用时自动从 8990 起逐个顺延尝试空闲端口；
+默认网关 **8990**、后端引擎 **9989**。网关遇到端口占用时顺延尝试，遇到 Windows 保留端口时由系统分配。
 也可用环境变量 `TVBOX_WIN_PORT` / `TVBOX_WIN_BACKEND_PORT` 指定。
 
 ---
@@ -86,31 +103,65 @@
 
 ---
 
-## 🏗️ 架构
+## 🏗️ 项目结构
 
-```
+```text
 TVBox_Win/
-├── main/                  Electron 主进程
-│   ├── main.js            窗口/托盘/IPC/单实例/开机自启/GPU 探测
-│   ├── server.js          内嵌网关（流代理/音轨改写/M3U8 重写/静态/反代）
-│   ├── backend-bridge.js  后端引擎守护（utilityProcess + 崩溃自启）
-│   ├── updater.js         自动更新（electron-updater）
-│   └── preload.js         contextIsolation 安全桥
-├── backend/index.js       双引擎后端（94 站 + 网盘聚合 + 弹幕引擎）
-├── lib/                   外部源引擎 / drpy 沙箱 / 媒体轨嗅探 / MKV 字幕提取 / 在线字幕
-├── drpy-corpus/           280 个社区 drpy JS 源快照
-├── renderer/              前端（原生 ES Module，无构建步骤）
-│   ├── index.html/js      主界面（源/站点/分类/筛选/聚合搜索/收藏/历史）
-│   ├── player.html/js     播放器（容灾/音轨/字幕/弹幕/快捷键）
-│   ├── settings.html/js   设置中心（网盘扫码/站源/备份/版本更新）
-│   └── css/theme.css      设计系统（胶片暗房暗色 + 主题色/背景可调）
-├── scripts/               构建脚本（portable 瘦身打包）
-└── data/                  运行数据（115 预置库等）
+├── main/
+│   ├── main.js               应用生命周期、窗口、托盘和 IPC
+│   ├── preload.js            三个窗口共用的原生能力接口
+│   ├── server.js             回环网关启停、路由分发、后端反向代理
+│   ├── gateway/              流代理、缓存、预取、字幕和静态资源
+│   ├── backend-bridge.js     后端子进程启动、重启、日志、出网配置
+│   ├── profile.js            固定目录持久化和并发写入检查
+│   └── …                     音频组件、更新、下载和接口缓存
+├── lib/
+│   ├── ext-source-engine.js  站点识别、配置缓存、调度和对外接口
+│   ├── sources/              HTTP、配置解析、站点适配、直播和 Worker 管理
+│   ├── ext-drpy-worker.js    独立 Worker 入口
+│   ├── media/                MP4 字幕样本表、分段读取及字幕时间格式
+│   └── …                     音轨嗅探、MKV 字幕、在线字幕、出网代理
+├── renderer/
+│   ├── index.html            首页
+│   ├── player.html           播放器
+│   ├── settings.html         设置中心
+│   ├── js/
+│   │   ├── app.js            首页入口、订阅、分类和页面切换
+│   │   ├── home/             搜索、卡片、推荐、收藏历史、分享和外观面板
+│   │   ├── player.js         播放入口、线路容灾、控件和快捷键
+│   │   ├── player/           选集、轨道探测、预缓冲、本地音频、字幕和弹幕
+│   │   ├── settings.js       设置入口、应用选项和服务状态
+│   │   ├── settings/         账号、站点、备份、下载、偏好和更新
+│   │   └── …                 跨页复用的存储、外观、播放器参数、请求和 UI 工具
+│   └── css/                  基础组件、皮肤及各页面样式
+├── backend/index.js          内置引擎发布包
+├── drpy-corpus/              随包分发的社区站点快照
+├── data/                     安装版预置数据
+├── build/                    NSIS 安装和升级脚本
+├── scripts/                  构建、预览及离屏测试启动脚本
+├── tests/                    自动化回归与合成媒体测试
+└── docs/                     文档与界面预览
 ```
 
-**数据流**：渲染层 → `http://127.0.0.1:8990`（网关：静态 + 流代理 + 外部源引擎）→ `/api/*` 剥前缀反代 →
-`127.0.0.1:9989`（后端引擎，utilityProcess 承载）。所有渲染窗口同源加载，无 CORS 问题；
-跨窗口联动经 `BroadcastChannel`（历史/收藏角标实时刷新）。
+### 从哪里开始排查
+
+| 现象 | 相关文件 |
+|---|---|
+| 端口回退或内部流地址不正确 | [server.js](main/server.js) 与 [runtime.js](main/gateway/runtime.js) |
+| 播放、拖动或暂停预缓冲 | [直链代理](main/gateway/proxy.js)、[后端推流](main/gateway/backend-stream.js)、[分段缓存](main/gateway/stream-cache.js)、[网关预取](main/gateway/prefetch.js) |
+| 原画音轨或本地解码 | [音轨探测](renderer/js/player/track-probe.js)、[连续流](main/gateway/continuous.js)、[媒体接口](main/gateway/media.js)、[音频排期](renderer/js/player/external-audio.js) |
+| 字幕提取或显示 | [MKV 提取](lib/mkv-sub-extractor.js)、[MP4 提取](lib/media/mp4-subtitles.js)、[随播提取](main/gateway/taps.js)、[字幕控制](renderer/js/player/subtitles.js) |
+| 订阅不生效、搜索漏片 | [配置解析](lib/sources/config.js)、[外部源调度](lib/ext-source-engine.js)、[搜索](renderer/js/home/search.js)、[分组](renderer/js/home/discovery.js) |
+| 收藏、续播或跨窗口状态 | [数据接口](renderer/js/store.js)、[主进程存储](main/profile.js)、[播放器参数](renderer/js/player-context.js)、[续播匹配](renderer/js/player/playback-state.js) |
+
+### 数据流和验证
+
+页面由同一个回环网关提供。主进程将普通站点请求转发到后端子进程，外部源由 `lib/ext-source-engine.js` 分发。播放与字幕读取通过同一个网关复用流缓存。窗口间通过 `BroadcastChannel` 同步状态变化，持久化数据经 preload 交给主进程。
+
+- `npm test` 运行 Node 测试和隔离的离屏 Electron 测试，使用本机模拟数据。安装保护测试需要已缓存的 NSIS 或环境变量 `MAKENSIS` 指向编译器。
+- `npm run test:smoke` 单独测试页面和 Worker 加载。可用 `TVBOX_TEST_ARCHIVE` 指向打包的 `app.asar`，旁边需要对应的 `app.asar.unpacked`。
+- `npm run test:media` 在临时目录生成 MKV、MP4 和 HLS，检查多音轨、字幕首次及缓存读取、PCM 解码和拖动。优先使用系统 FFmpeg，未找到时会联网下载并校验组件。
+- `npm run dist` 生成两个 Windows x64 文件，便携版使用独立配置排除预置库，测试代码与本地开发数据不进入发行包。
 
 ---
 
@@ -129,11 +180,11 @@ GPU（NVIDIA/AMD/Intel 均可），配合内置 hls.js 1.7.4（支持 TS 封装 
 **Q: 怎么查看"后台"（引擎日志）？**
 三个途径：
 1. **应用内查看**：设置中心 → 应用设置 → 服务状态 → 「引擎日志」，可切 main.log（网关）/ backend.log（引擎），支持自动刷新；
-2. **日志文件**：`%APPDATA%\TVBox Win\appdata\logs\`（main.log + backend.log），托盘右键 →「打开日志目录」直达；
+2. **日志文件**：`<数据目录>\logs\`（main.log + backend.log），托盘右键 →「打开日志目录」直达；
 3. **数据目录**：托盘右键 →「打开数据目录」，或设置中心「📁 打开数据目录」按钮。
 
 **Q: 本机配置、Cookie 之类保存在哪？**
-全部在本机，不上传任何服务器。根目录即 `%APPDATA%\TVBox Win\appdata\`：
+程序优先将数据保存在 EXE 所在目录的 `data` 下。目录不可写时使用 `%APPDATA%\TVBox Win\appdata`，开发版使用项目根目录。以托盘的「打开数据目录」为准。
 
 | 文件/目录 | 内容 |
 |---|---|
@@ -141,9 +192,10 @@ GPU（NVIDIA/AMD/Intel 均可），配合内置 hls.js 1.7.4（支持 TS 封装 
 | `data/fake115share.db` | 115 预置分享库 |
 | `logs/main.log` · `logs/backend.log` | 网关日志 · 引擎日志 |
 | `vod_cache*/` | 视频流缓存（可随时整个删除，自动重建） |
-| 浏览器 localStorage | 主界面源列表、播放历史、收藏、搜索历史（`tvbox_*` / `tvboxw_*` 键） |
+| `userdata/` | 订阅、分集进度、收藏、偏好和按集保存的字幕 |
+| 浏览器 localStorage | 按页面来源保存的源缓存、临时播放数据 |
 
-迁移到别的电脑：把整个 `appdata` 文件夹复制过去即可（或在设置中心「数据备份」导出/导入 JSON + WebDAV 云备份）。
+跨电脑迁移可在「设置中心 → 数据备份」导出迁移备份，按需附带账号配置。备份采用明文，请妥善保管。复制整个目录前应先退出程序。升级时会读取当前端口下旧资料，其他旧端口的资料不会自动合并。
 
 **Q: 源配置可以缓存吗？会自动更新吗？**
 可以，且默认已开启。站点列表首次加载后缓存到本机——下次启动**秒开**站点列表（断网也能浏览站源结构），

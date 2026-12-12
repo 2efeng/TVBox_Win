@@ -1,52 +1,118 @@
-; TVBox Win — 安装/升级/卸载数据保护
-;
-; electron-builder 的升级流程会先运行旧版卸载器，其默认脚本执行
-; RMDir /r $INSTDIR（递归清空安装目录）——data/（网盘 Cookie、站源开关、
-; localStorage profile、缓存）会全部丢失。实测确认：v1.5.5 及更早版本
-; 覆盖安装即清空数据。
-;
-; 三层防护：
-;   1. customInit（新安装器最早期，旧版卸载器运行之前）：
-;      从注册表读旧安装目录，把 data 移到同级 TVBoxWin-Data 备份
-;      —— 保护"从任意旧版本升级"的场景（旧卸载器无钩子也能保住）
-;   2. customUnInstall（本版及以后版本的卸载器，删除文件之前）：
-;      同样先把 data 移到同级备份 —— 卸载也保留数据
-;   3. customInstall（新文件解压完成后）：
-;      把备份恢复回 $INSTDIR\data —— 完成原地升级；
-;      换目录升级时备份落在旧目录旁而非新目录旁，用 customInit 写进
-;      注册表的旧目录位置找回来（实测 1.5.16 升级装进子目录后数据搁浅）
-;
-; 全新安装（无旧版本）不会清空目标目录，data 天然安全，无需处理。
+; TVBox Win — 升级、卸载时在安装目录之外保留用户数据。
+; 仅在用户确认安装后执行。所有用户安装用 HKLM，当前用户安装用 HKCU。
+!define TVBOX_STATE "Software\TVBox Win\DataRecovery"
+Var TvboxParent
+Var TvboxBackup
+Var TvboxIndex
+Var TvboxPending
+
+!macro TVBOX_ABORT MESSAGE
+  MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}" /SD IDOK
+  SetErrorLevel 2
+  Abort
+!macroend
 
 !macro TVBOX_BACKUP_DATA DIR
-  ${If} ${FileExists} "${DIR}\data"
-    ${If} ${FileExists} "${DIR}\..\TVBoxWin-Data"
-      RMDir /r "${DIR}\..\TVBoxWin-Data"
+  ${If} ${FileExists} "${DIR}\data\*.*"
+    ; NSIS 3.04 对不存在的目标调用 GetFullPathName 会返回空串。
+    ; 只解析已存在的父目录，再拼接尚未创建的备份名。
+    ClearErrors
+    GetFullPathName $TvboxParent "${DIR}\.."
+    ${If} ${Errors}
+    ${OrIf} $TvboxParent == ""
+      !insertmacro TVBOX_ABORT "无法确定数据备份的父目录，已停止安装。原目录：${DIR}\data"
     ${EndIf}
-    Rename "${DIR}\data" "${DIR}\..\TVBoxWin-Data"
+    StrCpy $TvboxIndex 0
+    StrCpy $TvboxBackup "$TvboxParent\TVBoxWin-Data"
+    ${DoWhile} ${FileExists} "$TvboxBackup"
+      IntOp $TvboxIndex $TvboxIndex + 1
+      StrCpy $TvboxBackup "$TvboxParent\TVBoxWin-Data-$TvboxIndex"
+    ${Loop}
+    ClearErrors
+    Rename "${DIR}\data" "$TvboxBackup"
+    ${If} ${Errors}
+    ${OrIfNot} ${FileExists} "$TvboxBackup\*.*"
+      !insertmacro TVBOX_ABORT "无法将 ${DIR}\data 备份到 $TvboxBackup。请关闭占用该目录的程序并检查写入权限。"
+    ${EndIf}
+    ClearErrors
+    WriteRegStr SHELL_CONTEXT "${TVBOX_STATE}" "Pending" "$TvboxBackup"
+    ReadRegStr $TvboxPending SHELL_CONTEXT "${TVBOX_STATE}" "Pending"
+    ${If} ${Errors}
+    ${OrIf} $TvboxPending != $TvboxBackup
+      ClearErrors
+      Rename "$TvboxBackup" "${DIR}\data"
+      ${If} ${Errors}
+        !insertmacro TVBOX_ABORT "无法登记备份路径，数据已保存在 $TvboxBackup。"
+      ${EndIf}
+      !insertmacro TVBOX_ABORT "无法登记备份路径，数据已还原到 ${DIR}\data。"
+    ${EndIf}
+    ClearErrors
   ${EndIf}
 !macroend
 
-!macro TVBOX_RESTORE_DATA BACKUP_DIR
-  ${If} ${FileExists} "${BACKUP_DIR}"
-    ${IfNot} ${FileExists} "$INSTDIR\data"
-      Rename "${BACKUP_DIR}" "$INSTDIR\data"
-    ${EndIf}
-  ${EndIf}
-!macroend
+; electron-builder 26 的 installSection.nsh 在 UAC 内层进程跳过
+; CHECK_APP_RUNNING。独立的安装节保证这一路径也会在旧卸载器之前保护数据。
+; v1.6.1/1.6.2 的卸载器自身有路径错误，必须让它看到旧目录下已无 data。
+!macro customHeader
+  !ifndef BUILD_UNINSTALLER
+    Var TvboxOld
+    Var TvboxOther
+    Section "-TVBoxDataProtection"
+      ; 静默的整机升级在后面的主安装节里提权，非管理员外层不得移动目录。
+      ${If} $installMode != "all"
+      ${OrIf} ${UAC_IsAdmin}
+        ReadRegStr $TvboxOld SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+        ${If} $installMode == "all"
+          ; 整机安装还会卸载 HKCU 中登记的版本。不能把两份数据混在一起。
+          ReadRegStr $TvboxOther HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+          ${If} $TvboxOther != ""
+          ${AndIf} ${FileExists} "$TvboxOther\data\*.*"
+            ${If} $TvboxOld != ""
+            ${AndIf} $TvboxOther != $TvboxOld
+            ${AndIf} ${FileExists} "$TvboxOld\data\*.*"
+              !insertmacro TVBOX_ABORT "同时发现两个版本的数据目录，请分别备份后再升级。$\r$\n$TvboxOld\data$\r$\n$TvboxOther\data"
+            ${EndIf}
+            StrCpy $TvboxOld "$TvboxOther"
+          ${EndIf}
+        ${EndIf}
+        ${If} $TvboxOld != ""
+        ${AndIf} ${FileExists} "$TvboxOld\${UNINSTALL_FILENAME}"
+        ${AndIf} ${FileExists} "$TvboxOld\data\*.*"
+          ${If} $TvboxOld != $INSTDIR
+          ${AndIf} ${FileExists} "$INSTDIR\data\*.*"
+            !insertmacro TVBOX_ABORT "新旧安装位置都有数据。请先选择原安装目录 $TvboxOld 进行升级。"
+          ${EndIf}
+          ; 在挪动目录前让用户正常退出，避免运行中的应用又创建 data。
+          ${Do}
+            ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
+            ${nsProcess::Unload}
+            ${If} $R0 != 0
+              ${Break}
+            ${EndIf}
+            MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "检测到 TVBox Win 正在运行。请从系统托盘选择「退出」后重试。" /SD IDCANCEL IDRETRY +2
+            Quit
+          ${Loop}
+          !insertmacro TVBOX_BACKUP_DATA "$TvboxOld"
+        ${EndIf}
+      ${EndIf}
+      ClearErrors
+    SectionEnd
 
-!macro customInit
-  Push $R9
-  ReadRegStr $R9 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
-  ${If} $R9 == ""
-    ReadRegStr $R9 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
-  ${EndIf}
-  ${If} $R9 != ""
-    !insertmacro TVBOX_BACKUP_DATA "$R9"
-    ; 记下旧安装目录：换目录升级时备份在旧目录旁，customInstall 要能找回
-    WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir" "$R9"
-  ${EndIf}
-  Pop $R9
+    ; 旧卸载失败时尽量恢复原位置。若旧程序已被移除，保留备份由下次安装恢复。
+    Function .onInstFailed
+      ${If} $TvboxOld != ""
+      ${AndIf} $TvboxBackup != ""
+      ${AndIf} ${FileExists} "$TvboxOld\${APP_EXECUTABLE_FILENAME}"
+      ${AndIf} ${FileExists} "$TvboxBackup\*.*"
+      ${AndIfNot} ${FileExists} "$TvboxOld\data"
+        ClearErrors
+        Rename "$TvboxBackup" "$TvboxOld\data"
+        ${IfNot} ${Errors}
+          DeleteRegValue SHELL_CONTEXT "${TVBOX_STATE}" "Pending"
+        ${EndIf}
+      ${EndIf}
+    FunctionEnd
+  !endif
 !macroend
 
 !macro customUnInstall
@@ -54,26 +120,40 @@
 !macroend
 
 !macro customInstall
-  Push $R9
-  Push $R0
-  ; 优先新目录同级（原地升级）
-  ${IfNot} ${FileExists} "$INSTDIR\data"
-    !insertmacro TVBOX_RESTORE_DATA "$INSTDIR\..\TVBoxWin-Data"
-  ${EndIf}
-  ; 仍无 data：从 customInit 记录的旧目录同级找回（换目录升级）
-  ${IfNot} ${FileExists} "$INSTDIR\data"
-    ReadRegStr $R9 HKCU "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir"
-    ReadRegStr $R0 HKLM "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir"
-    ${If} $R9 == ""
-    ${AndIf} $R0 != ""
-      StrCpy $R9 "$R0"
-    ${EndIf}
-    ${If} $R9 != ""
-      !insertmacro TVBOX_RESTORE_DATA "$R9\..\TVBoxWin-Data"
-      DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir"
-      DeleteRegValue HKLM "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir"
+  ; 优先使用本次升级创建的路径。重试或重装时再读取已记录的备份。
+  ${If} $TvboxBackup == ""
+    ReadRegStr $TvboxBackup SHELL_CONTEXT "${TVBOX_STATE}" "Pending"
+    ${If} $TvboxBackup == ""
+    ${OrIfNot} ${FileExists} "$TvboxBackup\*.*"
+      ReadRegStr $TvboxOther SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir"
+      StrCpy $TvboxBackup "$INSTDIR\..\TVBoxWin-Data"
+      ${If} $TvboxOther != ""
+      ${AndIf} ${FileExists} "$TvboxOther\..\TVBoxWin-Data\*.*"
+        StrCpy $TvboxBackup "$TvboxOther\..\TVBoxWin-Data"
+      ${EndIf}
     ${EndIf}
   ${EndIf}
-  Pop $R0
-  Pop $R9
+  ${If} $TvboxBackup != ""
+  ${AndIf} ${FileExists} "$TvboxBackup\*.*"
+  ${AndIfNot} ${FileExists} "$INSTDIR\data"
+    ClearErrors
+    Rename "$TvboxBackup" "$INSTDIR\data"
+    ${If} ${Errors}
+      ${IfNot} ${FileExists} "$INSTDIR\data.restoring"
+        nsExec::Exec '"$SYSDIR\robocopy.exe" "$TvboxBackup" "$INSTDIR\data.restoring" /E /XJ /R:1 /W:1 /NFL /NDL'
+        Pop $R8
+        ${If} $R8 == 1
+        ${OrIf} $R8 == 0
+          Rename "$INSTDIR\data.restoring" "$INSTDIR\data"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} ${FileExists} "$INSTDIR\data\*.*"
+      DeleteRegValue SHELL_CONTEXT "${TVBOX_STATE}" "Pending"
+      DeleteRegValue SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" "TvboxOldDataDir"
+    ${Else}
+      !insertmacro TVBOX_ABORT "未能恢复数据。备份保留在 $TvboxBackup，请检查目录权限和剩余空间。"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
 !macroend

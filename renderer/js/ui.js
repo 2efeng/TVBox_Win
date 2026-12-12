@@ -22,12 +22,6 @@ export function el(tag, attrs = {}, ...children) {
   return node;
 }
 
-export function escapeHtml(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
-}
-
 // ---------- Toast ----------
 let toastHost = null;
 export function toast(msg, type = '', ms = 2600) {
@@ -60,7 +54,7 @@ export function closeModal(host) { host.classList.remove('open'); }
 
 export function bindOverlayClose(overlay, onClose) {
   overlay.addEventListener('mousedown', (e) => {
-    if (e.target === overlay) { closeModal(overlay); onClose && onClose(); }
+    if (e.target === overlay) { closeModal(overlay); onClose?.(); }
   });
 }
 

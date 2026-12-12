@@ -7,8 +7,9 @@
 <link rel="icon" href="/assets/favicon.ico">
 <link rel="stylesheet" href="/css/theme.css">
 <link rel="stylesheet" href="/css/index.css">
+<link rel="stylesheet" href="/css/skins.css">
 </head>
-<body>
+<body data-skin="cinema">
 
 <!-- ============ 标题栏 ============ -->
 <header class="titlebar" id="titlebar">
@@ -45,7 +46,7 @@
     </button>
     <div class="side-foot">
       <div id="footSourceInfo">未加载源配置</div>
-      <div id="footVer">TVBox Win v1.4.3</div>
+      <div id="footVer">TVBox Win</div>
     </div>
   </aside>
 
@@ -73,19 +74,21 @@
       <!-- 搜索 -->
       <div class="searchbox grow" id="searchBox">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input id="searchInput" placeholder="全网搜索影片 / 综艺 / 动漫…（Enter）" autocomplete="off">
+        <input id="searchInput" aria-label="全网搜索" placeholder="搜索电影、剧集、综艺…" autocomplete="off">
+        <kbd class="search-key">/</kbd>
         <div class="search-pop hidden" id="searchHistoryPop"></div>
       </div>
       <button class="icon-btn hidden" id="btnPlayers" title="显示播放窗口">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
         <span class="nav-badge" id="btnPlayersBadge" style="position:absolute;top:1px;right:1px;display:none">0</span>
       </button>
-      <button class="icon-btn" id="btnAppearance" title="外观设置（卡片大小 / 配色 / 视图）">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22a10 10 0 1 1 10-10c0 2.2-1.8 4-4 4h-2.5a2.5 2.5 0 0 0-1.8 4.2c.4.5.3 1.8-1.7 1.8Z"/><circle cx="7.5" cy="11.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="11" cy="7.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="16" cy="9" r="1.2" fill="currentColor" stroke="none"/></svg>
+      <button class="icon-btn" id="btnAppearance" title="切换界面风格与外观设置" aria-controls="apOverlay" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22a10 10 0 1 1 10-10c0 2.2-1.8 4-4 4h-2.5a2.5 2.5 0 0 0-1.8 4.2c.4.5.3 1.8-1.7 1.8Z"/><circle cx="7.5" cy="11.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="11" cy="7.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="16" cy="9" r="1.2" fill="currentColor" stroke="none"/></svg><span>外观</span>
       </button>
       <button class="icon-btn" id="btnSharePlay" title="分享链接直接播放（粘贴网盘分享/视频直链）">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
       </button>
+      <button class="btn sm" id="stationHealth">站点健康</button>
       <button class="icon-btn" id="btnRefresh" title="刷新当前页">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
       </button>
@@ -97,6 +100,8 @@
     <div class="content" id="content">
       <!-- ======== 首页视图 ======== -->
       <div id="viewHome">
+        <section id="spotlight" aria-label="站点推荐影片"></section>
+        <div id="recentShelf"></div>
         <div class="cate-bar" id="categoryBar"></div>
         <div class="filter-panel hidden" id="filterPanel"></div>
         <div id="homeNotice"></div>
@@ -117,7 +122,14 @@
       <div id="viewFav" class="hidden">
         <div class="view-head">
           <h2>我的收藏</h2>
-          <span class="muted" id="favCount"></span>
+          <span class="muted" id="favCount"></span><div class="grow"></div>
+          <select class="input" id="favFilter" aria-label="收藏分组"></select>
+          <button class="btn sm" id="favEdit">批量管理</button>
+        </div>
+        <div class="row hidden" id="favTools">
+          <input id="favGroup" class="input" maxlength="32" placeholder="分组名，留空取消分组">
+          <button class="btn sm" id="favMove">移动选中</button>
+          <button class="btn sm danger" id="favRemove">取消收藏</button>
         </div>
         <div id="favHost"></div>
       </div>
@@ -128,6 +140,7 @@
           <h2>播放历史</h2>
           <span class="muted" id="historyCount"></span>
           <div class="grow"></div>
+          <input id="historyQuery" class="input" placeholder="片名、来源或剧集">
           <button class="btn sm danger" id="btnClearHistory">清空历史</button>
         </div>
         <div id="historyHost"></div>
@@ -197,11 +210,15 @@
 <div class="overlay" id="apOverlay">
   <div class="modal">
     <div class="modal-head">外观设置<span class="spacer"></span>
-      <button class="icon-btn" id="btnApClose">
+      <button class="icon-btn" id="btnApClose" aria-label="关闭外观设置">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
     <div class="modal-body">
+      <div class="ap-group">
+        <div class="ap-label">界面风格</div>
+        <div id="apStyles" role="group" aria-label="界面风格"></div>
+      </div>
       <div class="ap-group">
         <div class="ap-label">视图模式</div>
         <div class="ap-chips" id="apView">
@@ -225,23 +242,24 @@
         <div class="ap-label">背景风格</div>
         <div class="ap-chips" id="apBg">
           <button class="ap-chip" data-v="light">淡白色</button>
-          <button class="ap-chip" data-v="default">暗黑（默认）</button>
+          <button class="ap-chip" data-v="default">跟随风格</button>
           <button class="ap-chip" data-v="black">纯黑</button>
         </div>
       </div>
       <div class="ap-group">
         <div class="ap-label">显示与动效</div>
         <div class="ap-chips" id="apToggles">
+          <button class="ap-chip" data-k="spotlight">首页焦点</button>
           <button class="ap-chip" data-k="showSub">副标题</button>
           <button class="ap-chip" data-k="hoverLift">悬停动效</button>
           <button class="ap-chip" data-k="anim">过渡动画</button>
         </div>
       </div>
-      <div class="row" style="margin-top:16px">
-        <button class="btn" id="btnApReset">恢复默认</button>
-        <div class="grow"></div>
-        <button class="btn primary" id="btnApDone">完成</button>
-      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="btnApReset">重置当前风格</button>
+      <div class="grow"></div>
+      <button class="btn primary" id="btnApDone">完成</button>
     </div>
   </div>
 </div>

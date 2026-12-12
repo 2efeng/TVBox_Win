@@ -6,11 +6,10 @@
 const { app, BrowserWindow, Tray, Menu, shell, ipcMain, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { getServerInfo } = require('./server');
+const { gatewayURL: BASE_URL } = require('./gateway/runtime');
 const updater = require('./updater');
 
 const APP_NAME = 'TVBox Win';
-const BASE_URL = () => `http://127.0.0.1:${getServerInfo().port}`;
 
 // 开发实例与打包实例隔离：app.getName() 在 dev 态同样返回 productName，
 // 若不隔离，打包版驻留托盘时会持有单实例锁导致开发实例静默退出
@@ -18,44 +17,7 @@ if (!app.isPackaged) {
   app.setPath('userData', path.join(app.getPath('appData'), 'tvbox-win-dev'));
 }
 
-// ---------- GPU 选择：排除虚拟显卡，强制 Chromium 使用真实硬件（否则无视频硬解，HEVC/4K 不可播） ----------
-const GPU_CACHE_TTL = 30 * 86400e3;   // 显卡很少变：结果缓存 30 天，冷启动免跑 PowerShell（慢机省 1-6s）
-function pickRealGpu() {
-  if (process.env.TVBOX_GPU_VENDOR && process.env.TVBOX_GPU_DEVICE) {
-    return { vendor: process.env.TVBOX_GPU_VENDOR, device: process.env.TVBOX_GPU_DEVICE };
-  }
-  // 命中缓存（未过期）直接用
-  try {
-    const cached = readFlags().gpu;
-    if (cached && cached.vendor && cached.device && Date.now() - (cached.at || 0) < GPU_CACHE_TTL) {
-      console.log(`[GPU] 使用缓存显卡 ${cached.vendor}:${cached.device}（${Math.round((Date.now() - cached.at) / 86400e3)} 天前探测）`);
-      return { vendor: cached.vendor, device: cached.device };
-    }
-  } catch (e) {}
-  try {
-    const { execFileSync } = require('child_process');
-    const out = execFileSync('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-Command',
-      'Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPClass -eq "Display" } | ForEach-Object { $_.PNPDeviceID }'
-    ], { timeout: 6000, encoding: 'utf8', windowsHide: true });
-    const ids = String(out).split(/\r?\n/).map(s => s.trim()).filter(s => s.startsWith('PCI\\VEN_'));
-    for (const id of ids) {
-      const m = id.match(/VEN_([0-9A-Fa-f]{4})&DEV_([0-9A-Fa-f]{4})/i);
-      if (m) {
-        const found = { vendor: '0x' + m[1].toUpperCase(), device: '0x' + m[2].toUpperCase() };
-        try { writeFlags({ gpu: { ...found, at: Date.now() } }); } catch (e) {}
-        return found;
-      }
-    }
-  } catch (e) { /* 探测失败则不干预 */ }
-  return null;
-}
-const realGpu = pickRealGpu();
-if (realGpu) {
-  app.commandLine.appendSwitch('gpu-vendor-id', realGpu.vendor);
-  app.commandLine.appendSwitch('gpu-device-id', realGpu.device);
-  console.log(`[GPU] 使用真实显卡 ${realGpu.vendor}:${realGpu.device}（虚拟显卡已排除，视频硬解可用）`);
-}
+const legacyUserData = app.getPath('userData');
 let mainWindow = null;
 let tray = null;
 let quitting = false;
@@ -127,9 +89,9 @@ function dataRoot() {
 /** 旧版数据在 userData/appdata，升级后自动搬迁核心数据（跳过可再生缓存） */
 function migrateLegacyData(newRoot) {
   try {
-    const oldRoot = path.join(app.getPath('userData'), 'appdata');
+    const oldRoot = path.join(legacyUserData, 'appdata');
     if (!fs.existsSync(oldRoot) || oldRoot === newRoot) return;
-    if (fs.existsSync(path.join(newRoot, 'wexfnwconfig.json'))) return;   // 已迁移过
+    if (fs.existsSync(path.join(newRoot, '.legacy-migrated'))) return;
     for (const name of ['wexfnwconfig.json', 'appFlags.json']) {
       const src = path.join(oldRoot, name);
       if (fs.existsSync(src) && !fs.existsSync(path.join(newRoot, name))) {
@@ -144,11 +106,13 @@ function migrateLegacyData(newRoot) {
       for (const f of fs.readdirSync(oldData)) {
         const target = path.join(dst, f);
         if (!fs.existsSync(target)) {
-          try { fs.copyFileSync(path.join(oldData, f), target); } catch (e) {}
+          const file = path.join(oldData, f);
+          if (fs.statSync(file).isFile()) fs.copyFileSync(file, target, fs.constants.COPYFILE_EXCL);
         }
       }
     }
-  } catch (e) { logLine('[Migrate] failed:', e.message); }
+    fs.writeFileSync(path.join(newRoot, '.legacy-migrated'), '1');
+  } catch (e) { logLine('[Migrate] failed: ' + e.message); }
 }
 
 // ---------- 文件日志（打包后无控制台，日志落盘便于诊断） ----------
@@ -163,6 +127,45 @@ function logLine(msg) {
     fs.appendFileSync(logFile(), `[${new Date().toISOString()}] ${msg}\n`);
   } catch (e) {}
 }
+// ---------- GPU 选择：排除虚拟显卡，强制 Chromium 使用真实硬件（否则无视频硬解，HEVC/4K 不可播） ----------
+const GPU_CACHE_TTL = 30 * 86400e3;   // 显卡很少变：结果缓存 30 天，冷启动免跑 PowerShell（慢机省 1-6s）
+function pickRealGpu() {
+  if (process.env.TVBOX_GPU_VENDOR && process.env.TVBOX_GPU_DEVICE) {
+    return { vendor: process.env.TVBOX_GPU_VENDOR, device: process.env.TVBOX_GPU_DEVICE };
+  }
+  // 命中缓存（未过期）直接用
+  try {
+    const cached = readFlags().gpu;
+    if (cached && cached.vendor && cached.device && Date.now() - (cached.at || 0) < GPU_CACHE_TTL) {
+      console.log(`[GPU] 使用缓存显卡 ${cached.vendor}:${cached.device}（${Math.round((Date.now() - cached.at) / 86400e3)} 天前探测）`);
+      return { vendor: cached.vendor, device: cached.device };
+    }
+  } catch (e) {}
+  try {
+    const { execFileSync } = require('child_process');
+    const out = execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      'Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPClass -eq "Display" } | ForEach-Object { $_.PNPDeviceID }'
+    ], { timeout: 6000, encoding: 'utf8', windowsHide: true });
+    const ids = String(out).split(/\r?\n/).map(s => s.trim()).filter(s => s.startsWith('PCI\\VEN_'));
+    for (const id of ids) {
+      const m = id.match(/VEN_([0-9A-Fa-f]{4})&DEV_([0-9A-Fa-f]{4})/i);
+      if (m) {
+        const found = { vendor: '0x' + m[1].toUpperCase(), device: '0x' + m[2].toUpperCase() };
+        try { writeFlags({ gpu: { ...found, at: Date.now() } }); } catch (e) {}
+        return found;
+      }
+    }
+  } catch (e) { /* 探测失败则不干预 */ }
+  return null;
+}
+const realGpu = pickRealGpu();
+if (realGpu) {
+  app.commandLine.appendSwitch('gpu-vendor-id', realGpu.vendor);
+  app.commandLine.appendSwitch('gpu-device-id', realGpu.device);
+  console.log(`[GPU] 使用真实显卡 ${realGpu.vendor}:${realGpu.device}（虚拟显卡已排除，视频硬解可用）`);
+}
+
 const origLog = console.log, origErr = console.error;
 const fmtArg = (x) => {
   if (typeof x === 'string') return x;
@@ -175,7 +178,7 @@ console.error = (...a) => { const s = a.map(fmtArg).join(' '); origErr(s); logLi
 function firstRunSetup() {
   if (!app.isPackaged) return;
   try {
-    const bundledData = path.join(process.resourcesPath, 'app', 'data');
+    const bundledData = path.join(app.getAppPath(), 'data');
     const dst = path.join(dataRoot(), 'data');
     fs.mkdirSync(dst, { recursive: true });
     if (fs.existsSync(bundledData)) {
@@ -203,18 +206,21 @@ app.setAppUserModelId('com.tvbox.win');
 // ---------- 权限收敛：渲染层只放行媒体（画中画/音视频），其余一律拒绝 ----------
 const { session } = require('electron');
 try {
-  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => {
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
     cb(['media', 'audio', 'video', 'clipboard-read'].includes(permission));
   });
 } catch (e) {}
 
 // ---------- WCO 标题栏明暗跟随外观主题（浅色主题下深色标题栏会割裂） ----------
 const TITLEBAR_THEMES = {
-  dark: { color: '#191613', symbolColor: '#ece7dc' },
+  cinema: { color: '#141519', symbolColor: '#faf9f8' },
+  journal: { color: '#f4f3eb', symbolColor: '#1b352c' },
+  ocean: { color: '#0f1826', symbolColor: '#dceaff' },
+  black: { color: '#0a0a0a', symbolColor: '#fafafa' },
   light: { color: '#fafafb', symbolColor: '#1d1d1f' }
 };
-ipcMain.handle('app:set-titlebar-theme', (e, mode) => {
-  const t = TITLEBAR_THEMES[mode === 'light' ? 'light' : 'dark'];
+ipcMain.handle('app:set-titlebar-theme', (_e, mode) => {
+  const t = Object.hasOwn(TITLEBAR_THEMES, mode) ? TITLEBAR_THEMES[mode] : TITLEBAR_THEMES.cinema;
   for (const w of BrowserWindow.getAllWindows()) {
     try { w.setTitleBarOverlay({ ...t, height: overlayTheme.height }); } catch (err) {}
   }
@@ -222,7 +228,7 @@ ipcMain.handle('app:set-titlebar-theme', (e, mode) => {
 
 // ---------- 崩溃兜底：渲染进程崩溃自动重载（限 3 次防死循环），未捕获异常落盘不闪退 ----------
 const rendererReloads = new WeakMap();
-app.on('render-process-gone', (e, wc, details) => {
+app.on('render-process-gone', (_e, wc, details) => {
   logLine(`[Crash] renderer gone: ${details.reason} exitCode=${details.exitCode}`);
   try {
     const win = BrowserWindow.fromWebContents(wc);
@@ -237,7 +243,7 @@ app.on('render-process-gone', (e, wc, details) => {
     }
   } catch (err) {}
 });
-app.on('child-process-gone', (e, details) => {
+app.on('child-process-gone', (_e, details) => {
   logLine(`[Crash] child-process gone: ${details.type} reason=${details.reason}`);
 });
 process.on('uncaughtException', (err) => {
@@ -248,7 +254,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 // ---------- 窗口创建 ----------
-const overlayTheme = { color: '#191613', symbolColor: '#ece7dc', height: 38 };
+const overlayTheme = { ...TITLEBAR_THEMES.cinema, height: 38 };
 
 // ---------- 窗口状态记忆：尺寸/位置/最大化持久化，多显示器拔插后校验可见性 ----------
 const { screen } = require('electron');
@@ -325,16 +331,13 @@ function showMainWindow(reason) {
   }
 }
 
-function createMainWindow() {
+// 三个窗口统一使用相同的预加载、标题栏、导航处理和位置记忆。
+function createWindow(kind, title, url, bounds) {
   const win = new BrowserWindow(applySavedBounds({
-    width: 1360,
-    height: 860,
-    minWidth: 980,
-    minHeight: 620,
+    ...bounds, title,
     show: false,
-    backgroundColor: '#141210',
+    backgroundColor: '#101115',
     autoHideMenuBar: true,
-    title: APP_NAME,
     icon: path.join(__dirname, '..', 'renderer', 'assets', 'icon-512.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -344,28 +347,30 @@ function createMainWindow() {
     },
     titleBarStyle: 'hidden',
     titleBarOverlay: overlayTheme
-  }, 'main'));
-
-  win.loadURL(`${BASE_URL()}/?win=main`);
-  win.once('ready-to-show', () => showRaised(win));
+  }, kind));
+  win.__kind = kind;
   lockZoom(win);
-  trackWindowBounds(win, 'main');
-
-  win.webContents.setWindowOpenHandler(({ url, features }) => {
-    return handleOpen(url, features, win);
+  trackWindowBounds(win, kind);
+  win.webContents.setWindowOpenHandler(({ url }) => handleOpen(url));
+  win.webContents.on('will-navigate', (event, target) => {
+    if (target.startsWith(BASE_URL() + '/')) return;
+    event.preventDefault();
+    openExternal(target);
   });
+  if (kind !== 'player') win.once('ready-to-show', () => showRaised(win));
+  win.loadURL(url);
+  if (kind === 'player') showRaised(win);
+  return win;
+}
 
-  // 外部链接一律走系统浏览器；阻止顶层导航到外部站点
-  win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith(BASE_URL())) {
-      e.preventDefault();
-      shell.openExternal(url);
-    }
+function createMainWindow() {
+  const win = createWindow('main', APP_NAME, BASE_URL() + '/?win=main', {
+    width: 1360, height: 860, minWidth: 980, minHeight: 620
   });
-
   win.on('close', (e) => {
-    console.log(`[Close] close 事件触发 quitting=${quitting} toTray=${shouldCloseToTray()}`);
-    if (!quitting && shouldCloseToTray()) {
+    const toTray = shouldCloseToTray();
+    console.log(`[Close] close 事件触发 quitting=${quitting} toTray=${toTray}`);
+    if (!quitting && toTray) {
       e.preventDefault();
       win.hide();
       // 首次进托盘给一次气泡提示，避免用户以为没退出去
@@ -387,36 +392,8 @@ function createMainWindow() {
 }
 
 function createPlayerWindow(url) {
-  const win = new BrowserWindow(applySavedBounds({
-    width: 1280,
-    height: 780,
-    minWidth: 900,
-    minHeight: 560,
-    show: false,
-    backgroundColor: '#141210',
-    autoHideMenuBar: true,
-    title: 'TVBox 播放器',
-    icon: path.join(__dirname, '..', 'renderer', 'assets', 'icon-512.png'),
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      spellcheck: false
-    },
-    titleBarStyle: 'hidden',
-    titleBarOverlay: { ...overlayTheme, color: '#191613' }
-  }, 'player'));
-  win.__kind = 'player';
-  win.loadURL(url);
-  // 点卡片立即弹窗，不等 ready-to-show：主题底色先上屏（无白闪），
-  // 页面加载完成后自然接上「正在解析播放直链…」加载态。配合静态资源
-  // ETag/304（server.js serveStatic），二次打开内容几乎是即时的
-  showRaised(win);
-  lockZoom(win);
-  trackWindowBounds(win, 'player');
-  win.webContents.setWindowOpenHandler(({ url: u }) => handleOpen(u, '', win));
-  win.webContents.on('will-navigate', (e, u) => {
-    if (!u.startsWith(BASE_URL())) { e.preventDefault(); shell.openExternal(u); }
+  const win = createWindow('player', 'TVBox 播放器', url, {
+    width: 1280, height: 780, minWidth: 900, minHeight: 560
   });
   win.on('closed', () => notifyPlayerCount());
   notifyPlayerCount();
@@ -445,49 +422,25 @@ function createSettingsWindow(anchor) {
     existing.show(); existing.focus();
     return existing;
   }
-  const win = new BrowserWindow(applySavedBounds({
-    width: 1180,
-    height: 800,
-    minWidth: 860,
-    minHeight: 580,
-    show: false,
-    backgroundColor: '#141210',
-    autoHideMenuBar: true,
-    title: `${APP_NAME} · 设置中心`,
-    icon: path.join(__dirname, '..', 'renderer', 'assets', 'icon-512.png'),
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      spellcheck: false
-    },
-    titleBarStyle: 'hidden',
-    titleBarOverlay: overlayTheme
-  }, 'settings'));
-  win.__kind = 'settings';
-  win.loadURL(`${BASE_URL()}/settings${anchor ? `#tab=${anchor}` : ''}`);
-  win.once('ready-to-show', () => showRaised(win));
-  lockZoom(win);
-  trackWindowBounds(win, 'settings');
-  win.webContents.setWindowOpenHandler(({ url: u }) => handleOpen(u, '', win));
-  // 与主窗/播放器窗一致：阻止顶层导航到外部站点（防第三方内容劫持设置页）
-  win.webContents.on('will-navigate', (e, u) => {
-    if (!u.startsWith(BASE_URL())) { e.preventDefault(); shell.openExternal(u); }
+  const url = BASE_URL() + '/settings' + (anchor ? '#tab=' + anchor : '');
+  return createWindow('settings', APP_NAME + ' · 设置中心', url, {
+    width: 1180, height: 800, minWidth: 860, minHeight: 580
   });
-  return win;
+}
+
+function openExternal(url) {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
 }
 
 // ---------- window.open 分流：播放器页 → 播放器窗口；外链 → 系统浏览器 ----------
-function handleOpen(url, features, parent) {
+function handleOpen(url) {
   try {
     const u = new URL(url, BASE_URL());
     if (u.origin === BASE_URL() && u.pathname.startsWith('/player')) {
       createPlayerWindow(u.href);
       return { action: 'deny' };
     }
-    if (u.protocol === 'http:' || u.protocol === 'https:') {
-      shell.openExternal(u.href);
-    }
+    openExternal(u.href);
   } catch (e) { /* ignore */ }
   return { action: 'deny' };
 }
@@ -507,7 +460,8 @@ function writeFlags(patch) {
   try {
     const flags = { ...readFlags(), ...patch };
     fs.writeFileSync(flagsPath(), JSON.stringify(flags, null, 2), 'utf8');
-  } catch (e) {}
+    return true;
+  } catch { return false; }
 }
 
 // 默认：点 ✕ 最小化到托盘（引擎保持可用、下次打开秒开）；设置里可改回直接退出
@@ -545,12 +499,22 @@ function createTray() {
     ]);
     tray.setContextMenu(menu);
     tray.on('click', () => showMainWindow('tray-click'));
-    tray.on('double-click', () => showMainWindow('tray-double-click'));  } catch (e) {
+    tray.on('double-click', () => showMainWindow('tray-double-click')); } catch (e) {
     console.error('[Main] tray failed:', e.message);
   }
 }
 
 // ---------- IPC ----------
+let profileStore;
+ipcMain.on('app:profile', (e, request) => {
+  try {
+    const frame = e.senderFrame;
+    if (!frame || frame !== e.sender.mainFrame || new URL(frame.url).origin !== BASE_URL()) throw Error('非应用窗口');
+    profileStore ||= require('./profile').profile(dataRoot());
+    e.returnValue = profileStore(request);
+  } catch (err) { e.returnValue = { error: err.message }; }
+});
+
 ipcMain.handle('app:info', () => ({
   name: APP_NAME,
   version: app.getVersion(),
@@ -564,31 +528,29 @@ ipcMain.handle('app:info', () => ({
 }));
 
 // ---------- 日志 / 数据目录（后台可视化） ----------
-ipcMain.handle('app:read-log', () => {
-  const dir = path.join(dataRoot(), 'logs');
-  const read = (f) => {
+ipcMain.handle('app:read-log', async () => {
+  async function tail(name) {
+    let handle;
     try {
-      const p = path.join(dir, f);
-      if (!fs.existsSync(p)) return '';
-      const buf = fs.readFileSync(p);
-      return buf.length > 200 * 1024
-        ? '…（已截断，仅显示最后 200KB，完整内容请打开日志目录）\n' + buf.slice(-200 * 1024).toString('utf8')
-        : buf.toString('utf8');
-    } catch (e) { return '读取失败：' + e.message; }
-  };
-  return { main: read('main.log'), backend: read('backend.log'), play: read('play-debug.log') };
+      handle = await fs.promises.open(path.join(dataRoot(), 'logs', name), 'r');
+      const { size } = await handle.stat();
+      const len = Math.min(size, 200 * 1024);
+      const buffer = Buffer.alloc(len);
+      const { bytesRead } = await handle.read(buffer, 0, len, size - len);
+      return (len < size ? '…仅显示最后 200 KiB\n' : '') + buffer.toString('utf8', 0, bytesRead);
+    } catch (e) { return e.code === 'ENOENT' ? '' : '读取失败：' + e.message; }
+    finally { await handle?.close(); }
+  }
+  const [main, backend, play] = await Promise.all(['main.log', 'backend.log', 'play-debug.log'].map(tail));
+  return { main, backend, play };
 });
 
-// ---------- 播放诊断日志（渲染层播放失败/起播直链 → logs/play-debug.log） ----------
-// 「未返回可播放地址」「已尝试全部可用线路」这类失败此前只弹在界面上，
-// 进程日志无从排查是哪条线哪个直链坏了。播放器在 fail()/起播成功时
-// 经此通道落一条含链接与引擎响应摘录的记录，1MB 轻量轮转
-ipcMain.handle('app:log-diagnostic', (e, entry) => {
+ipcMain.handle('app:log-diagnostic', (_e, entry) => {
   try {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
     const clean = {};
     for (const [k, v] of Object.entries(entry)) {
-      if (v == null) continue;
+      if (v == null || !['event', 'site', 'siteName', 'lineIndex', 'epIndex', 'kind', 'provider', 'track', 'codec', 'cues', 'partial', 'durationMs', 'session', 'format', 'httpStatus'].includes(k)) continue;
       let s = typeof v === 'string' ? v : (() => { try { return JSON.stringify(v); } catch (e2) { return String(v); } })();
       clean[k] = s.length > 1000 ? s.slice(0, 1000) + '…' : s;   // 单字段截断，整行 ≤ ~4KB
     }
@@ -603,33 +565,22 @@ ipcMain.handle('app:log-diagnostic', (e, entry) => {
   } catch (e) { return false; }
 });
 
-ipcMain.handle('app:open-path', (e, which) => {
+ipcMain.handle('app:open-path', (_e, which) => {
   const dir = which === 'logs' ? path.join(dataRoot(), 'logs') : dataRoot();
   try { fs.mkdirSync(dir, { recursive: true }); } catch (err) {}
   return shell.openPath(dir);
 });
 
-ipcMain.handle('app:open-external', (e, url) => {
-  if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
-});
-
-ipcMain.handle('app:set-login-item', (e, enable) => {
+ipcMain.handle('app:open-external', (_e, url) => openExternal(url));
+ipcMain.handle('app:set-login-item', (_e, enable) => {
   try {
     app.setLoginItemSettings({ openAtLogin: !!enable, path: process.execPath });
     return app.getLoginItemSettings().openAtLogin;
   } catch (err) { return false; }
 });
 
-ipcMain.handle('app:set-flag', (e, { key, value }) => {
-  try {
-    const flags = readFlags();
-    flags[key] = value;
-    fs.writeFileSync(flagsPath(), JSON.stringify(flags, null, 2), 'utf8');
-    return true;
-  } catch (err) { return false; }
-});
-
-ipcMain.handle('app:open-settings', (e, anchor) => { createSettingsWindow(anchor); });
+ipcMain.handle('app:set-flag', (_e, { key, value }) => writeFlags({ [key]: value }));
+ipcMain.handle('app:open-settings', (_e, anchor) => { createSettingsWindow(anchor); });
 ipcMain.handle('app:quit', () => { quitting = true; app.quit(); });
 
 // 播放器窗口：唤回 / 计数（主页按钮显隐）
@@ -643,6 +594,27 @@ ipcMain.handle('app:focus-player', () => {
     } catch (e) {}
   }
   return wins.length;
+});
+ipcMain.handle('app:cache', async(e, action) => {
+  if (!e.senderFrame || new URL(e.senderFrame.url).origin !== BASE_URL()) return;
+  const dir = path.join(dataRoot(), 'resp_cache');
+  let bytes = 0;
+  const names = await fs.promises.readdir(dir).catch(() => []);
+  for (const name of names) {
+    if (!/^[a-f0-9]{40}\.(bin|meta\.json|json)$/.test(name)) continue;
+    const file = path.join(dir, name);
+    try {
+      if (action === 'clear') await fs.promises.unlink(file);
+      else bytes += (await fs.promises.stat(file)).size;
+    } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  }
+  return { bytes };
+});
+ipcMain.handle('app:pin', e => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win || !playerWindows().includes(win)) return false;
+  win.setAlwaysOnTop(!win.isAlwaysOnTop());
+  return win.isAlwaysOnTop();
 });
 ipcMain.handle('app:player-count', () => playerWindows().length);
 
@@ -662,6 +634,7 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
+  require('./downloads').initDownloads({ session: session.defaultSession, ipcMain, root: dataRoot(), baseURL: BASE_URL, downloadsDir: app.getPath('downloads') });
   backendBridge.start();
 
   mainWindow = createMainWindow();

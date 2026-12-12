@@ -6,6 +6,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('tvboxNative', {
   isElectron: true,
+  profile: (request) => ipcRenderer.sendSync('app:profile', request),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   openSettings: (anchor) => ipcRenderer.invoke('app:open-settings', anchor || null),
   getAppInfo: () => ipcRenderer.invoke('app:info'),
@@ -17,11 +18,14 @@ contextBridge.exposeInMainWorld('tvboxNative', {
   openPath: (which) => ipcRenderer.invoke('app:open-path', which),
   quit: () => ipcRenderer.invoke('app:quit'),
   focusPlayer: () => ipcRenderer.invoke('app:focus-player'),
+  downloads: (action,payload) => ipcRenderer.invoke('app:downloads',action,payload),
+  cache: action => ipcRenderer.invoke('app:cache',action),
+  pin: () => ipcRenderer.invoke('app:pin'),
   getPlayerCount: () => ipcRenderer.invoke('app:player-count'),
-  onPlayerWindows: (cb) => ipcRenderer.on('player-windows', (e, n) => cb(n)),
+  onPlayerWindows: (cb) => ipcRenderer.on('player-windows', (_e, n) => cb(n)),
   // 自动更新（GitHub Releases）：状态推送 + 手动检查 / 重启安装
   updateGetState: () => ipcRenderer.invoke('app:update-state'),
   updateCheck: () => ipcRenderer.invoke('app:update-check'),
   updateInstall: () => ipcRenderer.invoke('app:update-install'),
-  onUpdateState: (cb) => ipcRenderer.on('app:update-state', (e, s) => cb(s))
+  onUpdateState: (cb) => ipcRenderer.on('app:update-state', (_e, s) => cb(s))
 });

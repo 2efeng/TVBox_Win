@@ -73,6 +73,11 @@ function install() {
 function init(opts = {}) {
   trayGetter = opts.getTray || null;
   logFn = opts.log || logFn;
+  // IPC：设置页（renderer/settings.js）经 preload 调用
+  ipcMain.handle('app:update-state', () => state);
+  ipcMain.handle('app:update-check', () => check(false));
+  ipcMain.handle('app:update-install', () => install());
+
   if (!isSupported()) {
     setState({ status: 'unsupported', message: '当前为绿色版/开发模式，自动更新不可用' });
     return;
@@ -108,11 +113,6 @@ function init(opts = {}) {
     log(`更新过程出错：${e.message}`);
     setState({ status: 'error', message: e.message });
   });
-
-  // IPC：设置页（renderer/settings.js）经 preload 调用
-  ipcMain.handle('app:update-state', () => state);
-  ipcMain.handle('app:update-check', () => check(false));
-  ipcMain.handle('app:update-install', () => install());
 
   // 启动后延迟静默检查一次：错开起播关键路径，避免抢占网关/引擎启动的 IO 与网络
   if (!started) {

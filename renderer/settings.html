@@ -7,8 +7,9 @@
 <link rel="icon" href="/assets/favicon.ico">
 <link rel="stylesheet" href="/css/theme.css">
 <link rel="stylesheet" href="/css/settings.css">
+<link rel="stylesheet" href="/css/skins.css">
 </head>
-<body>
+<body data-skin="cinema">
 
 <header class="titlebar" id="stb">
   <div class="brand"><span class="logo">TV</span>设置中心</div>
@@ -22,6 +23,7 @@
     <button class="s-tab active" data-tab="pan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 18a4.5 4.5 0 0 1-.4-9A6 6 0 0 1 18.3 10 3.8 3.8 0 0 1 17.5 18z"/></svg>网盘账号</button>
     <button class="s-tab" data-tab="sites"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3 9 5-9 5-9-5z"/><path d="m4.5 12.5 7.5 4.2 7.5-4.2"/></svg>站源与播放</button>
     <button class="s-tab" data-tab="app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M9 21h6M12 17v4"/></svg>应用设置</button>
+    <button class="s-tab" data-tab="downloads"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>下载管理</button>
     <button class="s-tab" data-tab="data"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 3h11l4 4v14H5z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/></svg>数据备份</button>
     <button class="s-tab" data-tab="about"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.2"/></svg>关于</button>
   </nav>
@@ -96,6 +98,12 @@
         </div>
       </div>
       <div class="card">
+        <div class="card-head"><h3>播放偏好</h3></div><div id="playOptions"></div>
+        <div class="muted tip">首选音轨与字幕在下次播放时生效，手动为影片选过的轨道优先。</div>
+        <div class="setting-row">本地音频组件<span class="grow"></span><span class="muted" id="componentState"></span><button class="btn sm" id="componentRetry">检查 / 重试</button></div>
+        <div class="setting-row">源与接口缓存<span class="grow"></span><span class="muted" id="cacheSize"></span><button class="btn sm" id="btnCacheSize">刷新</button><button class="btn sm" id="clearCache">清除缓存</button></div>
+      </div>
+      <div class="card">
         <div class="card-head"><h3>窗口与启动</h3></div>
         <div class="setting-row"><span>开机自动启动</span><div class="grow"></div><div class="switch" id="swAutostart"></div></div>
         <div class="setting-row"><span>关闭窗口时最小化到托盘<em class="muted" style="font-style:normal;font-size:12px">（默认开启，右键托盘图标可退出）</em></span><div class="grow"></div><div class="switch" id="swCloseTray"></div></div>
@@ -128,7 +136,16 @@
     </section>
 
     <!-- ============ 数据备份 ============ -->
+    <section class="s-page" id="tab-downloads">
+      <div class="card"><div class="card-head"><h3>视频下载</h3><span class="grow"></span><button id="clearDownloads" class="btn sm">清除历史</button></div>
+      <div class="muted tip">队列按顺序下载。请在退出应用前完成下载，历史仅保留文件名和下载结果。</div><div id="downloadsList"></div></div>
+    </section>
     <section class="s-page" id="tab-data">
+      <div class="card"><div class="card-head"><h3>用户数据迁移</h3></div>
+        <div class="muted tip">包含订阅源、收藏、分集进度、搜索历史和偏好。字幕文件与缓存不导出。备份为明文，请妥善保存。</div>
+        <label class="setting-row"><input type="checkbox" id="includeAccounts">同时导出后端配置和账号凭据</label>
+        <div class="row"><button class="btn primary" id="profileExport">导出迁移备份</button><label class="btn" for="profileImport">导入迁移备份</label><input type="file" hidden id="profileImport" accept=".json"></div>
+      </div>
       <div class="card">
         <div class="card-head"><h3>本地配置（KV 数据库）</h3></div>
         <div class="row">
@@ -183,6 +200,7 @@
           <div class="grow"></div>
           <span class="muted" id="curVersion">…</span>
         </div>
+        <div id="releaseNotes" class="mono-note hidden" style="white-space:pre-wrap;max-height:240px;overflow:auto"></div>
         <div class="setting-row" id="autoUpdateRow">
           <span id="autoStatus" class="muted">自动更新</span>
           <div class="grow"></div>

@@ -31,6 +31,21 @@ body { background: var(--bg-1); }
 #video.rot180 { transform: rotate(180deg); }
 #video.rot270 { transform: rotate(270deg) scale(var(--rot-scale, 1)); }
 
+/* 内嵌图形字幕（PGS）覆盖层：与 <video> 同尺寸、同一套旋转，位图按 object-fit: contain 对齐 */
+.pgs-canvas {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  pointer-events: none;
+  display: none;
+}
+.pgs-canvas.rot90 { transform: rotate(90deg) scale(var(--rot-scale, 1)); }
+.pgs-canvas.rot180 { transform: rotate(180deg); }
+.pgs-canvas.rot270 { transform: rotate(270deg) scale(var(--rot-scale, 1)); }
+
+/* 字幕菜单：内嵌轨常有多条（原盘带十几种语言），轨列表自身滚动，标题与「打开本地」等操作始终可见 */
+#subMenu { max-height: min(86vh, 720px); }
+.ctx-menu .cm-scroll { max-height: min(320px, 44vh); overflow-y: auto; overscroll-behavior: contain; }
+
 /* 弹幕层 */
 .danmu-layer {
   position: absolute; inset: 0;
@@ -203,7 +218,6 @@ body { background: var(--bg-1); }
   background: rgba(255, 255, 255, 0.18);   /* 压在视频画面上，反馈需更强 */
   transition: transform var(--dur-1) var(--ease-press), background var(--dur-1);
 }
-.cbtn { color: var(--text-1); }
 .cbtn svg { width: 18px; height: 18px; display: block; }
 .cbtn.active { color: var(--accent); }
 .cbtn:disabled { opacity: 0.35; cursor: not-allowed; }
@@ -452,3 +466,12 @@ body.ap-bg-light .time-label { color: rgba(255, 255, 255, 0.78); }
 body.ap-bg-light .osd { color: #f2f2f7; }
 body.ap-bg-light .pg-tip { color: #f2f2f7; }
 body.ap-bg-light .center-box .cb-text { color: rgba(255, 255, 255, 0.85); }
+
+#playInfo {position:absolute;top:12px;left:12px;z-index:44;background:rgb(22 20 18 / .96);padding:16px 18px;width:min(324px,90%);max-height:calc(100% - 26px);overflow:auto;border-radius:12px;border:1px solid var(--line-strong);font-size:13px;user-select:text;cursor:auto}
+#playInfo label,.info-rows>div {display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;color:var(--text-2)}
+#playInfo input {width:82px;padding:4px 8px;border-radius:4px;background:var(--bg-4);color:var(--text-1);border:1px solid var(--line-strong)}
+#playInfo input:disabled{opacity:.4}
+.info-rows {border-bottom:1px solid var(--line-strong);padding-bottom:12px;margin:10px 0}
+.info-rows strong {font-weight:500;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-variant-numeric:tabular-nums;color:var(--text-1);max-width:63%}
+
+#video::cue {font-size: var(--cue-size,revert)}

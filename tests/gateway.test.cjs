@@ -1,0 +1,102 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const path=require('node:path'),fs=require('node:fs'),os=require('node:os'),http=require('node:http');
+const {once}=require('node:events');
+const {setTimeout:delay}=require('node:timers/promises');
+const {profile}=require('../main/profile');
+const listen=async server=>{
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  return server.address().port;
+};
+function temp(t) {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tvbox-test-'));
+  t.after(()=>{
+    if(path.dirname(dir)===path.resolve(os.tmpdir()) && /^tvbox-test-[a-zA-Z0-9]{6}$/.test(path.basename(dir)))
+      fs.rmSync(dir,{force:true,recursive:true,maxRetries:4});
+  });
+  return dir;
+}
+test('固定目录、写入冲突保护、重启恢复和坏文件保护',t=>{
+  const root=temp(t), p=profile(root);
+  const key='tvboxw_settings', value={autoNext:false};
+  assert.equal(p({op:'put',key,value,revision:0}).ok,true);
+  assert.equal(p({op:'put',key,value:{},revision:0}).conflict,true);
+  assert.deepEqual(profile(root)({op:'get',key}).value,value);
+  const file=path.join(root,'userdata',key+'.json');
+  fs.writeFileSync(file,'{');
+  assert.throws(()=>profile(root)({op:'put',key,value:{},revision:0}));
+  assert.equal(fs.readFileSync(file,'utf8'),'{');
+});
+test('线路重排、同剧换集、动态剧集地址',async()=>{
+  const {subtitleKey,resolveEpisode}=await import('../renderer/js/player/playback-state.js');
+  const lines=[{name:'new',eps:[{name:'1',id:'a'}]},{name:'old',eps:[{name:'2',id:'b'},{name:'1',id:'c'}]}];
+  const old={lineName:'old',epName:'1',epId:'expired',currentTime:23};
+  assert.deepEqual(resolveEpisode(lines,old),{li:1,ei:1,seek:23});
+  assert.equal(resolveEpisode(lines,{...old,epName:'removed'}),null);
+  const work={siteKey:'x',vodId:2};
+  assert.notEqual(subtitleKey(work,lines[1],lines[1].eps[0]),subtitleKey(work,lines[1],lines[1].eps[1]));
+});
+test('动态绑定、连续流、缓存完整性与并发预取',{timeout:15000},async t=>{
+  const root=temp(t);
+  const size=2*1024*1024;
+  const media=Buffer.alloc(size+500,37);
+  let accidental=0, fail=false;
+  const old=http.createServer((_req,res)=>{accidental++;res.writeHead(404).end();});
+  const stub=http.createServer(async(req,res)=>{
+    req.resume();
+    if(req.url.startsWith('/media')) {
+      const [,s,e]=req.headers.range.match(/bytes=(\d+)-(\d*)/);
+      const last=Math.min(Number(e||media.length-1),media.length-1);
+      if (req.url.includes('slow')) await delay(140);
+      res.writeHead(206,{'Content-Range':'bytes '+s+'-'+last+'/'+media.length,'Content-Length':last-s+1,'Content-Type':'video/mp4'});
+      return res.end(media.subarray(+s,last+1));
+    }
+    if(fail) return res.writeHead(503).end('error');
+    const bytes=Number(req.url.split('=')[1]);
+    const buf=JSON.stringify({s:'x'.repeat(bytes-8)});
+    res.writeHead(200,{'content-type':'application/json'});res.write(buf.slice(0,230));res.end(buf.slice(230));
+  });
+  const preferred=await listen(old),backend=await listen(stub);
+  process.env.TVBOX_PRELOAD_AUTOSTART='0';
+  process.env.TVBOX_WIN_PORT=String(preferred);
+  process.env.TVBOX_WIN_BACKEND_PORT=String(backend);
+  const gw=require('../main/server');
+  t.after(()=>{gw.stopServer();for(const s of [stub,old]){s.closeAllConnections();s.close();}});
+  const port=await gw.startServer({dataRoot:root});
+  assert.notEqual(port,preferred);
+  assert.equal(port,gw.getServerInfo().port);
+  const base='http://127.0.0.1:'+port;
+  const target='http://127.0.0.1:'+backend+'/media';
+  const post=(p,body={})=>fetch(base+p,{method:'POST',body:JSON.stringify(body),signal:AbortSignal.timeout(3500)});
+  const api=n=>'/api/spider/mock/detail?n='+n;
+  for(const n of [size-1,size,size+1,2200026]){
+    const r=await post(api(n));
+    assert.equal(r.status,200);
+    assert.equal((await r.json()).s.length,n-8);
+  }
+  const files=()=>fs.readdirSync(path.join(root,'resp_cache'));
+  for(let i=0;i<30&&files().filter(f=>f.endsWith('.meta.json')).length<2;i++)await delay(30);
+  fail=true;
+  assert.equal((await post(api(size))).headers.get('x-cache'),'stale-5xx');
+  assert.equal((await post(api(size+1))).status,503);
+  const bins=files().filter(f=>f.endsWith('.bin'));
+  assert.equal(bins.length,2);
+  for(const f of bins) fs.unlinkSync(path.join(root,'resp_cache',f));
+  assert.equal((await post(api(size))).status,503);
+  const r=await fetch(base+'/api/stream/continuous?url='+encodeURIComponent(target),
+      {headers:{Range:'bytes=0-1048575'},signal:AbortSignal.timeout(3000)});
+  assert.equal(r.status,206);
+  assert.equal(Buffer.from(await r.arrayBuffer()).equals(media.subarray(0,1048576)),true);
+  const call=async (action,id,body)=> (await post('/api/stream/prefetch/'+action+'?owner='+id,body)).json();
+  const slow=call('start','slow',{url:target+'slow',fromRatio:0.3});
+  await delay(40);
+  await call('stop','slow');
+  assert.equal((await slow).cancelled,true);
+  const job=await call('start','a',{url:target,fromRatio:0.2});
+  assert.equal(job.total,media.length);
+  await call('stop','b');
+  assert.equal((await call('status','a')).total,media.length);
+  await call('stop','a');
+  assert.equal(accidental,0);
+});

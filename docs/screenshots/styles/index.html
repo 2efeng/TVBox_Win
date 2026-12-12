@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TVBox Win · 界面风格对比</title>
+<style>
+:root { color-scheme:dark; --accent:#ff906a; --line:#ffffff1c; font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif; }
+* { box-sizing:border-box; }
+body { background:#0c0e13; color:#f6f6f8; margin:0; min-height:100vh; }
+header,main,footer { max-width:1680px; margin:auto; padding-inline:clamp(20px,4vw,72px); }
+header { display:flex; align-items:center; justify-content:space-between; gap:14px; height:72px; }
+strong { display:flex;gap:10px;align-items:center;font-weight:700;font-size:16px; }
+strong svg { color:var(--accent); }
+header span,footer { color:#a2a7b4;font-size:13px; }
+main { display:grid; grid-template-columns:218px minmax(0,1fr); gap:clamp(22px,3vw,54px); }
+h1 { font-size:24px; margin:0; font-weight:600; }
+p { margin:6px 0 20px; color:#9ca2b0; font-size:13px; }
+button,a { color:inherit; font:inherit; }
+a { text-decoration:none; }
+button { cursor:pointer; background:none; border:none; }
+button:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+button:hover { background:#ffffff09; }
+nav { display:grid; gap:8px; }
+nav button { display:grid; grid-template-columns:12px 1fr; align-items:center; text-align:left;
+  gap:4px 11px; padding:14px; border:1px solid var(--line); border-radius:12px; }
+nav i { height:11px;width:11px;border-radius:50%; background:var(--dot); }
+nav b { font-size:15px; }
+nav small { color:#a7acbb;grid-column:2;font-size:12px; }
+nav button[aria-pressed=true] { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 8%,transparent); }
+.side >div { display:grid; gap:12px; border-top:1px solid var(--line); margin-top:22px; padding-top:19px; color:#b0b4c0; font-size:13px; }
+.side a:hover,.options a:hover { color:var(--accent); }
+section { min-width:0; }
+.options { display:flex; align-items:center; gap:4px; }
+.options button { padding:6px 12px; border-radius:6px; font-size:13px; color:#aeb5c3; }
+.options button[aria-pressed=true] {color:#fff;background:#272c35;}
+.options a { margin-left:auto;font-size:13px;color:#bec3ca; }
+figure { margin:15px 0 0; }
+figure a {display:block; border-radius:12px; overflow:hidden; box-shadow:0 14px 48px #0004; outline:1px solid var(--line); cursor:zoom-in;}
+img { display:block; width:100%; max-height:calc(100vh - 192px); object-fit:contain; background:#13151a; }
+figcaption { margin:15px 0 24px; color:#c8ccd4; }
+figcaption b { color:var(--accent); margin-right:14px; }
+footer {padding-block:14px 22px; display:flex; gap:16px; flex-wrap:wrap; justify-content:space-between;}
+kbd { font-family:inherit; padding:1px 6px; margin-inline:2px; border-radius:4px; border:1px solid #ffffff27; color:#d1d5df; }
+@media(max-width:860px) {
+  header {height:56px;} header span{font-size:11px;}
+  main { display:block; } h1 {font-size:21px;} p {margin:4px 0 12px;}
+  nav {grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;}
+  nav button {padding:8px 4px;gap:3px;display:flex;justify-content:center;} nav b {font-size:13px;} nav small {display:none;}
+  .side >div {margin:12px 0;padding-top:4px;display:flex;gap:14px;font-size:12px;border:0;}
+  .options button {font-size:11px;padding:4px 6px;}
+  .options a {font-size:12px;}
+  img {max-height:none;} figcaption {font-size:13px;} footer span:last-child {display:none;}
+}
+</style>
+</head>
+<body>
+<header>
+  <strong><svg width="26" height="24" viewBox="0 0 26 24" aria-hidden="true">
+    <g transform="rotate(-6,13,12)"><rect x="1" y="2" rx="5" width="21" height="17" fill="currentColor"/><path d="M9 6.5v8l7-4z" fill="#0c0e13"/><path d="M25 7v10q0 5-5 5H8" fill="none" stroke="currentColor" stroke-width="1.5"/></g>
+  </svg>TVBox Win</strong><span>WINDOWS · v1.6.4</span>
+</header>
+<main>
+  <div class="side">
+    <h1>界面风格对比</h1>
+    <p>应用右上角 → 外观 → 界面风格</p>
+    <nav aria-label="选择风格">
+      <button data-skin="cinema" style="--dot:#ff906a"><i></i><b>暮色影院</b><small>宽幅推荐 · 窄侧栏</small></button>
+      <button data-skin="journal" style="--dot:#80cea5"><i></i><b>松间画报</b><small>米白纸面 · 编号片单</small></button>
+      <button data-skin="ocean" style="--dot:#68c7ff"><i></i><b>深海蓝</b><small>顶部导航 · 密集海报</small></button>
+    </nav>
+    <div>
+      <a href="styles.png" target="_blank">外观设置面板 ↗</a>
+      <a href="welcome.png" target="_blank">首次添加片源 ↗</a>
+      <a href="settings.png" target="_blank">松间画报设置页 ↗</a>
+    </div>
+  </div>
+  <section>
+    <div class="options">
+      <button data-size="">标准窗口 · 1360 × 850</button>
+      <button data-size="-small">窄窗口 · 980 × 650</button>
+      <a id="full" target="_blank" href="cinema.png">查看原图 ↗</a>
+    </div>
+    <figure>
+      <a href="cinema.png" id="link" target="_blank"><img src="cinema.png" alt="暮色影院首页"></a>
+      <figcaption aria-live="polite"><b></b><span></span></figcaption>
+    </figure>
+  </section>
+</main>
+<footer><span>应用实拍 · 使用项目已有海报和示例数据，切换预览不会更改应用设置。</span><span>按 <kbd>←</kbd><kbd>→</kbd> 切换风格</span></footer>
+<script>
+const styles=[...document.querySelectorAll('nav button')];
+const sizes=[...document.querySelectorAll('.options button')];
+const tips=[
+ '想随手挑一部电影时，点左右海报翻页，也可以直接搜同名影片。',
+ '适合白天浏览。片名和简介靠近封面，右侧可以直接点选其他影片。',
+ '适合经常切站、翻片库。在标准窗口下，一行可以看到八张海报。'
+];
+let active=Math.max(0,styles.findIndex(b=>b.dataset.skin===location.hash.slice(1)));
+let size=0;
+function show(){
+  const current=styles[active];
+  const name=current.querySelector('b').textContent;
+  document.documentElement.style.setProperty('--accent',current.style.getPropertyValue('--dot'));
+  styles.forEach((b,i)=>b.setAttribute('aria-pressed',String(active===i)));
+  sizes.forEach((b,i)=>b.setAttribute('aria-pressed',String(size===i)));
+  const file=current.dataset.skin+sizes[size].dataset.size+'.png';
+  for(const el of document.querySelectorAll('#link,#full'))el.href=file;
+  document.querySelector('img').src=file;
+  document.querySelector('img').alt=name+'首页';
+  document.querySelector('figcaption b').textContent=name;
+  document.querySelector('figcaption span').textContent=tips[active];
+}
+styles.forEach((b,i)=>b.onclick=()=>{active=i;show();});
+sizes.forEach((b,i)=>b.onclick=()=>{size=i;show();});
+window.addEventListener('keydown',e=>{
+  if (e.altKey || e.ctrlKey || e.metaKey || !['ArrowLeft','ArrowRight'].includes(e.key)) return;
+  e.preventDefault();
+  active=(active+(e.key==='ArrowLeft'?-1:1)+styles.length)%styles.length;
+  show();
+});
+show();
+</script>
+</body>
+</html>
