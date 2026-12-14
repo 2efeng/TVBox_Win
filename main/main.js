@@ -8,6 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const { gatewayURL: BASE_URL } = require('./gateway/runtime');
 const updater = require('./updater');
+const { handleInstallerClose } = require('./installer-close');
 const { playbackLog, logPreview, redact } = require('./diagnostics');
 
 const APP_NAME = 'TVBox Win';
@@ -350,6 +351,12 @@ function createWindow(kind, title, url, bounds) {
     titleBarOverlay: overlayTheme
   }, kind));
   win.__kind = kind;
+  handleInstallerClose(win, () => {
+    if (quitting) return;
+    quitting = true;
+    updater.skipInstallOnQuit();
+    setImmediate(() => app.quit());
+  });
   lockZoom(win);
   trackWindowBounds(win, kind);
   win.webContents.setWindowOpenHandler(({ url }) => handleOpen(url));

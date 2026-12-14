@@ -24,6 +24,12 @@ const stub=http.createServer(async(req,res)=>{
   for await (const chunk of req) body.push(chunk);
   const url=req.url.split('?')[0];
   let out={};
+  if (url === '/test-pgs-tracks') {
+    return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      container: 'mkv', audioTracks: [{ codec: 'AAC' }],
+      subtitleTracks: [{ trackId: 7, name: '中文', lang: 'zh', codec: 'PGS', isText: false }]
+    }));
+  }
   if (url === '/index.php') {
     phases.searches++;
     return res.end(['Another.S01E04', 'Demo.S01E04', 'Demo.S01E05', 'Demo.S01E06', 'Demo.S01E07']
@@ -128,7 +134,13 @@ app.whenReady().then(async()=>{
   const port=await gateway.startServer({dataRoot:root});
   assert.notEqual(port,preferred);
   const base='http://127.0.0.1:'+port;
-  session.defaultSession.webRequest.onBeforeRequest({urls:['https://*/*','http://*/*']},(d,cb)=>cb({cancel:!d.url.startsWith(base+'/')}));
+  const retiredRequests = [];
+  session.defaultSession.webRequest.onBeforeRequest({ urls: ['https://*/*', 'http://*/*'] }, (d, cb) => {
+    const pathname = new URL(d.url).pathname;
+    if (/danmu|danmaku/i.test(pathname)) retiredRequests.push(pathname);
+    if (phases.pgsCase && pathname === '/api/media_tracks') return cb({ redirectURL: base + '/api/test-pgs-tracks' });
+    cb({ cancel: !d.url.startsWith(base + '/') });
+  });
   const profile=local('profile').profile(root);
   ipcMain.on('app:profile',(e,r)=>{
     try {assert.equal(e.senderFrame,e.sender.mainFrame); e.returnValue=profile(r);}
@@ -153,6 +165,8 @@ app.whenReady().then(async()=>{
   } finally { killStateWorkers(mock); }
   console.log('PASS source library / Worker module path');
   const main=windowForTest();
+  // 升级场景下遗留的开关不能再启动旧服务。
+  profile({ op: 'put', key: 'tvboxw_settings', revision: 0, value: { danmuDefaultOn: true } });
   const appearance='tvboxw_appearance';
   profile({op:'put',key:appearance,revision:0,value:{
     skin:'classic',cardW:234,view:'list',presets:{classic:{gap:12},ocean:{gap:15}}
@@ -199,10 +213,50 @@ app.whenReady().then(async()=>{
   const settings=windowForTest();
   await settings.loadURL(base+'/settings#tab=app');
   await until(settings,"!!document.querySelector('#opt-seekStep')");
+  assert.equal(await run(settings, "document.querySelector('#swAutoDanmaku,#swDanmuOn') === null && !document.body.textContent.includes('弹幕')"), true);
   assert.equal(await run(settings,"document.querySelector('#opt-onlineChinese').value"), 'true');
   await run(settings,`var box=document.querySelector('#opt-seekStep');box.value='15';box.dispatchEvent(new Event('change'))`);
   assert.equal(profile({op:'get',key:'tvboxw_settings'}).value.seekStep,15);
   assert.equal(await run(settings,"document.querySelector('#autoUpdateRow').classList.contains('hidden')"),true);
+  // 不启动系统浏览器或改写测试机剪贴板，检查实际发出的链接和复制内容。
+  const repository = 'https://github.com/2efeng/TVBox_Win';
+  const external = [];
+  settings.webContents.setWindowOpenHandler(({ url }) => { external.push(url); return { action: 'deny' }; });
+  settings.setContentSize(860, 580);
+  await run(settings, "document.querySelector('[data-tab=about]').click()");
+  await until(settings, "document.querySelector('#aboutVersion').textContent === 'vtest'");
+  assert.deepEqual(await run(settings, `(() => {
+    const repo = document.querySelector('#githubRepo');
+    const main = document.querySelector('#sMain');
+    return [repo.href, repo.textContent.trim(), document.querySelector('#tab-about').innerText.includes('https://'),
+      document.querySelector('#alternateUpdate').open,
+      main.scrollWidth <= main.clientWidth, main.scrollHeight <= main.clientHeight];
+  })()`), [repository, '访问 GitHub', false, false, true, true]);
+  const copied = await run(settings, `(async () => {
+    let copy;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async text => { copy = text; }
+    } });
+    try {
+      document.querySelector('#githubRepo').click();
+      document.querySelector('#githubReleases').click();
+      document.querySelector('#copyGithub').click();
+      await Promise.resolve();
+      return copy;
+    } finally { delete navigator.clipboard; }
+  })()`);
+  assert.equal(copied, repository);
+  assert.deepEqual(external, [repository, repository + '/releases/latest']);
+  settings.webContents.send('app:update-state', { status: 'downloading', version: '2.0.0', percent: 42, notes: '更新说明' });
+  await until(settings, "document.querySelector('#updatePercent').textContent === '42%'");
+  assert(await run(settings, "document.querySelector('#githubReleases').offsetWidth === 0 && document.querySelector('#btnAutoCheck').disabled"));
+  settings.webContents.send('app:update-state', { status: 'downloaded', version: '2.0.0', notes: '更新说明' });
+  await until(settings, "document.querySelector('#btnInstallUpdate').offsetWidth > 0");
+  await run(settings, "document.querySelector('#alternateUpdate summary').click()");
+  assert(await run(settings, "document.querySelector('#updateFeedUrl').offsetWidth > 0"));
+  settings.webContents.send('app:update-state', { status: 'unsupported' });
+  await run(settings, "document.querySelector('[data-tab=app]').click()");
+  console.log('PASS compact About / version / GitHub links / copy / updater controls');
   await run(settings,"document.querySelector('#appSrcName').value='临时站点';document.querySelector('#appSrcUrl').value='drpy-corpus://';document.querySelector('#btnAppSrcAdd').click()");
   await until(main,"document.querySelector('#sourceMenu').textContent.includes('临时站点')");
   await run(settings,"window.confirm=()=>true;document.querySelectorAll('#srcListHost .danger')[1].click()");
@@ -214,6 +268,8 @@ app.whenReady().then(async()=>{
   const payload = { mode: 'detail', openedAt: Date.now(), vodId: 'v', siteKey: 'a', siteName: '网盘测试', sourceId: 'builtin', vod: { vod_name: 'Demo' }, playUrl: '/api/spider/a/play', detailUrl: '/api/spider/a/detail' };
   await player.loadURL(base+'/player.html#k=test&p='+encodeURIComponent(Buffer.from(JSON.stringify(payload)).toString('base64')));
   await until(player,"document.querySelector('video').readyState>=3 && document.querySelector('video').currentTime>0");
+  assert.equal(await run(player, "document.querySelector('#danmuLayer,#btnDanmu,#btnDanmuMenu,#danmuMenu') === null"), true);
+  await run(player, "window.dispatchEvent(new KeyboardEvent('keydown', {key:'t', bubbles:true}))");
   const ready = events.find(e => e.event === 'play_ok');
   assert(ready?.pan);
   assert(ready.detailMs >= 230 && ready.resolveMs >= 60 && ready.mediaMs >= 0);
@@ -335,6 +391,7 @@ app.whenReady().then(async()=>{
   win.destroy();
   phases.subtitleCase = false;
   console.log('PASS subtitles / ignore legacy mismatches / Chinese only / explicit one-episode translation / next episode');
+  phases.pgsCase = true;
   phases.rejectLogin = true;
   phases.calls = 0;
   const retryPayload = { ...payload, vodId: 'retry', openedAt: Date.now() };
@@ -346,6 +403,10 @@ app.whenReady().then(async()=>{
   assert.equal(recovered.lineIndex, 1);
   assert.equal(recovered.epIndex, 1);
   assert(events.some(e => e.session === recovered.session && e.reason === 'login' && e.stage === 'resolve'));
+  await until(player, "document.querySelector('#video + #pgsCanvas')?.style.display==='block'");
+  assert.equal(await run(player, "getComputedStyle(document.querySelector('#pgsCanvas')).pointerEvents"), 'none');
+  phases.pgsCase = false;
+  console.log('PASS PGS canvas follows video directly and preserves controls');
   const closed = once(player, 'closed');
   player.close();
   await closed;
@@ -450,6 +511,8 @@ app.whenReady().then(async()=>{
       await closing;
     }
   }
+  assert.deepEqual(retiredRequests, []);
+  console.log('PASS no overlay controls, settings, script or requests during playback and switching');
   assert.deepEqual(errors,[]);
   console.log('PASS settings / playback / stats / favorites / next episode / stop at last episode');
   for (const win of [settings, main]) win.destroy();

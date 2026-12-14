@@ -4,7 +4,6 @@ import { safeFetchJson, parseLines, buildProxyUrl, isHlsUrl } from './spider.js'
 import * as store from './store.js';
 import { initAppearanceSync } from './appearance.js';
 import { I } from './icons.js';
-import { DanmuEngine } from './player/danmu.js';
 import { infoPanel } from './player/info.js';
 import { resolveEpisode, matchEpisode, playbackFailure, freshSpiderUrl, linkDeadline, workHash, preferredTrack } from './player/playback-state.js';
 import { createPrebuffer } from './player/prebuffer.js';
@@ -38,8 +37,6 @@ if (window.__bootGuard !== false) {
 // ===================== 全局状态 =====================
 const video = $('#video');
 const stage = $('#stage');
-const danmuLayer = $('#danmuLayer');
-const danmu = new DanmuEngine(video, danmuLayer);
 
 const S = {
   lines: payload && payload.lines || [],
@@ -72,8 +69,7 @@ const S = {
   rate: 1,
   watchdog: 0,
   lastDetailRefresh: 0,
-  histTimer: 0,
-  danmuLoadedFor: ''
+  histTimer: 0
 };
 
 const work = { siteKey: S.siteKey, vodId: S.vodId, sourceId: payload?.sourceId || '' };
@@ -84,13 +80,6 @@ function rememberTrack(patch) {
   store.saveTrackPrefs(key, S.trackPrefs);
 }
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
-const danmuCfg = {
-  on: store.getSettings().danmuDefaultOn !== false,
-  opacity: 1, speed: 1, scale: 1,
-  ...store.readJSON('tvboxw_danmu', {})
-};
-function saveDanmuCfg() { store.writeJSON('tvboxw_danmu', danmuCfg); }
-
 // ===================== UI 基础 =====================
 function setLoadText(t) { $('#loadingText').textContent = t; }
 function showLoad(show, text) {
@@ -435,7 +424,6 @@ function mountStream(gen, startSeek, useHls, extSubs, paused) {
       .then(() => { if (!signal.aborted && S.gen === gen) return subtitles.autoSubtitle(gen); })
       .catch(() => { if (!signal.aborted) logDiag({ event: 'sub_fail', stage: 'auto' }); })
       .finally(() => clearTimeout(subtitleTimer));
-    loadDanmuForCurrent();
   };
 
   // 每次挂载只绑定一组媒体事件，换线、换集时整体解绑。
@@ -837,32 +825,6 @@ function cycleAudioTrack() {
   switchAudioTrack((S.audioIdx + 1) % S.audioTracks.length);
 }
 
-// ===================== 弹幕 =====================
-async function loadDanmuForCurrent() {
-  const ep = currentEp();
-  const key = `${S.vodId}|${S.lineIndex}|${S.epIndex}`;
-  if (S.danmuLoadedFor === key) return;
-  S.danmuLoadedFor = key;
-  // 按钮可见性与开关状态无关：默认关闭时也必须露出入口，否则永远无法开启
-  $('#btnDanmu').classList.remove('hidden');
-  $('#btnDanmuMenu').classList.remove('hidden');
-  if (!danmuCfg.on) return;
-  try {
-    const r = await danmu.loadAuto((S.vod && S.vod.vod_name) || '', ep ? ep.name : '');
-    if (r.count > 0) showOsd(`已加载弹幕 ${r.count} 条（${r.source}）`);
-    else { showOsd('未匹配到弹幕'); }
-  } catch (e) { /* 弹幕失败不影响播放 */ }
-}
-
-function danmuSet(on) {
-  danmuCfg.on = !!on;
-  saveDanmuCfg();
-  danmu.setEnabled(on);
-  $('#btnDanmu').classList.toggle('active', on);
-  danmuLayer.style.opacity = on ? String(danmuCfg.opacity) : '0';
-  renderDanmuMenu();
-}
-
 // ===================== 菜单 =====================
 function closeMenus() {
   $$('.ctx-menu').forEach(m => m.classList.add('hidden'));
@@ -906,90 +868,6 @@ function renderSpeedMenu() {
       class: `cm-item ${Math.abs(S.rate - s) < 0.01 ? 'active' : ''}`,
       onclick: () => { applyRate(s); closeMenus(); }
     }, s === 1 ? '1.0x（正常）' : `${s}x`));
-  }
-}
-
-function renderDanmuMenu() {
-  const menu = $('#danmuMenu');
-  menu.innerHTML = '';
-  menu.append(el('div', { class: 'cm-title' }, '弹幕设置',
-    el('span', { class: 'grow' }),
-    el('span', {
-      style: { cursor: 'pointer' },
-      onclick: () => danmuSet(!danmuCfg.on)
-    }, danmuCfg.on ? '已开启' : '已关闭')));
-
-  const slider = (label, min, max, step, val, fmt, cb) => {
-    const wrap = el('div', { class: 'cm-note', style: { padding: '4px 10px 10px' } },
-      el('div', { style: { display: 'flex', justifyContent: 'space-between', marginBottom: '4px' } },
-        el('span', {}, label), el('span', { class: 'muted' }, fmt(val))));
-    const input = el('input', { type: 'range', min, max, step, value: val, style: { width: '100%' } });
-    input.addEventListener('input', () => { cb(parseFloat(input.value)); wrap.querySelector('.muted').textContent = fmt(parseFloat(input.value)); });
-    input.addEventListener('change', () => { saveDanmuCfg(); });
-    wrap.append(input);
-    return wrap;
-  };
-  menu.append(slider('不透明度', 0.2, 1, 0.05, danmuCfg.opacity, v => Math.round(v * 100) + '%', v => {
-    danmuCfg.opacity = v; danmuLayer.style.opacity = danmuCfg.on ? String(v) : '0';
-  }));
-  menu.append(slider('滚动速度', 0.5, 2.5, 0.1, danmuCfg.speed, v => v + 'x', v => {
-    danmuCfg.speed = v; danmu.speed = v;
-  }));
-  menu.append(slider('字号缩放', 0.6, 1.8, 0.05, danmuCfg.scale, v => Math.round(v * 100) + '%', v => {
-    danmuCfg.scale = v; danmu.scale = v;
-  }));
-
-  menu.append(el('div', { class: 'cm-sep' }));
-  // 手动换源
-  const searchInput = el('input', { class: 'cm-input', placeholder: '弹幕搜片名，如：凡人修仙传' });
-  menu.append(searchInput);
-  const resultBox = el('div', {});
-  menu.append(resultBox);
-  menu.append(el('div', { class: 'cm-item', onclick: async () => {
-    const kw = searchInput.value.trim();
-    if (!kw) return;
-    resultBox.innerHTML = '';
-    resultBox.append(el('div', { class: 'cm-note' }, '搜索中…'));
-    try {
-      const r = await safeFetchJson(`/danmusearch/api/search?keyword=${encodeURIComponent(kw)}`, null, 20000);
-      const items = (r && r.data && r.data.danmuapi && r.data.danmuapi.data) || [];
-      resultBox.innerHTML = '';
-      if (!items.length) { resultBox.append(el('div', { class: 'cm-note' }, '无结果')); return; }
-      for (const it of items.slice(0, 12)) {
-        resultBox.append(el('div', {
-          class: 'cm-item', onclick: () => showEpisodes(it, resultBox)
-        }, el('span', { class: 'grow' }, it.Name || it.id),
-          el('span', { class: 'muted', style: { fontSize: '11px' } }, it.source || '')));
-      }
-    } catch (e) {
-      resultBox.innerHTML = '';
-      resultBox.append(el('div', { class: 'cm-note' }, `搜索失败：${e.message || e}`));
-    }
-  } }, '搜索弹幕库'));
-
-  function showEpisodes(anime, box) {
-    box.innerHTML = '';
-    box.append(el('div', { class: 'cm-item', onclick: () => { renderDanmuMenu(); } }, '← 返回搜索'));
-    box.append(el('div', { class: 'cm-note' }, anime.Name || ''));
-    safeFetchJson(`/danmusearch/api/episodes?animeId=${encodeURIComponent(anime.Id || anime.animeId)}`, null, 20000)
-      .then(r => {
-        const eps = (r && r.data) || [];
-        if (!eps.length) { box.append(el('div', { class: 'cm-note' }, '该条目无剧集数据')); return; }
-        for (const ep of eps.slice(0, 40)) {
-          box.append(el('div', {
-            class: 'cm-item', onclick: async () => {
-              try {
-                const rr = await danmu.loadById(ep.Key, ep.Name);
-                toast(`已加载弹幕 ${rr.count} 条`, 'ok');
-                closeMenus();
-              } catch (e) {
-                toast(`加载弹幕失败：${e.message || e}`, 'err', 3200);
-              }
-            }
-          }, el('span', { class: 'grow ellipsis' }, ep.Name || ep.Key)));
-        }
-      })
-      .catch(e => box.append(el('div', { class: 'cm-note' }, `加载失败：${e.message || e}`)));
   }
 }
 
@@ -1240,8 +1118,6 @@ $('#btnSpeed').addEventListener('dblclick', () => applyRate(1));
 // 菜单按钮
 $('#btnSub').addEventListener('click', () => toggleMenu('#subMenu', renderSubMenu));
 $('#btnAudio').addEventListener('click', () => toggleMenu('#audioMenu', renderAudioMenu));
-$('#btnDanmuMenu').addEventListener('click', () => toggleMenu('#danmuMenu', renderDanmuMenu));
-$('#btnDanmu').addEventListener('click', () => danmuSet(!danmuCfg.on));
 
 // 画中画
 $('#btnPip').addEventListener('click', async () => {
@@ -1359,7 +1235,6 @@ window.addEventListener('keydown', (e) => {
     case 'f': case 'F': toggleFullscreen(); break;
     case 'a': case 'A': if (S.audioTracks.length >= 2) cycleAudioTrack(); break;
     case 'm': case 'M': setVolume(video.muted || video.volume === 0 ? lastVolume : 0); break;
-    case 't': case 'T': danmuSet(!danmuCfg.on); break;
     case 's': case 'S': takeScreenshot(); break;
     case 'r': case 'R': rotate(); break;
     case 'w': case 'W': toggleWebFs(); break;
@@ -1391,7 +1266,7 @@ function downloadCurrent() {
 // ===================== 启动 =====================
 const prebuffer = createPrebuffer({ video, S, instanceId, getHls: () => hls, updateProgressUI });
 const subtitles = createSubtitles({
-  video, stage, danmuLayer, S, work, currentLine, currentEp, currentRawUrl,
+  video, stage, S, work, currentLine, currentEp, currentRawUrl,
   rememberTrack, showOsd, logDiag
 });
 const { renderSubMenu, restoreRememberedSub, armSubtitleTap, subMemory, extractEmbeddedSubtitle, shiftCues } = subtitles;
@@ -1493,12 +1368,6 @@ $('#btnSkipSeek').addEventListener('click', e => {
 async function bootstrap() { window.__bootDone = true;
   initAppearanceSync();
   if (payload.initUrl) safeFetchJson(payload.initUrl, {}, 15000).catch(() => {});
-  danmu.enabled = danmuCfg.on;
-  danmu.speed = danmuCfg.speed;
-  danmu.scale = danmuCfg.scale;
-  danmuLayer.style.opacity = danmuCfg.on ? String(danmuCfg.opacity) : '0';
-  $('#btnDanmu').classList.toggle('active', danmuCfg.on);
-  danmu.start();
   applyRate();
   setVolume(store.getSettings().muted ? 0 : lastVolume, false);
 

@@ -121,4 +121,9 @@ function init(opts = {}) {
   }
 }
 
-module.exports = { init, check, install, state: () => state };
+// 安装器正在接管升级。退出时不能再次启动后台已经下载的安装包。
+function skipInstallOnQuit() {
+  if (autoUpdater) autoUpdater.autoInstallOnAppQuit = false;
+}
+
+module.exports = { init, check, install, skipInstallOnQuit, state: () => state };

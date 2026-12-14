@@ -7,7 +7,7 @@ import { decodeSubBuffer, fmtVttTime, toVTT, subtitleEvents, rememberedSubtitle,
 
 // 字幕轨道、轮询和图片缓存只属于当前播放器，不在多个窗口间共享。
 export function createSubtitles({
-  video, stage, danmuLayer, S, work, currentLine, currentEp, currentRawUrl,
+  video, stage, S, work, currentLine, currentEp, currentRawUrl,
   rememberTrack, showOsd, logDiag
 }) {
   let available = [];
@@ -640,7 +640,7 @@ export function createSubtitles({
     pgsCanvas = document.createElement('canvas');
     pgsCanvas.className = 'pgs-canvas';
     pgsCanvas.id = 'pgsCanvas';
-    stage.insertBefore(pgsCanvas, danmuLayer);   // 弹幕层之下
+    video.after(pgsCanvas);   // 图形字幕紧随视频，保留上层控件的绘制顺序。
     if (window.ResizeObserver) new ResizeObserver(() => { if (PgsSub.on && PgsSub.cur) pgsRender(PgsSub.cur); }).observe(stage);
     return pgsCanvas;
   }

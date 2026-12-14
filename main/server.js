@@ -39,8 +39,6 @@ const BACKEND_PREFIXES = [
   '/health',
   '/website/api/',
   '/siteCookie',
-  '/danmu',
-  '/danmusearch',
   '/imageProxy',
   '/proxy/',
   '/spider/'

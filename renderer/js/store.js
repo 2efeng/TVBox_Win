@@ -10,7 +10,6 @@ const K = {
   SETTINGS: 'tvboxw_settings',
   HEALTH: 'tvboxw_health', TRACKS: 'tvboxw_tracks', FLAGS: 'tvboxw_appflags',
   RATE: 'tvbox_player_rate',
-  DANMU: 'tvboxw_danmu',
   APPEARANCE: 'tvboxw_appearance',
   SRC_CACHE: 'tvboxw_src_cache'          // url → {sites,lives,stats,warnings,updatedAt}
 };
@@ -278,7 +277,6 @@ export function clearSearchHistory() { writeJSON(K.SEARCH_HISTORY, []); }
 
 // ---------- 应用设置 ----------
 const DEFAULT_SETTINGS = {
-  danmuDefaultOn: true,
   autoNext: true,
   cacheMode: 'balanced', autoNextMode: 'line', skipIntro: 0, skipOutro: 0, seekStep: 5,
   onlineChinese: true,

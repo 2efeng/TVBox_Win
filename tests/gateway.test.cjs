@@ -71,6 +71,11 @@ test('动态绑定、连续流、缓存完整性与并发预取',{timeout:15000}
   assert.notEqual(port,preferred);
   assert.equal(port,gw.getServerInfo().port);
   const base='http://127.0.0.1:'+port;
+  for (const route of ['/danmu/auto', '/danmusearch/api/search', '/danmuput', '/js/player/danmu.js']) {
+    const retired = await fetch(base + route);
+    assert.equal(retired.status, 404, route);
+    await retired.text();
+  }
   const target='http://127.0.0.1:'+backend+'/media';
   const post=(p,body={})=>fetch(base+p,{method:'POST',body:JSON.stringify(body),signal:AbortSignal.timeout(3500)});
   const api=n=>'/api/spider/mock/detail?n='+n;

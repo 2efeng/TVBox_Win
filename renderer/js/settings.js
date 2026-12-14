@@ -70,7 +70,6 @@ $('#btnAppSrcAdd').addEventListener('click', () => {
 
 const switches = {
   swAutoNext: 'autoNext',
-  swDanmuOn: 'danmuDefaultOn',
   swPausePrebuffer: 'pausePrebuffer'
 };
 const readFlags = () => store.readJSON('tvboxw_appflags', {});
