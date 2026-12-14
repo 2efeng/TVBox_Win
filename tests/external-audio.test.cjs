@@ -106,3 +106,54 @@ test('暂停时丢弃仍在等待视频时钟的音频批次，静音同步到�
   assert.equal(scheduled, 0);
   assert.equal(audio.retryTimer, 0);
 });
+
+test('PCM 任意分包保持采样顺序，满 250 毫秒即可排期并保留尾部', async t => {
+  const input = Uint8Array.from({ length: 96015 }, (_, i) => (i * 13) & 255);
+  const body = new ReadableStream({
+    start(ctrl) {
+      for (let i = 0; i < input.length; i += 127) ctrl.enqueue(input.subarray(i, i + 127));
+      ctrl.close();
+    }
+  });
+  const { audio, video } = await fixture(t, async () => new Response(body));
+  video.duration = 9;
+  audio.clockReady = () => true;
+  const parts = [];
+  audio.feed = (buf, n, pts) => parts.push({ data: buf.slice(0, n), pts });
+  await audio.stream(8, audio.gen);
+  assert.deepEqual(parts.map(p => [p.data.length, p.pts]), [[48000, 8], [48000, 8.25], [12, 8.5]]);
+  assert(Buffer.concat(parts.map(p => p.data)).equals(input.slice(0, 96012)));
+  assert(audio.eof);
+});
+
+test('PCM 立体声正负采样左右声道不互换，支持倍速', async t => {
+  const { audio, video } = await fixture(t, async () => {});
+  const left = [], right = [];
+  const src = { playbackRate: {}, connect() {}, start() {} };
+  audio.ctx.createBuffer = (_channels, n) => ({ duration: n / 48000, getChannelData: i => i ? right : left });
+  audio.ctx.createBufferSource = () => src;
+  video.playbackRate = 1.5;
+  const bytes = new Uint8Array(new Int16Array([-32768, 32767, 16384, -8192]).buffer);
+  audio.feed(bytes, bytes.length, 9);
+  assert.deepEqual(left, [-1, 0.5]);
+  assert.deepEqual(right, [32767 / 32768, -0.25]);
+  assert.equal(src.playbackRate.value, 1.5);
+});
+
+test('视频等待时让出音频请求，缓冲恢复后只重启一次', async t => {
+  let calls = 0;
+  const { audio, video, fire } = await fixture(t, () => { calls++; return new Promise(() => {}); });
+  audio.resync();
+  const prior = audio.ctrl;
+  video.readyState = 2;
+  fire('waiting');
+  assert(prior.signal.aborted);
+  video.readyState = 4;
+  fire('playing');
+  fire('playing');
+  t.mock.timers.tick(349);
+  assert.equal(calls, 1);
+  t.mock.timers.tick(1);
+  assert.equal(calls, 2);
+  assert.equal(audio.hold, false);
+});

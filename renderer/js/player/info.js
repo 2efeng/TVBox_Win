@@ -31,7 +31,7 @@ export function infoPanel(video, state, details, onOffset) {
       ['实时帧率', fps.toFixed(1) + ' fps'],
       ['丢帧 / 总帧', q.droppedVideoFrames + ' / ' + q.totalVideoFrames],
       ['音轨', state.audioTracks?.[Math.max(0, state.audioIdx)]?.codec || '默认'],
-      ['音频输出', d.local ? 'FFmpeg · PCM' : '系统解码'],
+      ['音频输出', state.remuxActive ? '原画 · FFmpeg AAC' : d.local ? 'FFmpeg · PCM' : '系统解码'],
       ['字幕', d.sub || '关闭'],
       ['已缓冲', Math.max(0, d.buffered - video.currentTime).toFixed(1) + ' 秒'],
       ['网关流量', speed == null ? '采样中' : speed.toFixed(2) + ' MiB/s'],

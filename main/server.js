@@ -24,6 +24,7 @@ const { runtime, serverInfo, BACKEND_URL, PREFERRED_PORT, gatewayURL } = require
 const { isLocalRequest, json, validUrl } = require('./gateway/http');
 const { handleStreamProxy, handleFetchUrl } = require('./gateway/proxy');
 const { handleContinuousStream } = require('./gateway/continuous');
+const { remuxMkv } = require('./gateway/remux');
 const { handleMedia, audioComponent } = require('./gateway/media');
 const { handleTap, clearTaps } = require('./gateway/taps');
 const { clearStreams } = require('./gateway/stream-cache');
@@ -113,6 +114,13 @@ function handleRequest(req, res) {
     if (req.method === 'POST') audioComponent.ensure(true);
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     return res.end(JSON.stringify(audioComponent.status));
+  }
+  if (pathname === '/api/stream/remux') {
+    if (req.method !== 'GET' || !isLocalRequest(req)) return json(res, 403, { error: 'Forbidden' });
+    return remuxMkv(res, searchParams.get('url'), searchParams, audioComponent).catch(() => {
+      if (!res.headersSent) json(res, 502, { error: '本地解码启动失败' });
+      else res.destroy();
+    });
   }
   if (pathname === '/api/stream/cache-info') return json(res, 200, prefetch.cacheInfo());
   if (prefetchRoutes.has(pathname)) return prefetch.handlePrefetch(req, res, pathname, searchParams);

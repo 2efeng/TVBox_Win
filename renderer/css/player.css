@@ -273,6 +273,7 @@ body { background: var(--bg-1); }
   color: var(--text-2);
   transition: background 60ms linear, color var(--dur-1);
 }
+button.cm-item { background: transparent; border: 0; width: 100%; text-align: left; }
 .cm-item:hover { background: var(--bg-3); color: var(--text-1); }
 .cm-item:active { background: var(--bg-4); }
 .cm-item.active { background: var(--accent-soft); color: var(--text-1); }

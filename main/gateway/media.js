@@ -128,7 +128,11 @@ function subtitleStream(res, start) {
 function handleMedia(res, pathname, searchParams) {
   syncGatewayOutbound();
   if (pathname === '/api/subtitle/online') {
-    const input = { title: searchParams.get('title') || '', ep: searchParams.get('ep') || '' };
+    const input = {
+      title: searchParams.get('title') || '', ep: searchParams.get('ep') || '',
+      duration: Number(searchParams.get('duration')), series: searchParams.get('series') === '1',
+      translate: searchParams.get('translate') === '1'
+    };
     return subtitleStream(res, (onBlocks, _onProgress, signal) => onlineSub.resolveOnlineSubtitle({ ...input, signal }, onBlocks));
   }
   if (pathname === '/api/subtitle/share') {

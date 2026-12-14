@@ -29,6 +29,8 @@ make('-i', 'sample.mkv', '-map', '0:v', '-map', '0:a:1', '-map', '0:s:0', '-c', 
 make('-i', 'sample.mkv', '-map', '0', '-c', 'copy', '-c:s', 'ass', 'ass.mkv');
 make('-i', 'sample.mkv', '-map', '0:v', '-map', '0:a', '-c', 'copy', '-movflags', '+faststart', 'mixed.mp4');
 make('-i', 'sample.mp4', '-sn', '-c', 'copy', '-f', 'hls', '-hls_time', '2', 'sample.m3u8');
+// 用小画面长片覆盖真实的 18 分 41 秒续播位置，验证没有从头扫描整个文件。
+make('-f', 'lavfi', '-i', 'color=c=navy:size=192x108:rate=12:duration=1160', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1160', '-c:v', 'libx264', '-threads', '2', '-preset', 'ultrafast', '-g', '48', '-ar', '48000', '-ac', '2', '-c:a', 'eac3', '-b:a', '128k', 'long.mkv');
 const gw = require('../main/server');
 const bound = await gw.startServer({ dataRoot: dir });
 const base = 'http://127.0.0.1:' + bound + '/api/';
@@ -138,7 +140,8 @@ try {
  }
 } finally { gw.stopServer(); }
 cp.execFileSync(process.execPath, [path.resolve(__dirname, '../scripts/smoke.js')], {
- env: { ...process.env, TVBOX_TEST_MEDIA: path.join(dir, 'sample.mp4') },
+ env: { ...process.env, Path: path.dirname(ff) + path.delimiter + process.env.PATH,
+   TVBOX_TEST_MEDIA: path.join(dir, 'sample.mp4'), TVBOX_TEST_MKV: path.join(dir, 'long.mkv') },
  stdio: 'inherit', windowsHide: true, timeout: 55000
 });
 })().catch(e => { console.error(e); process.exitCode = 1 }).finally(() => {
