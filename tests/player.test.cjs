@@ -1,6 +1,18 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+test('播放控制兼容旧偏好，防止无效时长和未知控件影响播放器', async () => {
+  const { controlOptions } = await import('../renderer/js/player/control-options.js');
+  const defaults = { mode: 'auto', delay: 2.8, keepPaused: true, showPlaylist: true, osd: true, osdDelay: 1.4, hidden: [] };
+  assert.deepEqual(controlOptions(), defaults);
+  assert.deepEqual(controlOptions({ mode: 'x', delay: null, osdDelay: NaN, hidden: 'btnPlay' }), defaults);
+  assert.deepEqual(controlOptions({
+    mode: 'always', delay: -1, osdDelay: 600, keepPaused: false, osd: false,
+    hidden: ['btnPlay', 'btnPlay', 'btnClose', 'fatalBox', 'btnInfo']
+  }), { ...defaults, mode: 'always', delay: 0.5, osdDelay: 60, keepPaused: false, osd: false, hidden: ['btnPlay', 'btnInfo'] });
+  assert.equal(controlOptions({ delay: 3.69 }).delay, 3.7);
+});
+
 test('播放上下文往返保留中文和长剧集列表，兼容旧窗口的双参数链接', async () => {
   const { encodePayload, readPayload } = await import('../renderer/js/player-context.js');
   const item = { mode: 'detail', vodId: 'abc?name=中文&v=1', vodName: '第 1 集 🎬', lines: ['剧集'.repeat(12000)] };

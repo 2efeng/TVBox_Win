@@ -1,5 +1,6 @@
 import { $, el, toast } from '../ui.js';
 import * as store from '../store.js';
+import { initControlPreferences } from './controls.js';
 
 function options() {
   const settings = store.getSettings();
@@ -87,7 +88,7 @@ async function downloadRows(action = 'list', id) {
   }
 }
 export function initPreferences(api) {
-  options(); backup(api);
+  options(); initControlPreferences(); backup(api);
   $('#componentRetry').onclick = () => audioStatus(true);
   $('#clearDownloads').onclick = () => downloadRows('clear');
   $('#clearCache').onclick = async() => {

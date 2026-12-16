@@ -1,7 +1,7 @@
 import { toast } from './ui.js';
 
 const K = {
-  SOURCES: 'tvbox_user_sources',        // [{name,url,lastUpdated?}]
+  SOURCES: 'tvbox_user_sources',        // [{name,url,lastUpdated?,localConfig?}]
   ACTIVE_SRC: 'tvbox_active_source_idx', // number
   ACTIVE_SITE: 'tvbox_active_site_key',
   HISTORY: 'tvbox_play_history',         // 兼容原项目
@@ -113,27 +113,50 @@ export function importProfile(data) {
 export function getSources() { return readJSON(K.SOURCES, []); }
 export function sourceTypeBadge(url) {
   if (!url) return { label: '?', cls: 'gray' };
+  if (url.startsWith('tvbox-local://')) return { label: '本地', cls: 'acc' };
   if (url === 'drpy-corpus://') return { label: 'JS库', cls: 'acc' };
   if (url === 'builtin://node' || url.endsWith('.js.md5')) return { label: 'Node', cls: 'ok' };
   return { label: 'TVBox', cls: 'acc' };
 }
 
 function defaultSourceName(url) {
+  if (url.startsWith('tvbox-local://')) return '本地 JSON';
   if (url === 'drpy-corpus://') return '内置 JS 源库';
   if (url === 'builtin://node') return '内置 Node 站点';
   try { return new URL(url).hostname; } catch { return url.slice(0, 24); }
 }
+// 旧订阅可能保存的是未转义的中文地址。只用标准化地址去重，保留原有缓存和历史键。
+function sourceKey(url) {
+  try { return new URL(url).href; } catch { return url; }
+}
+export function newSources(items, current = getSources()) {
+  const seen = new Set(current.map(s => sourceKey(s.url)));
+  const sources = [];
+  for (const item of items) {
+    const url = item?.url?.trim();
+    if (!url) continue;
+    const key = sourceKey(url);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    sources.push({ ...item, name: item.name?.trim() || defaultSourceName(url), url });
+  }
+  return sources;
+}
+// 预览后其他窗口可能添加了同一源。每次冲突重试都重新去重，整批只提交一次。
+export function addSources(items) {
+  let result;
+  const ok = change(K.SOURCES, [], list => {
+    const added = newSources(items, list);
+    result = { list: list.concat(added), added: added.length };
+    if (added.length) return result.list;
+  });
+  return ok ? result : null;
+}
 export function addSource(name, url) {
   if (!url) { toast('请填写源地址', 'err'); return null; }
-  let updated;
-  const ok = change(K.SOURCES, [], list => {
-    if (list.some(s => s.url === url)) { updated = null; return; }
-    updated = [...list, { name: name || defaultSourceName(url), url }];
-    return updated;
-  });
-  if (!ok) return null;
-  if (!updated) toast('该源已存在', 'err');
-  return updated;
+  const result = addSources([{ name, url }]);
+  if (result?.added === 0) toast('该源已存在', 'err');
+  return result?.added ? result.list : null;
 }
 export function removeSource(url) {
   // 窗口中的下标可能已过期，删除时按地址定位。
@@ -325,5 +348,5 @@ export function saveSettings(patch) {
 const bus = new BroadcastChannel('tvboxwin-bus');
 export function broadcast(type, data) { bus.postMessage({ type, data }); }
 export function onBroadcast(handler) {
-  bus.onmessage = (e) => handler(e.data || {});
+  bus.addEventListener('message', e => handler(e.data || {}));
 }

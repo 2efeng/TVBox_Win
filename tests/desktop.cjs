@@ -1,5 +1,5 @@
 'use strict';
-const {app,protocol,session,BrowserWindow}=require('electron');
+const {app,protocol,session,BrowserWindow,ipcMain}=require('electron');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'), path=require('node:path'),net=require('node:net');
 const {setTimeout:delay}=require('node:timers/promises');
@@ -25,10 +25,65 @@ net.Server.prototype.listen=function(address,...args){
   assert(address.startsWith('\\\\.\\pipe\\'));
   return listen.call(this,address,...args);
 };
+async function testSourceImport(profile) {
+  const sample = path.join(root, '我的片库.json');
+  const manifest = path.join(root, '影视多仓.json');
+  fs.writeFileSync(sample, JSON.stringify({sites:[{key:'demo',name:'示例站',type:1,api:'https://example.invalid/vod'}]}));
+  fs.writeFileSync(manifest, JSON.stringify({store:[{name:'第二仓',url:'./影视 分类.json'}]}));
+  fs.writeFileSync(path.join(root, '影视 分类.json'), JSON.stringify({urls:[
+    {name:'保留',url:'https://example.invalid/选中.json'}, {name:'取消',url:'https://example.invalid/取消.json'}
+  ]}));
+  const key = 'tvbox_user_sources';
+  profile({op:'put',key,revision:0,value:[{name:'内置',url:'builtin://node'}]});
+  profile({op:'put',key:'tvbox_active_source_idx',revision:0,value:0});
+  ipcMain.on('app:profile', (e, req) => {
+    try { assert(internal.applicationFrame(e)); e.returnValue = profile(req); }
+    catch (err) { e.returnValue = {error:err.message}; }
+  });
+  for (const name of ['info','cache','set-titlebar-theme','update-state']) {
+    internal.handleApp(ipcMain, 'app:' + name, () => ({}));
+  }
+  local('source-import').initSourceImport({ipcMain, choose:async () => ({canceled:false,filePaths:[sample,manifest]})});
+  const settings = new BrowserWindow({show:false,webPreferences:{sandbox:true,preload:path.join(project,'main','preload.js')}});
+  const run = code => settings.webContents.executeJavaScript(code, true);
+  await settings.loadURL(internal.ORIGIN + '/settings#tab=app');
+  const checkboxes = "document.querySelectorAll('dialog[open] .source-import-list input[type=checkbox]')";
+  async function preview(count) {
+    await run("document.querySelector('#btnImportLocalSources').click()");
+    for (let i=0; i<100 && !(await run(checkboxes+'.length')); i++) await delay(40);
+    assert.equal(await run(checkboxes+'.length'), count, await run("document.querySelector('dialog[open]')?.innerText"));
+  }
+  await preview(3);
+  assert.equal(profile({op:'get',key}).value.length, 1);
+  const toggleAll = "document.querySelector('.source-import-select-all').click()";
+  assert(await run(toggleAll + "; document.querySelector('#btnImportSelected').disabled"));
+  await run(toggleAll);
+  await run(checkboxes + "[2].click(); document.querySelector('#btnImportSelected').click()");
+  assert.equal(profile({op:'get',key:'tvbox_active_source_idx'}).value, 0);
+  const saved = local('profile').profile(root)({op:'get',key}).value;
+  assert.equal(saved.length, 3);
+  assert.equal(saved[0].url, 'builtin://node');
+  assert.equal(saved[1].name, '我的片库');
+  assert.match(saved[2].name, /保留/);
+  assert.equal(decodeURI(saved[2].url), 'https://example.invalid/选中.json');
+  const {revision} = profile({op:'get',key});
+  await preview(1);
+  await run("document.querySelector('dialog[open] #btnImportCancel').click()");
+  assert.equal(profile({op:'get',key}).revision, revision);
+  // 原文件移除后，首页的配置接口应仍能读取已保存的源。
+  fs.unlinkSync(sample);
+  const url = '/api/ext/config?refresh=1&url=' + encodeURIComponent(saved[1].url);
+  const data = await run(`fetch(${JSON.stringify(url)}).then(r=>r.json())`);
+  assert.equal(data.config?.sites[0]?.name, '示例站', data.error);
+  assert.equal(data.config.sites[0]._extSrc, saved[1].url);
+  settings.destroy();
+  console.log('PASS settings / Chinese JSON filenames / multi-source selection / persisted local source');
+}
 async function run(){
   const ses=session.defaultSession;
   bridge.init({dataRoot:root});
-  await gateway.startServer({dataRoot:root});
+  const profile=local('profile').profile(root);
+  await gateway.startServer({dataRoot:root,profile});
   internal.install(ses);
   const old=new BrowserWindow({show:false});
   ses.protocol.handle('http',()=>new Response('<!doctype html>',{headers:{'Content-Type':'text/html'}}));
@@ -65,6 +120,7 @@ async function run(){
   assert(fs.readFileSync(dest).equals(fs.readFileSync(path.join(project,'renderer','assets','icon-192.png'))));
   console.log('PASS application protocol, engine via named pipe, POST and downloads');
   win.destroy();
+  await testSourceImport(profile);
 }
 app.whenReady().then(run).then(()=>finish(0),e=>{console.error(e);finish(1);});
 function finish(code){

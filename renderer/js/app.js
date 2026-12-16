@@ -5,6 +5,7 @@
  */
 import { $, $$, el, toast, fmtWhen, openModal, closeModal, bindOverlayClose, skeletonGrid } from './ui.js';
 import { safeFetchJson, getSpiderApiUrl, spiderCall } from './spider.js';
+import { bindSourceImport } from './source-import.js';
 import * as store from './store.js';
 import { createShowcase } from './home/showcase.js';
 import { sourceOf, stationId } from './home/discovery.js';
@@ -136,7 +137,7 @@ function renderSourceMenu() {
       onclick: () => { selectSource(i); $('#sourceDrop').classList.remove('open'); }
     },
       el('span', { class: `badge ${badge.cls}` }, badge.label),
-      el('span', { class: 'di-name' }, s.name || s.url),
+      el('span', { class: 'di-name', title: s.name || s.url }, s.name || s.url),
       i === state.activeIdx ? el('span', { class: 'badge acc' }, '使用中') : null,
       el('span', {
         class: 'muted', title: '立即更新该源（绕过缓存）', style: { cursor: 'pointer', padding: '0 5px', display: 'inline-flex' },
@@ -441,19 +442,20 @@ $('#btnAddSource').addEventListener('click', openAddSourceModal);
 $('#btnCloseAddSource').addEventListener('click', () => closeModal($('#addSourceOverlay')));
 bindOverlayClose($('#addSourceOverlay'));
 
-function addSource(name, url) {
-  const sources = store.addSource(name, url);
-  if (!sources) return false;
+function activateAdded(sources, firstIndex) {
   state.sources = sources;
   closeModal($('#addSourceOverlay'));
-  selectSource(sources.length - 1);
+  selectSource(firstIndex);
   store.broadcast('config-changed', {});
-  return true;
+  $('#newSourceName').value = ''; $('#newSourceUrl').value = '';
 }
-$('#btnSaveNewSource').addEventListener('click', () => {
-  const name = $('#newSourceName'), url = $('#newSourceUrl');
-  if (addSource(name.value.trim(), url.value.trim())) { name.value = ''; url.value = ''; }
-});
+function addSource(name, url) {
+  const sources = store.addSource(name, url);
+  if (sources) activateAdded(sources, sources.length - 1);
+}
+bindSourceImport({ urlInput: $('#newSourceUrl'), activate: true, onImport: activateAdded });
+$('#btnSaveNewSource').addEventListener('click', () =>
+  addSource($('#newSourceName').value.trim(), $('#newSourceUrl').value.trim()));
 $('#btnAddCorpus').addEventListener('click', async() => {
   const info = await safeFetchJson('/api/ext/corpus_info', null, 5000).catch(() => null);
   addSource('内置 JS 源库' + (info?.corpusCount ? '（' + info.corpusCount + ' 站）' : ''), 'drpy-corpus://');

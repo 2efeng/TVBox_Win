@@ -19,6 +19,7 @@ body { background: var(--bg-1); }
   cursor: default;
 }
 .stage.hide-cursor { cursor: none; }
+.stage.hide-cursor .ctrls { cursor: default; }
 
 .mpv-output {
   position: absolute;
@@ -134,6 +135,12 @@ body { background: var(--bg-1); }
   transition: opacity var(--dur-3), transform var(--dur-3);
 }
 .ctrls.away { opacity: 0; transform: translateY(8px); pointer-events: none; }
+/* 用户选择和片源可用性各自生效。单音轨、预取等状态更新不能覆盖用户的选择。 */
+.control-off, #pgBuffer.control-off + #pgPrefetch,
+.ctrl-row:not(:has(> :not(.grow, .hidden, .control-off))),
+.ctrls:has(> .progress-wrap.control-off):not(:has(.ctrl-row > :not(.grow, .hidden, .control-off))) {
+  display: none !important;
+}
 
 .progress-wrap { position: relative; padding: 6px 0 8px; cursor: pointer; }
 .progress {

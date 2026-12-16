@@ -12,6 +12,7 @@ import { createExternalAudio } from './player/external-audio.js';
 import { createSubtitles } from './player/subtitles.js';
 import { initPlaylist, preferLinesByLogin, warmPanLogin } from './player/playlist.js';
 import { createTrackProbe } from './player/track-probe.js';
+import { initControlBar } from './player/control-bar.js';
 
 import { createPlaybackMonitor, createKeySeek, launchOffset, isPanProxy } from './player/playback-monitor.js';
 import { readPayload } from './player-context.js';
@@ -147,15 +148,6 @@ function rememberPlay(key, data) {
   const at = Date.now();
   S.playCache.set(key, { at, deadline: linkDeadline(data.url, at), data });
   while (S.playCache.size > 8) S.playCache.delete(S.playCache.keys().next().value);
-}
-
-let osdTimer = 0;
-function showOsd(text) {
-  const osd = $('#osd');
-  osd.textContent = text;
-  osd.classList.remove('hidden');
-  clearTimeout(osdTimer);
-  osdTimer = setTimeout(() => osd.classList.add('hidden'), 1400);
 }
 
 // 舞台正中提示（续播等强场景）：toast 锚在窗口底部（压在控制条上，
@@ -845,7 +837,9 @@ function cycleAudioTrack() {
 
 // ===================== 菜单 =====================
 function closeMenus() {
-  $$('.ctx-menu').forEach(m => m.classList.add('hidden'));
+  const open = $$('.ctx-menu:not(.hidden)');
+  open.forEach(m => m.classList.add('hidden'));
+  if (open.length) pokeUI();
 }
 document.addEventListener('mousedown', (e) => {
   if (!e.target.closest('.ctx-menu') && !e.target.closest('.cbtn')) closeMenus();
@@ -1004,6 +998,7 @@ function endDrag(commit,e) {
     updateProgressUI();
   }
   dragRatio = -1;
+  pokeUI();
 }
 progressWrap.addEventListener('pointerup', e => endDrag(true,e));
 progressWrap.addEventListener('pointercancel', e => endDrag(false,e));
@@ -1236,22 +1231,7 @@ document.addEventListener('fullscreenchange', () => {
 video.addEventListener('click', () => togglePlay());
 video.addEventListener('dblclick', toggleFullscreen);
 
-// 控制条自动隐藏
-let hideTimer = 0;
-function pokeUI() {
-  $('#ctrls').classList.remove('away');
-  stage.classList.remove('hide-cursor');
-  clearTimeout(hideTimer);
-  hideTimer = setTimeout(() => {
-    if (!video.paused && !dragging && $$('.ctx-menu:not(.hidden)').length === 0) {
-      $('#ctrls').classList.add('away');
-      stage.classList.add('hide-cursor');
-    }
-  }, 2800);
-}
-stage.addEventListener('mousemove', pokeUI);
-stage.addEventListener('mousedown', pokeUI);
-pokeUI();
+const { pokeUI, showOsd } = initControlBar({ stage, video, isDragging: () => dragging, cancelDrag: () => endDrag(false) });
 
 // ===================== 快捷键 =====================
 window.addEventListener('keydown', (e) => {
@@ -1281,6 +1261,7 @@ window.addEventListener('keydown', (e) => {
     case 'p': case 'P': prevEpisode(); break;
     case 'f': case 'F': toggleFullscreen(); break;
     case 'a': case 'A': if (S.audioTracks.length >= 2) cycleAudioTrack(); break;
+    case 'c': case 'C': $('#btnSub').click(); break;
     case 'm': case 'M': setVolume(video.muted || video.volume === 0 ? lastVolume : 0); break;
     case 's': case 'S': takeScreenshot(); break;
     case 'r': case 'R': rotate(); break;

@@ -503,6 +503,27 @@ button { font-family: inherit; }
   display: flex; justify-content: flex-end; gap: 10px;
 }
 
+/* 首页与设置中心共用的订阅导入预览 */
+.source-import {
+  padding: 0;
+  color: var(--text-1);
+  width: min(560px, calc(100vw - 48px));
+  font-size: 13px;
+}
+.source-import:not([open]) { display: none; }
+.source-import::backdrop { background: rgb(10 9 7 / 60%); }
+.source-import .modal-body { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.source-import label, .source-import input { cursor: pointer; }
+.source-import input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
+.source-import .muted { font-size: 12px; }
+.source-import-list { min-width: 0; }
+.source-import-list label { padding: 9px 0; border-top: 1px solid var(--line); }
+.source-import-list label:hover { background: var(--bg-3); }
+.source-import-list .ellipsis { display: block; }
+.source-import-list .muted { margin-top: 3px; }
+.source-import-warnings { color: var(--warn); white-space: pre-line; max-height: 84px; overflow-y: auto; }
+.source-import-warnings:empty { display: none; }
+
 /* ===================== Toast ===================== */
 #toastHost {
   position: fixed;

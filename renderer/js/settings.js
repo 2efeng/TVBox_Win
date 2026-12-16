@@ -1,6 +1,7 @@
 // 设置中心入口：页签、应用开关、订阅与服务状态。各业务页签独立绑定控件。
 import { $, $$, el, toast, fmtWhen } from './ui.js';
 import * as store from './store.js';
+import { bindSourceImport, sourceDescription } from './source-import.js';
 import { initPreferences } from './settings/preferences.js';
 import { initAppearanceSync } from './appearance.js';
 import { api } from './settings/api.js';
@@ -17,6 +18,7 @@ function gotoTab(tab) {
   if (tab === 'pan') refreshPans();
   if (tab === 'sites') { refreshSites(); refreshSettingsRows(); refreshEmby(); }
   if (tab === 'app') { renderAppSrcList(); refreshStatus(); initAppSwitches(); }
+  if (tab === 'controls') $('#sMain').scrollTop = 0;
   if (tab === 'data') refreshWebdav();
   if (tab === 'about') renderAbout();
 }
@@ -41,9 +43,10 @@ function renderAppSrcList() {
   }
   const active = store.getActiveSourceIdx();
   sources.forEach((s, i) => {
+    const description = `${s.name || ''} · ${sourceDescription(s)}`;
     host.append(el('div', { class: 'src-row' },
       el('span', { class: 'badge acc' }, store.sourceTypeBadge(s.url).label),
-      el('span', { class: 'grow ellipsis' }, `${s.name || ''} · ${s.url}`),
+      el('span', { class: 'grow ellipsis', title: description }, description),
       s.lastUpdated ? el('span', { class: 'muted', style: { fontSize: '11px', flex: '0 0 auto' }, title: '上次更新时间' }, `更新于 ${fmtWhen(s.lastUpdated)}`) : el('span', { class: 'muted', style: { fontSize: '11px', flex: '0 0 auto' } }, '未更新过'),
       active === i ? el('span', { class: 'badge ok' }, '使用中') : el('button', { class: 'btn sm', onclick: () => { if (!store.setActiveSourceIdx(i)) return; store.setActiveSiteKey(''); store.broadcast('config-changed', {}); renderAppSrcList(); toast('已设为使用中（主界面将生效）', 'ok'); } }, '启用'),
       el('button', { class: 'btn sm', title: '强制刷新该源（绕过缓存）', onclick: () => {
@@ -58,13 +61,20 @@ function renderAppSrcList() {
     ));
   });
 }
+function sourcesAdded() {
+  store.broadcast('config-changed', {});
+  $('#appSrcName').value = ''; $('#appSrcUrl').value = '';
+  renderAppSrcList();
+}
+bindSourceImport({ urlInput: $('#appSrcUrl'), onImport: sourcesAdded });
+store.onBroadcast(({ type }) => {
+  if (type === 'config-changed' && $('#tab-app').classList.contains('active')) renderAppSrcList();
+});
 $('#btnAppSrcAdd').addEventListener('click', () => {
   const name = $('#appSrcName').value.trim();
   const url = $('#appSrcUrl').value.trim();
   if (!store.addSource(name, url)) return;
-  store.broadcast('config-changed', {});
-  $('#appSrcName').value = ''; $('#appSrcUrl').value = '';
-  renderAppSrcList();
+  sourcesAdded();
   toast('已添加', 'ok');
 });
 
