@@ -38,6 +38,8 @@
 .s-main { flex: 1; overflow-y: auto; padding: 18px 22px 40px; }
 .s-page { display: none; }
 .s-page.active { display: block; animation: viewIn 0.2s ease; }
+.btn.loading { position: relative; color: transparent; }
+.switch[aria-busy="true"], .prio-btn:disabled { opacity: .55; cursor: wait; }
 
 .card {
   background: var(--bg-2);

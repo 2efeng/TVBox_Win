@@ -4,7 +4,8 @@ import { I } from '../icons.js';
 const arrow = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg>';
 const num = i => String(i).padStart(2, '0');
 const icon = svg => el('span', { class: 'feature-icon', 'aria-hidden': 'true', html: svg });
-const clean = value => String(value || '').replace(/<[^>]*>|&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim();
+// 仅裁剪焦点位文案，保留原始条目供详情与播放使用。
+export const clean = value => String(value ?? '').slice(0, 2000).replace(/<[^<>]*>|&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim();
 function cover(url) {
   const img = el('img', { alt: '', decoding: 'async' });
   attachImgFade(img);

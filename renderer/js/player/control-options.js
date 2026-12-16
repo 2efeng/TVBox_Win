@@ -6,7 +6,8 @@ export const barControls = [
   ['btnShot', '截图', 'S'], ['btnRotate', '旋转', 'R'], ['btnWebFs', '网页全屏', 'W'], ['btnFs', '全屏', 'F']
 ];
 export const titleControls = [
-  ['btnPin', '置顶'], ['btnInfo', '播放信息', 'Q'], ['btnPanel', '剧集', 'E'], ['btnControls', '播放控制']
+  ['btnPin', '置顶'], ['btnInfo', '播放信息', 'Q'], ['btnSkipSegments', '片头片尾'],
+  ['btnPanel', '剧集', 'E'], ['btnControls', '播放控制']
 ];
 const ids = [...barControls, ...titleControls].map(([id]) => id);
 

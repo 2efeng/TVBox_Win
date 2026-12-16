@@ -20,6 +20,7 @@ const events = [];
 const phases = { initCount: 0, resolves: 0, searches: 0, translations: 0 };
 let inPlayer = false;
 const sites=['a','b'].map(key=>({key,name:key,api:'/spider/'+key}));
+let configuredSites = sites, siteWrites = 0;
 const listen=async s=>{s.listen(0,'127.0.0.1');await once(s,'listening');return s.address().port;};
 const transport=require(path.join(project,'lib/transport'));
 const engineStub=http.createServer((req,res)=>stub.emit('request',req,res));
@@ -55,7 +56,15 @@ const stub=http.createServer(async(req,res)=>{
     phases.translations++;
     return res.end(JSON.stringify([[['手动翻译']]]));
   }
-  if (url==='/config') out={sites};
+  if (url==='/config') out={sites:configuredSites.filter(site=>site.enable!==false)};
+  if (url==='/website/api/sites') {
+    if (req.method==='PUT') {
+      siteWrites++;
+      configuredSites=JSON.parse(Buffer.concat(body).toString()).list;
+    }
+    if (req.method==='DELETE') configuredSites=sites;
+    out={code:0,data:configuredSites};
+  }
   if (url==='/health') out={ok:true};
   if (url.endsWith('/home')) out={list:[{vod_id:'1',vod_name:'Demo',vod_pic:'/assets/icon-192.png'},{vod_id:'2',vod_name:'Other',vod_pic:'/assets/icon-256.png'}]};
   if (url.endsWith('/search')) {
@@ -130,6 +139,89 @@ async function until(win,code) {
   for(let i=0;i<80;i++) { if(await run(win,code)) return;await delay(100); }
   console.error(await run(win,"document.body.innerText.slice(-400)"));
   throw Error('页面未达到预期状态 '+code);
+}
+
+async function checkSkipSegments(base, profile) {
+  const win = windowForTest();
+  const key = 'tvboxw_settings';
+  const settings = profile({ op: 'get', key });
+  const storedSkips = () => Object.values(profile({ op: 'get', key: 'tvboxw_skips' }).value || {});
+  const eps = [{ name: '01', id: 'skip1' }, { name: '02', id: 'skip2' }];
+  const work = { sourceId: 'source-a', siteKey: 'a', vodId: 'skip-show' };
+  const playing = 'video.readyState>=3 && !video.paused && !video.seeking && video.currentTime>0';
+  const afterIntro = 'video.currentTime>=18 && video.currentTime<24';
+  let page = 0;
+  // 直接传选集，每次明确从第 1 集开始，避免把上一次的历史续播误认为跳过了片头。
+  async function open(changes = {}, episodes = eps) {
+    const args = { ...work, ...changes, openedAt: Date.now(), vod: { vod_name: '同名剧集' },
+      ep: episodes[0], lines: [{ name: '原画', eps: episodes }], playUrl: '/api/spider/' + (changes.siteKey || work.siteKey) + '/play' };
+    const hash = new URLSearchParams({ p: Buffer.from(JSON.stringify(args)).toString('base64') });
+    await win.loadURL(base + '/player.html?v=skip' + (++page) + '#' + hash);
+    await until(win, playing);
+  }
+  const readDialog = () => run(win, 'btnSkipSegments.click(); [skipDialog.open, +skipIntro.value, +skipOutro.value]');
+  const save = (intro, outro) => run(win, `(() => {
+    skipIntro.value=${intro}; skipOutro.value=${outro};
+    for (const input of [skipIntro, skipOutro]) input.dispatchEvent(new Event('input', {bubbles:true}));
+    saveSkipSegments.click();
+    return skipDialog.open;
+  })()`);
+  try {
+    assert(profile({ op: 'put', key, revision: settings.revision,
+      value: { ...settings.value, skipIntro: 45, skipOutro: 50, autoNext: true, nextDelay: 0 } }).ok);
+    await open();
+    assert(await run(win, 'video.currentTime<5 && btnSkipSegments.offsetWidth>0'));
+    assert.deepEqual(await readDialog(), [true, 0, 0]);
+    // 本地 WAV 时长 180 秒。不能把整集跳过，拒绝后可以直接在弹窗里纠正。
+    assert(await save(100, 80));
+    assert.deepEqual(storedSkips(), []);
+    await save(18, 24);
+    await until(win, '!skipDialog.open && !video.seeking && ' + afterIntro);
+    assert.deepEqual(storedSkips(), [{ skipIntro: 18, skipOutro: 24 }]);
+    // 不派发模拟 ended 事件。真实定位到离结尾还有 12 秒，等待播放器跳尾并在下一集跳片头。
+    await run(win, 'video.currentTime=video.duration-12; video.play()');
+    await until(win, "document.querySelector('.ep-chip.playing')?.textContent==='02' && " + playing + ' && ' + afterIntro);
+    const history = profile({ op: 'get', key: 'tvbox_play_history' }).value.find(row => row.vodId === work.vodId);
+    const completed = history.episodes.find(row => row.epId === eps[0].id);
+    assert(completed.duration > 0 && completed.currentTime === completed.duration);
+    for (const other of [{ vodId: 'another-show' }, { siteKey: 'b' }, { sourceId: 'source-b' }]) {
+      await open(other);
+      assert(await run(win, 'video.currentTime<5'), JSON.stringify(other));
+      assert.deepEqual(await readDialog(), [true, 0, 0], JSON.stringify(other));
+      await run(win, 'cancelSkipSegments.click()');
+    }
+    await open({ live: true });
+    assert(await run(win, 'video.currentTime<5 && !btnSkipSegments.offsetWidth'));
+    await open({ startSeek: 61 });
+    assert(await run(win, 'video.currentTime>=60 && video.currentTime<67'));
+    assert(await run(win, `(() => {
+      video.pause();
+      btnSkipSegments.click();
+      useSkipIntro.click(); useSkipOutro.click();
+      const matched = +skipIntro.value===Math.round(video.currentTime) &&
+        +skipOutro.value===Math.round(video.duration-video.currentTime);
+      cancelSkipSegments.click();
+      return matched && !skipDialog.open;
+    })()`));
+    // 同一作品仅提供一集时也要恢复跳过设置。
+    await open({}, eps.slice(0, 1));
+    await until(win, afterIntro);
+    await run(win, 'video.currentTime=video.duration-12');
+    await until(win, "video.paused && !endedOverlay.classList.contains('hidden')");
+    await run(win, 'btnReplay.click()');
+    await until(win, playing + ' && ' + afterIntro);
+    assert.deepEqual(await readDialog(), [true, 18, 24]);
+    await run(win, 'resetSkipSegments.click()');
+    await until(win, '!skipDialog.open');
+    assert.deepEqual(storedSkips(), []);
+    await open();
+    assert(await run(win, 'video.currentTime<5'));
+    assert.deepEqual(await readDialog(), [true, 0, 0]);
+    console.log('PASS intro / automatic outro and next episode / per-work isolation / persistence and reset');
+  } finally {
+    win.destroy();
+    assert(profile({ op: 'put', key, revision: profile({ op: 'get', key }).revision, value: settings.value }).ok);
+  }
 }
 const timer=setTimeout(()=>app.exit(1),35000);
 app.whenReady().then(async()=>{
@@ -228,6 +320,7 @@ app.whenReady().then(async()=>{
   const settings=windowForTest();
   await settings.loadURL(base+'/settings#tab=app');
   await until(settings,"!!document.querySelector('#opt-seekStep')");
+  assert.equal(await run(settings,"document.querySelector('#opt-skipIntro,#opt-skipOutro')===null"),true);
   assert.equal(await run(settings,"document.querySelector('#opt-baiduSeek').value"),'fast');
   for(const [key,options] of [['videoDecoder',['auto','d3d11va','software']],
      ['mpvCacheMiB',[0,128,256,512]],['dragPrefetch',[true,false]]]) {
@@ -284,8 +377,48 @@ app.whenReady().then(async()=>{
   settings.webContents.send('app:update-state', { status: 'unsupported' });
   await run(settings, "document.querySelector('[data-tab=app]').click()");
   console.log('PASS compact About / version / GitHub links / copy / updater controls');
+  await run(settings, "window.confirm=()=>true; __gotoTab('sites')");
+  await until(settings, "siteList.children.length===2 && !btnSitesSave.disabled");
+  // 启停、排序跨页签保留。保存发出后立即再改一项，先前的成功回包不应清掉新草稿。
+  assert(await run(settings,`(() => {
+    siteList.querySelector('input').click();
+    siteList.querySelector('.prio-btns button:last-child').click();
+    __gotoTab('app'); __gotoTab('sites');
+    if (siteList.querySelector('.s-name').textContent !== 'b' || siteList.lastChild.querySelector('input').checked) return false;
+    btnSitesSave.click(); btnSitesSave.click();
+    siteList.lastChild.querySelector('input').click();
+    return btnSitesSave.disabled && btnSitesReset.disabled && btnSitesSave.ariaBusy==='true';
+  })()`));
+  await until(settings, "!btnSitesSave.disabled && sitesCount.textContent.includes('未保存')");
+  await until(main, "siteLabel.textContent==='b' && siteMenu.children.length===1");
+  assert.equal(siteWrites,1);
+  await run(settings, "btnSitesReset.click()");
+  await until(settings, "!btnSitesReset.disabled && !sitesCount.textContent.includes('未保存')");
+  await until(main, "siteMenu.children.length===2");
+  await run(settings, "__gotoTab('app')");
+  console.log('PASS site drafts / save lock / newer edits / live builtin updates');
   await run(settings,"document.querySelector('#appSrcName').value='临时站点';document.querySelector('#appSrcUrl').value='drpy-corpus://';document.querySelector('#btnAppSrcAdd').click()");
   await until(main,"document.querySelector('#sourceMenu').textContent.includes('临时站点')");
+  // 于旧首页请求和新源配置之间插入跨窗切换，强制旧请求在站点置空时返回。
+  await run(main,`(() => {
+    navHome.click();
+    const original=window.fetch;
+    window.fetch=(url,opts) => {
+      if (url.endsWith('/home')) return new Promise(resolve=>window.finishHome=()=>resolve(Response.json({list:[{vod_id:'old',vod_name:'旧站点'}]})));
+      if (url.startsWith('/api/ext/config?')) return new Promise(resolve=>window.finishSource=()=>{
+        window.fetch=original;
+        resolve(Response.json({sites:[]}));
+      });
+      return original(url,opts);
+    };
+    btnRefresh.click();
+  })()`);
+  await until(main, "!!window.finishHome");
+  await run(settings, "srcListHost.lastChild.querySelector('button').click()");
+  await until(main, "!!window.finishSource && siteBtn.disabled");
+  await run(main, "finishHome(); new Promise(resolve=>setTimeout(resolve,0))");
+  assert(await run(main, "!homeGridHost.querySelector('.vname') && !!homeNotice.querySelector('[data-kind=src-loading]')"));
+  await run(main, "finishSource()");
   await run(settings,"window.confirm=()=>true;document.querySelectorAll('#srcListHost .danger')[1].click()");
   await until(main,"!document.querySelector('#sourceMenu').textContent.includes('临时站点')");
   assert.equal(profile({op:'get',key:'tvbox_user_sources'}).value.length,1);
@@ -371,6 +504,16 @@ app.whenReady().then(async()=>{
   assert.equal(profile({op:'get',key:'tvboxw_settings'}).value.seekStep,15);
   assert.equal(profile({op:'get',key:'tvboxw_settings'}).value.playerControls.mode,'auto');
   console.log('PASS live control visibility / timers / pause / menus / reset');
+  const prefs=()=>profile({op:'get',key:'tvboxw_settings'});
+  const beforeVolume=prefs().revision;
+  assert.equal(await run(player,`(() => {
+    for(const v of [30,44,62,0]) {volSlider.value=v; volSlider.dispatchEvent(new Event('input'));}
+    return video.muted && video.volume===0;
+  })()`),true);
+  assert.equal(prefs().revision,beforeVolume);
+  await until(player,"window.tvboxNative.profile({op:'get',key:'tvboxw_settings'}).value.volume===0.62");
+  assert.equal(prefs().revision,beforeVolume+1);
+  assert.equal(prefs().value.muted,true);
   await run(player,"document.querySelector('#btnInfo').click();document.querySelector('.sm-fav').click()");
   await until(player,"document.querySelectorAll('.info-rows strong').length>5");
   assert.equal(profile({op:'get',key:'tvboxw_favorites'}).value[0].vodId,'v');
@@ -518,12 +661,18 @@ app.whenReady().then(async()=>{
   assert.equal(await run(player, "getComputedStyle(document.querySelector('#pgsCanvas')).pointerEvents"), 'none');
   phases.pgsCase = false;
   console.log('PASS PGS canvas follows video directly and preserves controls');
+  await run(player,"volSlider.value=37;volSlider.dispatchEvent(new Event('input'))");
   const closed = once(player, 'closed');
   player.close();
   await closed;
+  assert.equal(prefs().value.volume,0.37);
+  assert.equal(prefs().value.muted,false);
+  console.log('PASS immediate volume change / debounced preference / close flush');
   await delay(100);
   assert(events.some(e => e.session === recovered.session && e.event === 'play_end' && e.kind === 'close'));
   console.log('PASS login failure skips retry / same episode fallback / window close diagnostics');
+  phases.rejectLogin = false;
+  await checkSkipSegments(base, profile);
   if (process.env.TVBOX_TEST_NATIVE) {
     const settings = profile({op:'get',key:'tvboxw_settings'});
     const engine = playerEngine=>profile({op:'put',key:'tvboxw_settings',revision:profile({op:'get',key:'tvboxw_settings'}).revision,value:{...settings.value,playerEngine,muted:true}});

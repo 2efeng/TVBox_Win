@@ -1,0 +1,21 @@
+name: Windows tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run check:engine
+      - run: npm run build:native
+      - name: Prepare NSIS for installer tests
+        run: |
+          node -e "require('app-builder-lib/out/toolsets/windows').getMakeNsisPath().then(({path}) => require('node:fs').appendFileSync(process.env.GITHUB_ENV, 'MAKENSIS=' + path + '\n'))"
+      - run: npm test

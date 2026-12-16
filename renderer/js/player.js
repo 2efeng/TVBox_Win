@@ -13,6 +13,8 @@ import { createSubtitles } from './player/subtitles.js';
 import { initPlaylist, preferLinesByLogin, warmPanLogin } from './player/playlist.js';
 import { createTrackProbe } from './player/track-probe.js';
 import { initControlBar } from './player/control-bar.js';
+import { initSkipDialog } from './player/skip-dialog.js';
+import { skipResourceKey, skipTimes, fitsVideo } from './player/skip-segments.js';
 
 import { createPlaybackMonitor, createKeySeek, launchOffset, isPanProxy } from './player/playback-monitor.js';
 import { readPayload } from './player-context.js';
@@ -46,7 +48,7 @@ const S = {
   epIndex: payload && payload.epIndex || 0,
   siteKey: payload && payload.siteKey || '',
   siteName: payload && payload.siteName || '',
-  vodId: payload && (payload.vodId || (payload.vod && payload.vod.vod_id)) || '',
+  vodId: payload?.vodId ?? payload?.vod?.vod_id ?? '',
   vod: payload && payload.vod || {},
   startSeek: payload && payload.startSeek || 0,
   resumeNote: null,           // 待起播后展示的续播提示（doSelect 时作废）
@@ -75,6 +77,39 @@ const S = {
 };
 
 const work = { siteKey: S.siteKey, vodId: S.vodId, sourceId: payload?.sourceId || '' };
+const skipButton = $('#btnSkipSegments');
+skipButton.disabled = true;
+let skipKey = null, segments = skipTimes(), skipAvailable = false;
+function refreshSegments() {
+  skipAvailable = !!skipKey && !payload.live && S.siteKey !== '__lives__' && currentLine()?.name !== '直播';
+  segments = skipTimes(skipAvailable ? store.getSkipTimes(skipKey) : null);
+  const { skipIntro, skipOutro } = segments;
+  skipButton.classList.toggle('hidden', !skipAvailable);
+  skipButton.classList.toggle('active', !!(skipIntro || skipOutro));
+  skipButton.title = skipIntro || skipOutro
+    ? '本片设置 · 片头 ' + skipIntro + ' 秒 · 片尾 ' + skipOutro + ' 秒'
+    : '设置本片的片头片尾跳过时间';
+}
+function canSkip() {
+  return skipAvailable && fitsVideo(segments, video.duration);
+}
+initSkipDialog({
+  video,
+  title: () => S.vod.vod_name || payload?.vodName,
+  read: () => segments,
+  save(times) {
+    if (!skipAvailable || !store.saveSkipTimes(skipKey, times)) return false;
+    refreshSegments();
+    store.broadcast('skip-times-changed', { key: skipKey });
+    if (S.canplayed && !video.seeking && !S.skippedEnd && canSkip() && video.currentTime < segments.skipIntro) {
+      try { video.currentTime = segments.skipIntro; } catch {}
+    }
+    return true;
+  }
+});
+store.onBroadcast(({ type, data }) => {
+  if (type === 'skip-times-changed' && data?.key === skipKey) refreshSegments();
+});
 const instanceId = crypto.randomUUID();
 function rememberTrack(patch) {
   const key = workHash(work);
@@ -255,7 +290,10 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
   S.audioTracks = []; S.embeddedSubs = []; S.mediaContainer = '';
   subtitles.reset();
   $('#btnAudio').classList.add('hidden');
-  if (!fromStart && !startSeek && currentLine()?.eps.length > 1) startSeek = Math.max(0, Number(S.options.skipIntro) || 0);
+  skipButton.disabled = true;
+  if ($('#skipDialog').open) $('#skipDialog').close();
+  refreshSegments();
+  S.introPending = !fromStart;
   S.skippedEnd = false;
   ExtAudio.stop();   // 换流/换集/换线：旧流的外置音频立即停
   prebuffer.stop();   // 换流/换集/换线：旧流的暂停预取立即停（已囤缓存保留，回看仍可命中）
@@ -376,8 +414,18 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, media, recovery) {
     clearTimeout(S.watchdog);
     clearTimeout(S.slowHintTimer);
     showLoad(false);
-    if (startSeek > 0 && isFinite(video.duration)) {
-      try { video.currentTime = Math.min(startSeek, Math.max(0, video.duration - 5)); } catch (e) {}
+    skipButton.disabled = false;
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      const skipOpening = S.introPending && canSkip() && startSeek < segments.skipIntro;
+      S.introPending = false;
+      if (skipOpening) {
+        startSeek = segments.skipIntro;
+        S.resumeNote = null;
+      }
+      if (startSeek > 0) {
+        const target = skipOpening ? startSeek : Math.min(startSeek, Math.max(0, video.duration - 5));
+        try { video.currentTime = target; } catch {}
+      }
     } else if (startSeek > 0) {
       video.addEventListener('loadedmetadata', () => {
         try { video.currentTime = Math.min(startSeek, Math.max(0, (video.duration || 1e9) - 5)); } catch (e) {}
@@ -896,7 +944,7 @@ $('#btnStartPlay').addEventListener('click', () => { video.play().catch(() => {}
 $('#btnReplay').addEventListener('click', () => {
   $('#endedOverlay').classList.add('hidden');
   clearInterval(episodeTimer); S.skippedEnd = false;
-  video.currentTime = 0;
+  video.currentTime = canSkip() ? segments.skipIntro : 0;
   video.play().catch(() => {});
 });
 $('#btnNextEp').addEventListener('click', () => nextEpisode(true));
@@ -1062,8 +1110,9 @@ video.addEventListener('seeked', () => {
 });
 
 function saveProgress() {
-  if (!S.siteKey || !S.vodId || !S.canplayed || video.seeking || S.remuxPending || pendingAudioSwitch) return;
-  store.updateHistoryProgress(S.progress, video.currentTime, video.duration);
+  if (!S.siteKey || S.vodId === '' || !S.canplayed || video.seeking || S.remuxPending || pendingAudioSwitch) return;
+  // 自动跳尾也算看完。切集与关窗会再次保存，不能把完成状态退回到片尾开始处。
+  store.updateHistoryProgress(S.progress, S.skippedEnd ? video.duration : video.currentTime, video.duration);
 }
 
 let episodeTimer;
@@ -1095,17 +1144,28 @@ $('#cancelNext').onclick = () => {
   $('#cancelNext').classList.add('hidden');
   $('#btnNextEp').textContent = '继续播放';
 };
-video.addEventListener('ended', onEpisodeEnd);
+video.addEventListener('ended', () => {
+  if (S.canplayed && !S.skippedEnd) onEpisodeEnd();
+});
 video.addEventListener('timeupdate', () => {
-  if (!S.canplayed || video.paused || video.seeking || !isFinite(video.duration) || currentLine()?.eps.length < 2) return;
-  const skip = Number(S.options.skipOutro);
-  if (skip > 0 && video.duration > skip + Number(S.options.skipIntro) + 10 && video.duration - video.currentTime < skip && !S.skippedEnd) {
+  if (!S.canplayed || video.paused || video.seeking || dragging || S.remuxPending || pendingAudioSwitch ||
+      !Number.isFinite(video.duration) || video.duration <= 0 || S.skippedEnd) return;
+  // 有些点播流在起播后才报告时长。只在首次就绪时跳片头，手动回拖仍可看片头。
+  if (S.introPending) {
+    S.introPending = false;
+    if (canSkip() && video.currentTime < segments.skipIntro) {
+      try { video.currentTime = segments.skipIntro; } catch {}
+      return;
+    }
+  }
+  if (segments.skipOutro && canSkip() && video.duration - video.currentTime <= segments.skipOutro) {
     S.skippedEnd = true;
     video.pause();
     onEpisodeEnd();
   }
 });
 window.addEventListener('pagehide', () => {
+  flushVolume();
   saveProgress();
   if (S.progress) store.broadcast('history-updated', {});
   monitor.summary('close');
@@ -1128,10 +1188,31 @@ window.addEventListener('pagehide', () => {
 // 音量
 const volSlider = $('#volSlider');
 let lastVolume = Number(store.getSettings().volume) || 0.9;
+let pendingVolume = null, volumeTimer = 0;
+function flushVolume() {
+  clearTimeout(volumeTimer);
+  if (!pendingVolume) return;
+  const { volume, muted, at } = pendingVolume;
+  if (store.saveSettings({ volume, muted })) {
+    pendingVolume = null;
+    store.broadcast('volume-saved', { at });
+  }
+}
+// 后开的窗口可能先关窗补存。只取消旧的待写值，不改变本窗口正在播放的音量。
+store.onBroadcast(({ type, data }) => {
+  if (type === 'volume-saved' && pendingVolume && data.at > pendingVolume.at) {
+    clearTimeout(volumeTimer);
+    pendingVolume = null;
+  }
+});
 function setVolume(v, save = true) {
   v = Math.min(1, Math.max(0, v));
   if (v > 0) lastVolume = v;
-  if (save) store.saveSettings({ volume: lastVolume, muted: v === 0 });
+  if (save) {
+    pendingVolume = { volume: lastVolume, muted: v === 0, at: performance.timeOrigin + performance.now() };
+    clearTimeout(volumeTimer);
+    volumeTimer = setTimeout(flushVolume, 500);
+  }
   video.volume = v;
   video.muted = v === 0;
   volSlider.value = Math.round(v * 100);
@@ -1235,6 +1316,7 @@ const { pokeUI, showOsd } = initControlBar({ stage, video, isDragging: () => dra
 
 // ===================== 快捷键 =====================
 window.addEventListener('keydown', (e) => {
+  if ($('#skipDialog').open) return;
   const tag = document.activeElement && document.activeElement.tagName;
   if (/input|textarea/i.test(tag || '')) return;
   // 带 Ctrl/Alt/Meta 的组合键不抢：Ctrl+C 复制、Ctrl+S 保存等系统习惯
@@ -1396,6 +1478,8 @@ async function bootstrap() { window.__bootDone = true;
   if (payload.initUrl) safeFetchJson(payload.initUrl, {}, 15000).catch(() => {});
   applyRate();
   setVolume(store.getSettings().muted ? 0 : lastVolume, false);
+  // 生成设置键失败时仍应正常起播，避免把无标识资源的偏好写到共享键。
+  try { skipKey = await skipResourceKey(work, payload.playUrl); } catch {}
 
   if (payload.mode === 'detail') {
     const detailStarted = performance.now();

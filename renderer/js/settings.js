@@ -4,7 +4,7 @@ import * as store from './store.js';
 import { bindSourceImport, sourceDescription } from './source-import.js';
 import { initPreferences } from './settings/preferences.js';
 import { initAppearanceSync } from './appearance.js';
-import { api } from './settings/api.js';
+import { api, busyAction } from './settings/api.js';
 import { refreshPans } from './settings/accounts.js';
 import { refreshSites, refreshSettingsRows, refreshEmby } from './settings/sites.js';
 import { refreshWebdav } from './settings/backup.js';
@@ -97,7 +97,7 @@ function initAppSwitches() {
   }
   $('#selPrebufferMin').value = String(settings.pausePrebufferMinutes || 3);
 }
-$('#swAutostart').addEventListener('click', async (e) => {
+$('#swAutostart').addEventListener('click', busyAction(async (e) => {
   const control = e.currentTarget;
   const on = !control.classList.contains('on');
   if (window.tvboxNative) {
@@ -113,7 +113,7 @@ $('#swAutostart').addEventListener('click', async (e) => {
   } else {
     e.currentTarget.classList.toggle('on', on);
   }
-});
+}));
 $('#swCloseTray').addEventListener('click', (e) => {
   const on = !e.currentTarget.classList.contains('on');
   e.currentTarget.classList.toggle('on', on);
@@ -162,7 +162,7 @@ async function refreshStatus() {
     host.textContent = `状态获取失败：${e.message}`;
   }
 }
-$('#btnRefreshStatus').addEventListener('click', refreshStatus);
+$('#btnRefreshStatus').addEventListener('click', busyAction(refreshStatus));
 
 // ---------- 日志查看器 / 数据目录 ----------
 let logAutoTimer = 0;
@@ -182,7 +182,7 @@ async function refreshEngineLog() {
     view.textContent = '读取失败：' + e.message;
   }
 }
-$('#btnRefreshLog').addEventListener('click', refreshEngineLog);
+$('#btnRefreshLog').addEventListener('click', busyAction(refreshEngineLog));
 $('#selLogFile').addEventListener('change', refreshEngineLog);
 $('#ckLogAuto').addEventListener('change', (e) => {
   clearInterval(logAutoTimer);

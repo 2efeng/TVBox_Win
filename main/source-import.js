@@ -156,4 +156,4 @@ function initSourceImport({ ipcMain, choose = pickJson }) {
   });
 }
 
-module.exports = { initSourceImport, previewSources, readLocalConfig };
+module.exports = { initSourceImport, previewSources, readLocalConfig, localId };

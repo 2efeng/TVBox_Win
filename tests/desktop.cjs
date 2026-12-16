@@ -25,6 +25,54 @@ net.Server.prototype.listen=function(address,...args){
   assert(address.startsWith('\\\\.\\pipe\\'));
   return listen.call(this,address,...args);
 };
+// 整个引擎和窗口都使用临时目录，只保存虚构的 WebDAV 配置，不发送测试连接。
+async function testBackup(run, profile) {
+  local('backup-import').initBackupImport({ ipcMain, root, profile });
+  const until = async predicate => {
+    for (let i = 0; i < 120; i++) {
+      if (await run(predicate)) return;
+      await delay(40);
+    }
+    throw Error('设置页等待超时 ' + predicate);
+  };
+  const read = "fetch('/website/api/db/json').then(r => r.json()).then(r => r.data)";
+  const save = "document.querySelector('#btnWdSave')";
+  await run("window.__gotoTab('data')");
+  await until("document.querySelector('#wdPass').placeholder === '密码' && document.querySelector('#wdServer').value === ''");
+  await run(`(async () => {
+    const {refreshWebdav} = await import('./js/settings/backup.js');
+    await refreshWebdav();
+    document.querySelector('#wdServer').value='https://fixture.invalid';
+    document.querySelector('#wdUser').value='sample';
+    document.querySelector('#wdPass').value='fixture-179';
+    ${save}.click();
+  })()`);
+  await until("document.querySelector('#wdPass').placeholder.includes('已保存')");
+  await run("window.__gotoTab('data')");
+  await run(`import('./js/settings/backup.js').then(m => m.refreshWebdav())`);
+  assert.equal(await run("document.querySelector('#wdPass').value"), '');
+  await run(save + '.click()');
+  await until('!' + save + '.disabled');
+  const db = await run(read);
+  assert.equal(db.backup.webdav.pass, 'fixture-179');
+  const rejected = await run("window.tvboxNative.importBackup('config', JSON.stringify({sites:[]}))");
+  assert(rejected.error);
+  const key = 'tvbox_search_history';
+  const pack = { type: 'tvbox-win', version: 1, profile: { [key]: ['迁移测试'] }, engine: db };
+  pack.engine.backup.webdav.user = 'changed';
+  const restore = data => run("window.tvboxNative.importBackup('migration'," + JSON.stringify(JSON.stringify(data)) + ")");
+  const result = await restore(pack);
+  assert(!result.error, result.error);
+  assert.equal((await run(read)).backup.webdav.user, 'changed');
+  assert.deepEqual(profile({ op:'get', key }).value, ['迁移测试']);
+  const snapshot = JSON.parse(fs.readFileSync(path.join(root, result.backup), 'utf8'));
+  assert.equal(snapshot.engine.backup.webdav.user, 'sample');
+  const undo = await restore(snapshot);
+  assert(!undo.error, undo.error);
+  assert.equal((await run(read)).backup.webdav.user, 'sample');
+  assert.equal(profile({ op:'get', key }).value, null);
+  console.log('PASS WebDAV keep password / reject subscription / migrate and restore local + engine data');
+}
 async function testSourceImport(profile) {
   const sample = path.join(root, '我的片库.json');
   const manifest = path.join(root, '影视多仓.json');
@@ -76,6 +124,7 @@ async function testSourceImport(profile) {
   const data = await run(`fetch(${JSON.stringify(url)}).then(r=>r.json())`);
   assert.equal(data.config?.sites[0]?.name, '示例站', data.error);
   assert.equal(data.config.sites[0]._extSrc, saved[1].url);
+  await testBackup(run, profile);
   settings.destroy();
   console.log('PASS settings / Chinese JSON filenames / multi-source selection / persisted local source');
 }

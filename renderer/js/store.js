@@ -8,6 +8,7 @@ const K = {
   SEARCH_HISTORY: 'tvbox_search_history',
   FAVS: 'tvboxw_favorites',
   SETTINGS: 'tvboxw_settings',
+  SKIPS: 'tvboxw_skips',
   HEALTH: 'tvboxw_health', TRACKS: 'tvboxw_tracks', FLAGS: 'tvboxw_appflags',
   RATE: 'tvbox_player_rate',
   APPEARANCE: 'tvboxw_appearance',
@@ -45,6 +46,15 @@ function snapshot(key, fallback) {
   return { value: fallback, revision: entry.revision };
 }
 export function saveTrackPrefs(key, prefs) { return change(K.TRACKS, {}, tracks => ({ ...tracks, [key]: prefs })); }
+export function getSkipTimes(key) { return key ? readJSON(K.SKIPS, {})[key] : undefined; }
+export function saveSkipTimes(key, times) {
+  if (!key) return false;
+  return change(K.SKIPS, {}, entries => {
+    if (times.skipIntro || times.skipOutro) entries[key] = times;
+    else delete entries[key];
+    return entries;
+  });
+}
 export function recordHealth(id, ok, ms, play = false, priority) {
   if (!id) return;
   return change(K.HEALTH, {}, stats => {
@@ -93,20 +103,6 @@ export function exportProfile() {
     if (value != null) data[key] = value;
   }
   return data;
-}
-export function importProfile(data) {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('用户数据无效');
-  const keys = Object.values(K).filter(k => k !== K.SRC_CACHE && Object.hasOwn(data, k));
-  const before = exportProfile();
-  const done = [];
-  for (const key of keys) {
-    if (!writeJSON(key, data[key])) {
-      for (const k of done) if (k in before) writeJSON(k, before[k]);
-      throw Error('导入未完成，请检查备份和磁盘空间');
-    }
-    done.push(key);
-  }
-  broadcast('config-changed', {});
 }
 
 // ---------- 源配置 ----------
@@ -331,14 +327,16 @@ export function clearSearchHistory() { writeJSON(K.SEARCH_HISTORY, []); }
 const DEFAULT_SETTINGS = {
   autoNext: true,
   videoDecoder:'auto', mpvCacheMiB:0,
-  cacheMode: 'balanced', baiduSeek: 'fast', dragPrefetch: true, autoNextMode: 'line', skipIntro: 0, skipOutro: 0, seekStep: 5,
+  cacheMode: 'balanced', baiduSeek: 'fast', dragPrefetch: true, autoNextMode: 'line', seekStep: 5,
   onlineChinese: true,
   pausePrebuffer: true,       // 暂停时后台预缓冲（HLS 调大缓冲上限 / 直连网关预取）
   pausePrebufferMinutes: 3,   // 预缓冲时长（分钟）：暂停期间向前囤的量
   sourceAutoUpdateHours: 12   // 源配置自动更新间隔（0=关闭）
 };
 export function getSettings() {
-  return { ...DEFAULT_SETTINGS, ...readJSON(K.SETTINGS, {}) };
+  // 旧版本全局秒数没有来源信息，不能绑定到任何一部作品。
+  const { skipIntro, skipOutro, ...settings } = readJSON(K.SETTINGS, {});
+  return { ...DEFAULT_SETTINGS, ...settings };
 }
 export function saveSettings(patch) {
   return change(K.SETTINGS, {}, settings => ({ ...settings, ...patch }));

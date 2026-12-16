@@ -12,7 +12,7 @@ import { sourceOf, stationId } from './home/discovery.js';
 import { initAppearancePanel } from './home/appearance-panel.js';
 import { initCards } from './home/cards.js';
 import { initLibrary } from './home/library.js';
-import { initSearch } from './home/search.js';
+import { initSearch, invalidateBuiltinSites } from './home/search.js';
 import { launchPlayerWindow, resumeInfo } from './player-context.js';
 import './home/share.js';
 import { I } from './icons.js';
@@ -159,7 +159,7 @@ function renderSourceMenu() {
           state.activeIdx = store.getActiveSourceIdx();
           renderSourceMenu();
           if (state.sources.length) selectSource(state.activeIdx);
-          else { state.srcLoadGen++; state.siteLoadGen++; state.config = null; state.site = null; updateSourcePill(); renderSiteMenu(); showNoSourceUI(); }
+          else { clearCurrentSource(); loadActiveSource(); }
         }
       }, '✕')
     ));
@@ -186,6 +186,20 @@ function updateSourcePill() {
   }
 }
 
+// 本窗口切源和设置窗口切源必须同时废弃旧站点的首页、重试和分页请求。
+function clearCurrentSource() {
+  state.siteLoadGen++;
+  state.loadingHome = false;
+  state.site = state.config = null;
+  state.tid = state.tidName = '';
+  state.classes = [];
+  state.filters = {};
+  state.extend = {};
+  state.page = state.pagecount = 1;
+  $('#infiniteSentinel').classList.add('hidden');
+  renderSiteMenu();
+}
+
 function selectSource(idx, opts = {}) {
   // 同源刷新不清空原站点。若当前页失败，等配置更新完成后再重试该页。
   if (state.site && state.config && state.config.sourceUrl === state.sources[idx]?.url) {
@@ -196,13 +210,10 @@ function selectSource(idx, opts = {}) {
       return ok;
     });
   }
-  state.siteLoadGen++;
-  state.loadingHome = false;
+  clearCurrentSource();
   state.activeIdx = idx;
   store.setActiveSourceIdx(idx);
   store.setActiveSiteKey('');
-  state.site = null;
-  state.config = null;
   renderSourceMenu();
   if (state.view !== 'home') switchView('home');   // 切源后回到首页视图，让变化可见
   return loadActiveSource(opts);
@@ -243,6 +254,8 @@ function showSourceErrorUI(src, msg) {
     )));
 }
 
+const isBuiltinSource = url => url === 'builtin://node' || url?.endsWith('.js.md5');
+
 /**
  * 加载当前源。策略：缓存优先秒开 → 后台拉取最新 → 静默更新站点列表。
  * opts.force=true 时带 refresh=1 强制绕过引擎缓存。
@@ -279,10 +292,11 @@ async function loadActiveSource(opts = {}) {
 
   try {
     let sites = [], lives = [], stats = null, warnings = [];
-    if (url.endsWith('.js.md5') || url === 'builtin://node') {
+    if (isBuiltinSource(url)) {
       const data = await safeFetchJson('/api/config', null, 15000);
       const cfgRoot = data.video || data;
-      sites = (cfgRoot.sites || []).map(s => ({ ...s, _ok: true }));
+      if (!Array.isArray(cfgRoot.sites)) throw Error(data.error || '内置站点列表格式错误');
+      sites = cfgRoot.sites.map(s => ({ ...s, _ok: true }));
       lives = (cfgRoot.lives || []);
       stats = { total: sites.length, playable: sites.length, unsupported: 0 };
     } else {
@@ -301,12 +315,19 @@ async function loadActiveSource(opts = {}) {
         sites = (cfg.sites || []).map(s => ({ ...s, _ext: true, _extSrc: url, _ok: null }));
       }
     }
-    if (!sites.length && cached && cached.sites && cached.sites.length) {
+    if (!sites.length && cached?.sites?.length && !opts.sitesChanged) {
       // 远端异常返回空列表时保底用缓存
       throw new Error('远端返回空站点列表');
     }
     if (!sites.length) {
       if (srcStale()) return false;
+      if (opts.sitesChanged) {
+        // 用户主动停用所有站点时，不能继续从旧缓存恢复列表。
+        clearCurrentSource();
+        store.setSourceCache(url, { sites: [], lives, stats });
+        updateSourcePill();
+        spotlight.clear();
+      }
       // 该源确实没有可用站点：清掉加载占位，给出明确提示
       $('#homeNotice').innerHTML = '';
       $('#homeGridHost').innerHTML = '';
@@ -632,6 +653,7 @@ async function loadCategory(tid, tidName, extend, append = false) {
   if (!append) spotlight.clear();
   const gen = ++state.siteLoadGen;
   if (!state.site) return;
+  state.loadingHome = true;
   state.tid = tid; state.tidName = tidName || '';
   state.extend = extend || {};
   renderCategoryBar();
@@ -674,6 +696,7 @@ async function loadCategory(tid, tidName, extend, append = false) {
     // 只允许当前代次的请求动 sentinel：旧请求的 finally 会把新分类
     // 刚亮出的 sentinel 藏掉，无限滚动从此失灵（直到重选分类）
     if (gen === state.siteLoadGen) {
+      state.loadingHome = false;
       $('#infiniteSentinel').classList.toggle('hidden', state.page >= state.pagecount);
     }
   }
@@ -681,14 +704,12 @@ async function loadCategory(tid, tidName, extend, append = false) {
 
 // 无限滚动：IntersectionObserver 预加载（rootMargin 60% 提前量，滚动中持续触发），
 // 替代原「尾沿 debounce」——滚到底部不再出现「硬停-等加载-再滚」顿挫
-let loadingNext = false;
 const sentinelIO = new IntersectionObserver((ents) => {
   if (!ents.some(x => x.isIntersecting)) return;
-  if (state.view !== 'home' || !state.tid || state.loadingHome || loadingNext) return;
+  if (state.view !== 'home' || !state.tid || state.loadingHome) return;
   if (state.page >= state.pagecount) return;
-  loadingNext = true;
   state.page++;
-  loadCategory(state.tid, state.tidName, { ...state.extend }, true).finally(() => { loadingNext = false; });
+  loadCategory(state.tid, state.tidName, { ...state.extend }, true);
 }, { root: content, rootMargin: '60% 0px' });
 sentinelIO.observe($('#infiniteSentinel'));
 
@@ -751,6 +772,7 @@ function openPlayerForVod(item, siteOverride, resumeFrom = null, sourceUrl = sta
   launchPlayerWindow({
     mode: 'detail',
     vodId: item.vod_id,
+    live: !!site._virtualLives || site._engine === 'live' || siteKey === '__lives__',
     vod: { vod_id: item.vod_id, vod_name: item.vod_name || '', vod_pic: item.vod_pic || '' },
     siteKey, siteName, sourceId: sourceOf(site, sourceUrl), stationId: stationId(site, sourceUrl),
     initUrl: getSpiderApiUrl(site, 'init', sourceUrl),
@@ -767,17 +789,21 @@ store.onBroadcast(({ type, data }) => {
     if (state.view === 'fav') renderFavorites();
   }
   if (type === 'config-changed') {
+    const previousUrl = state.config?.sourceUrl ?? state.sources[state.activeIdx]?.url;
     state.sources = store.getSources();
     const newIdx = store.getActiveSourceIdx();
-    const changedSource = state.activeIdx !== newIdx ||
-      !(state.config && state.sources[newIdx] && state.sources[newIdx].url === state.config.sourceUrl);
+    // 删除前面的条目只会改变索引，不应打断当前站点。
+    const changedSource = previousUrl !== state.sources[newIdx]?.url;
     state.activeIdx = newIdx;
     renderSourceMenu();
-    updateSourcePill();
     if (changedSource) {
-      state.site = null;
+      clearCurrentSource();
       loadActiveSource();
-    }
+    } else updateSourcePill();
+  }
+  if (type === 'builtin-sites-changed') {
+    invalidateBuiltinSites();
+    if (isBuiltinSource(state.sources[state.activeIdx]?.url)) loadActiveSource({ sitesChanged: true });
   }
   if (type === 'src-refresh' && data) {
     // 设置中心「立即更新」：切到该源并强制刷新

@@ -641,6 +641,7 @@ app.whenReady().then(async () => {
     profileStore = require('./profile').profile(dataRoot());
     await startServer({ dataRoot: dataRoot(), profile: profileStore });
     require('./source-import').initSourceImport({ ipcMain });
+    require('./backup-import').initBackupImport({ ipcMain, root: dataRoot(), profile: profileStore });
     appProtocol.install(session.defaultSession);
     require('./mpv').init(ipcMain, app.getPath('temp'));
   } catch (e) {
