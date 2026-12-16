@@ -21,15 +21,15 @@ async function remuxMkv(res, target, params, component) {
   const input = streamURL(target, params.get('headers'), true);
   const args = [
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-copyts',
-    ...(position > 0 ? ['-ss', position.toFixed(3), '-noaccurate_seek'] : []),
-    '-f', 'matroska', '-probesize', '4194304', '-analyzeduration', '2000000', '-i', input,
+    '-f', 'matroska', '-probesize', '4194304', '-analyzeduration', '2000000', '-i', 'pipe:0',
     '-map', '0:v:0', '-map', '0:a:' + track, '-map_metadata', '-1', '-map_chapters', '-1',
     '-c:v', 'copy', ...(params.get('codec') === 'hevc' ? ['-tag:v', 'hvc1'] : []),
     '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '160k',
     '-avoid_negative_ts', 'disabled', '-movflags', '+frag_keyframe+empty_moov+default_base_moof+delay_moov+negative_cts_offsets',
     '-frag_duration', '500000', '-f', 'mp4', 'pipe:1'
   ];
-  const child = spawn(ff, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(ff, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  require('./decoder-input').feedDecoder(child,input,position);
   let cancelled = false;
   res.on('close', () => {
     cancelled = !res.writableFinished;

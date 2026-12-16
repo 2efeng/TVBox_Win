@@ -101,3 +101,21 @@ test('播放地址与详情主动重试时绕过外部源缓存，站点切换�
   await sources._internal.getSource(url, true);
   assert.equal((await play(false)).header.revision, 2);
 });
+
+test('失败的分享只返回可读原因和原链接，不生成虚假选集或回显内部错误', () => {
+  const { shareFailure } = require('../lib/sources/pansoo');
+  const url = 'https://example.test/video';
+  for (const [message, expected] of [
+    ['夸克分享中没有可播放的媒体文件', /没有可播放/],
+    ['分享被取消 41011', /已失效/],
+    ['Cookie 已过期', /登录/],
+    ['ECONNRESET', /超时/],
+    ['无法解析', /未解析/]
+  ]) {
+    const result = shareFailure(new Error(message + ' privatevalue'), url);
+    assert.match(result.error, expected);
+    assert(!result.error.includes('privatevalue'));
+    assert.equal(result.shareUrl, url);
+    assert(!result.list);
+  }
+});

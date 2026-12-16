@@ -51,12 +51,13 @@ function startPcm(res, target, searchParams) {
     const inner = streamURL(target, searchParams.get('headers'), true);
     const args = [
       '-hide_banner', '-loglevel', 'error',
+      '-copyts', '-i', 'pipe:0',
       ...(ss > 0 ? ['-ss', String(ss)] : []),
-      '-i', inner,
       '-map', '0:a:' + track, '-ac', '2', '-ar', '48000',
       '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1'
     ];
     const child = childProcess.spawn(ff, args, { windowsHide: true });
+    require('./decoder-input').feedDecoder(child,inner,ss);
     child.stderr.on('data', (c) => { try { console.log(`[AudioPCM] ffmpeg: ${String(c).trim().slice(0, 200)}`); } catch (e) {} });
     res.writeHead(200, {
       'Content-Type': 'application/octet-stream',

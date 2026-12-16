@@ -1,6 +1,6 @@
 /** 播放器入口：选集、挂载媒体、线路容灾、控制条和快捷键。 */
 import { $, $$, el, toast, fmtTime } from './ui.js';
-import { safeFetchJson, parseLines, buildProxyUrl, isHlsUrl } from './spider.js';
+import { safeFetchJson, parseLines, buildProxyUrl, isHlsUrl, decodePanShare } from './spider.js';
 import * as store from './store.js';
 import { initAppearanceSync } from './appearance.js';
 import { I } from './icons.js';
@@ -35,6 +35,7 @@ if (window.__bootGuard !== false) {
 }
 
 // ===================== 全局状态 =====================
+import { createEngine, chooseEngine, recoverEngine } from './player/engine.js';
 const video = $('#video');
 const stage = $('#stage');
 
@@ -110,7 +111,6 @@ $('#btnFatalRetry').addEventListener('click', () => {
 $('#btnFatalRestart').addEventListener('click', () => {
   S.linesTried.clear();
   S.autoRetryUsed = false;
-  S.requestedAt = performance.now();
   doSelect(0, { fromStart: true, refresh: true });
 });
 $('#btnFatalCopy').addEventListener('click', async () => {
@@ -215,13 +215,12 @@ function selectEp(li, ei, startSeek, isUserAction = true) {
   saveProgress();
   monitor.summary(li === S.lineIndex && ei === S.epIndex ? 'restart' : li !== S.lineIndex ? 'change_line' : 'change_episode');
   S.remuxDisabled = false;
-  S.requestedAt = S.gen === 0 ? S.launchAt : performance.now();
   S.lineIndex = li; S.epIndex = ei;
   doSelect(startSeek || 0);
 }
 
 let playbackListeners;
-async function doSelect(startSeek, { refresh = false, paused = false, fromStart = false } = {}) {
+async function doSelect(startSeek, { refresh = false, paused = false, fromStart = false, recovery } = {}) {
   monitor.summary('retry');
   keySeek.cancel();
   const gen = ++S.gen;
@@ -232,10 +231,12 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
   S.renewOnWait = false;
   clearTimeout(S.renewTimer);
   S.videoCodec = null;
+  S.transfer = S.cacheMiB = S.hwdec = null;
   S.subtitleDuration = null;
   S.lastPlayCacheKey = null;
   S.fromCache = false;
   S.curProxyBase = '';
+  S.dragMetrics=null;
   S.curHeader = {};
   S.panProxy = false;
   S.hlsMode = false;
@@ -250,9 +251,12 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
   S.canplayed = false;
   S.progress = null;
   S.playStarted = performance.now();
+  // 原始点击只属于首次启动。卡顿恢复、自动换线和手动重试从本次解析计时。
+  S.requestedAt = gen === 1 ? S.launchAt : S.playStarted;
   S.startMs = null; S.frameMs = null;
   monitor.begin();
   S.options = store.getSettings();
+  S.engineRecovery=recovery;
   video.style.setProperty('--cue-size', S.options.subSize ? Number(S.options.subSize) + 'px' : 'revert');
   S.trackPrefs = store.readJSON('tvboxw_tracks', {})[workHash(work)] || {};
   S.audioIdx = -1;
@@ -327,7 +331,10 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
   S.curHeader = data.header || {};
   // 在原始 URL 上识别网盘。编码后的查询参数里分隔符是 %2F。
   S.panProxy = isPanProxy(data.url);
-  const playback = S.panProxy ? '&playback=' + instanceId + '.' + gen : '';
+  // UC TV 可能直接返回 CDN 地址，不能只凭本地 /proxy/ 路径识别。
+  const drive = decodePanShare(ep.id)?.provider;
+  const playback = (S.panProxy ? '&playback=' + instanceId + '.' + gen : '') +
+    (drive ? '&drive=' + drive : '');
   S.curProxyBase = buildProxyUrl(data.url, S.curHeader, playback);
   if (S.panProxy && gen === S.gen && !S.canplayed) {
     clearTimeout(S.watchdog);
@@ -338,10 +345,10 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
       if (gen === S.gen && !S.canplayed) showLoad(true, '大文件冷启动中（4K 原画通常 30~60 秒），请稍候…');
     }, 20000);
   }
-  mountStream(gen, startSeek, isHlsUrl(data.url, data.format), data.subs, paused);
+  mountStream(gen, startSeek, isHlsUrl(data.url, data.format), data.subs, paused, data.url, recovery);
 }
 
-function mountStream(gen, startSeek, useHls, extSubs, paused) {
+function mountStream(gen, startSeek, useHls, extSubs, paused, media, recovery) {
   const { signal } = playbackListeners;
   const proxyUrl = S.curProxyBase;
   const mountedAt = performance.now();
@@ -371,19 +378,9 @@ function mountStream(gen, startSeek, useHls, extSubs, paused) {
     S.audioSwitchFailCount = 0;   // 起播成功：连续失败计数归零
     logDiag({
       event: 'play_ok', readyMs: Math.round(S.startMs), resolveMs: S.resolveMs, mediaMs: S.mediaMs,
-      detailMs: S.requestedAt === S.launchAt ? S.detailMs : undefined,
-      loginWaitMs: S.requestedAt === S.launchAt ? S.loginWaitMs : undefined
+      detailMs: gen === 1 ? S.detailMs : undefined,
+      loginWaitMs: gen === 1 ? S.loginWaitMs : undefined
     });
-    // 无声检测兜底：嗅探超时/失败时也能启用本地解码。播放 5 秒后浏览器
-    // 音频解码计数为 0 = 浏览器没解出任何音频 → 启动 ExtAudio（幂等；
-    // 有可解音轨时计数增长，绝不误触发 → 不会双声）
-    setTimeout(() => {
-      if (gen !== S.gen || !S.canplayed || signal.aborted || S.remuxActive || pendingAudioSwitch || video.paused || video.seeking) return;
-      const cnt = video.webkitAudioDecodedByteCount;
-      if (typeof cnt === 'number' && cnt === 0 && !ExtAudio.on) {
-        ExtAudio.start();
-      }
-    }, 5000);
     clearTimeout(S.watchdog);
     clearTimeout(S.slowHintTimer);
     showLoad(false);
@@ -418,7 +415,7 @@ function mountStream(gen, startSeek, useHls, extSubs, paused) {
     }
     restoreRememberedSub();
     saveProgress();
-    const probe = trackProbe.probe();
+    const probe = S.mpv ? applyMediaTracks(S.mpv.meta, gen, currentRawUrl()) : trackProbe.probe();
     let subtitleTimer;
     Promise.race([probe, new Promise(resolve => { subtitleTimer = setTimeout(resolve, 2000); })])
       .then(() => { if (!signal.aborted && S.gen === gen) return subtitles.autoSubtitle(gen); })
@@ -426,52 +423,57 @@ function mountStream(gen, startSeek, useHls, extSubs, paused) {
       .finally(() => clearTimeout(subtitleTimer));
   };
 
-  // 每次挂载只绑定一组媒体事件，换线、换集时整体解绑。
-  video.addEventListener('canplay', onCanPlay, { once: true, signal });
-  video.addEventListener('error', () => {
-    if (gen !== S.gen) return;
-    if (S.remuxActive) return remux.fail('decode');
-    if (S.canplayed && (S.renewOnWait || (Date.now() >= S.linkDeadline && Date.now() - S.linkCreated > 60000))) return renewLink();
-    const code = video.error?.code;
-    if (S.canplayed) {
-      if (code === 2) return fail('network', '播放中网络连接中断');
-      return fail('decode', '播放中出错');
-    }
-    if (code === 3 || code === 4) fail('decode', '浏览器无法解码该资源（可能为 4K HEVC/H.265 等编码）');
-    else fail('network', '视频流加载失败');
-  }, { signal });
-
-  const Hls = window.Hls;
-  if (useHls && Hls?.isSupported()) {
-    destroyHls();
-    hls = new Hls({ enableWorker: true });
-    hls.on(Hls.Events.ERROR, (_event, error) => {
-      if (gen === S.gen && error?.fatal) fail('network', 'HLS 错误：' + (error.details || error.type));
-    });
-    hls.loadSource(proxyUrl);
-    hls.attachMedia(video);
-  } else {
-    video.src = proxyUrl;
+  const preference=S.options.playerEngine;
+  const driver=chooseEngine({preference,native:!!window.tvboxNative?.mpvOpen,hls:useHls,
+    media,headers:S.curHeader,recovery});
+  if (recovery?.software) S.options={...S.options,videoDecoder:'software'};
+  S.disableSharedTexture=!!recovery?.texture;
+  function nativeError(reason) {
+    const started=S.canplayed;
+    const next=recoverEngine({reason,started,preference,hls:useHls,
+      decoder:S.options.videoDecoder,shared:!S.disableSharedTexture,recovery});
+    logDiag({event:'mpv_error',stage:started?'play':'open'});
+    if (!next) return fail('decode','原生播放器无法继续播放');
+    const position=started ? video.currentTime : startSeek;
+    const stayPaused=started ? video.paused : paused;
+    const mode=next.browser?'browser':reason==='texture'?'texture':'software';
+    logDiag({event:'mpv_fallback',reason:mode});
+    if (next.browser) toast('原生内核播放失败，正在尝试兼容播放','',2800);
+    else if (mode==='software') toast('正在尝试软件解码','',2400);
+    saveProgress();
+    doSelect(position,{paused:stayPaused,fromStart:true,recovery:next});
   }
+  function browserError({code,playlist}) {
+    if (playlist) return fail('network','HLS 错误：'+playlist);
+    if (S.remuxActive) return remux.fail('decode');
+    if (S.canplayed && (S.renewOnWait || (Date.now()>=S.linkDeadline && Date.now()-S.linkCreated>60000))) return renewLink();
+    if (S.canplayed) return code===2 ? fail('network','播放中网络连接中断') : fail('decode','播放中出错');
+    if (code===3 || code===4) return fail('decode','浏览器无法解码该资源（可能为 4K HEVC/H.265 等编码）');
+    fail('network','视频流加载失败');
+  }
+  engine.mount(driver,{signal,url:proxyUrl,hls:useHls,ready:onCanPlay,
+    error:driver==='mpv'?nativeError:browserError,
+    monitor:{
+      log:fields=>logDiag({...fields,kind:S.remuxActive?'remux':'native',
+        codec:S.remuxActive?'AAC':S.audioTracks[Math.max(0,S.audioIdx)]?.codec}),
+      enabled:()=>S.canplayed && !ExtAudio.on && !pendingAudioSwitch && !S.remuxPending && !S.hlsMode &&
+        (S.remuxActive || S.audioTracks.length>0 || !S.mediaContainer || S.mediaContainer==='unknown'),
+      fallback(){
+        if (S.remuxActive) return remux.fail('silent');
+        logDiag({event:'audio_fallback',reason:'no_decoded_bytes'});
+        ExtAudio.start();
+      }
+    }
+  });
 }
 
-let hls = null;
-function destroyHls() {
-  prebuffer.restoreHls();
-  if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
-}
-
+const engine=createEngine(video,S,()=>prebuffer.restoreHls());
 function unmountStream() {
+  endDrag(false);
+  cancelAudioSwitch();
   remux.stop();
   S.remuxActive = S.remuxPending = false;
-  cancelAudioSwitch();
-  destroyHls();
-  // 解析下一集的几秒内，上一集的直链也必须立即停止播放和拉流。
-  if (video.hasAttribute('src')) {
-    video.pause();
-    video.removeAttribute('src');
-    video.load();
-  }
+  engine.close();
 }
 
 function fail(kind, msg, stage) {
@@ -725,6 +727,20 @@ async function applyMediaTracks(meta, gen, rawUrl0) {
   logDiag({ event: 'tracks', codec: S.audioTracks[0]?.codec, audioTracks: S.audioTracks.length, subtitleTracks: meta?.subtitleTracks?.length || 0 });
   S.embeddedSubs = (meta && meta.subtitleTracks) || [];
   $('#btnAudio').classList.toggle('hidden', S.audioTracks.length < 2);
+  if (S.mpv) {
+    const choice=preferredTrack(S.audioTracks, S.trackPrefs.audio || S.options.audioLang);
+    S.audioIdx=S.audioTracks.findIndex(t=>t.selected);
+    if (choice>=0 && choice!==S.audioIdx) switchAudioTrack(choice,true);
+    if (S.embeddedSubs.length) {
+      $('#btnSub').classList.add('active');
+      renderSubMenu();
+      if (!S.subtitleOff && !S.manualTrack && !S.extSubApplied && !subMemory()) {
+        const idx = preferredTrack(S.embeddedSubs,S.trackPrefs.sub || S.options.subLang || 'zh','sub');
+        if (idx>=0) extractEmbeddedSubtitle(S.embeddedSubs[idx],true);
+      }
+    }
+    return;
+  }
   const badCodecs = [...new Set(S.audioTracks.filter((t) => isUndecodableAudio(t.codec)).map((t) => t.codec).filter(Boolean))];
   const allUnsupported = badCodecs.length && S.audioTracks.every(t => isUndecodableAudio(t.codec));
   const preferred = preferredTrack(S.audioTracks, S.trackPrefs.audio || S.options.audioLang);
@@ -790,6 +806,7 @@ function switchAudioTrack(idx, auto = false) {
   if (idx < 0 || idx >= S.audioTracks.length || idx === S.audioIdx || !S.canplayed || S.remuxPending) return;
   S.audioIdx = idx;
   if (!auto) rememberTrack({ audio: S.audioTracks[idx].lang || S.audioTracks[idx].name });
+  if (S.mpv) { S.mpv.send('aid',S.audioTracks[idx].trackId); renderAudioMenu(); return; }
   if (S.remuxActive || isUndecodableAudio(S.audioTracks[idx].codec)) {
     if (startRemux(idx)) { renderAudioMenu(); return; }
     if (S.remuxActive) return remux.fail('switch');
@@ -804,7 +821,8 @@ function switchAudioTrack(idx, auto = false) {
   pendingAudioSwitch = { controller, timer, pos, wasPaused };
   const clean = S.curProxyBase.replace(/([?&])audio_track=\d+/g, '$1').replace(/[?&]$/, '');
   const sep2 = clean.includes('?') ? '&' : '?';
-  destroyHls();
+  prebuffer.restoreHls();
+  engine.stopPlaylist();
   showLoad(true, `切换音轨：${S.audioTracks[idx].name || '#' + idx}…`);
   video.src = `${clean}${sep2}audio_track=${idx}`;
   video.addEventListener('loadedmetadata', () => {
@@ -814,7 +832,7 @@ function switchAudioTrack(idx, auto = false) {
   video.addEventListener('canplay', () => {
     cancelAudioSwitch();
     showLoad(false);
-    if (isUndecodableAudio(S.audioTracks[idx].codec)) ExtAudio.start();
+    if (isUndecodableAudio(S.audioTracks[idx].codec) && !video.webkitAudioDecodedByteCount) ExtAudio.start();
   }, { once: true, signal: controller.signal });
   showOsd(`音轨：${S.audioTracks[idx].name || '#' + idx}`);
   renderAudioMenu();
@@ -849,7 +867,7 @@ function renderAudioMenu() {
     return;
   }
   S.audioTracks.forEach((t, i) => {
-    const bad = isUndecodableAudio(t.codec);
+    const bad = !S.mpv && isUndecodableAudio(t.codec);
     menu.append(el('div', {
       class: `cm-item ${i === S.audioIdx ? 'active' : ''}`,
       onclick: () => { switchAudioTrack(i); closeMenus(); }
@@ -911,6 +929,7 @@ const keySeek = createKeySeek(video, target => showOsd('定位到 ' + fmtTime(ta
 // 进度条
 const progressWrap = $('#progressWrap');
 let dragging = false;
+let dragPointer, lastHint=-1;
 let dragRatio = -1;
 let dragRect = null;   // 拖动期间缓存 rect：每事件 getBoundingClientRect
                        // 会强制同步重排（拖动最高 120Hz）
@@ -918,10 +937,7 @@ function eventRatio(e) {
   const rect = (dragging && dragRect) ? dragRect : progressWrap.getBoundingClientRect();
   return Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
 }
-// 拖动期间只更新预览、绝不写 video.currentTime：每次赋值都是一次真实
-// seek——Chromium 掐断在途 Range 请求并从新偏移重开（网盘原画还会牵动
-// 后端推流会话收尾排队），拖一下进度条打出几十个半截请求全部超时，
-// 松手后才真正开始加载，表现为拖动卡顿转圈。松手/取消才提交一次 seek
+// 拖动只更新预览并发送候选时间。松手才定位；取消手势不改变播放位置。
 function updateDragPreview(ratio) {
   if (!isFinite(video.duration) || video.duration <= 0) return;
   const pct = ratio * 100;
@@ -936,18 +952,38 @@ function commitSeek(ratio) {
   if (ratio < 0 || !isFinite(video.duration) || video.duration <= 0) return;
   try { video.currentTime = ratio * video.duration; } catch (e) {}
 }
+// Raw events may arrive much earlier than the compositor-coalesced pointermove
+// on a busy video window. Only send changed positions, never start a seek here.
+function hintDrag(e) {
+  if (!dragging || e.pointerId!==dragPointer || !S.mpv || !Number.isFinite(video.duration)) return;
+  const target=eventRatio(e)*video.duration;
+  if (Math.abs(target-lastHint)<0.01) return;
+  lastHint=target;
+  S.mpv.send('drag-move',target);
+}
+progressWrap.addEventListener('pointerrawupdate',hintDrag);
 progressWrap.addEventListener('pointerdown', (e) => {
-  if (!isFinite(video.duration) || video.duration <= 0) return;
+  if (dragging || e.button!==0 || !isFinite(video.duration) || video.duration <= 0) return;
   keySeek.cancel();
   dragging = true;
   dragRect = progressWrap.getBoundingClientRect();   // 拖动期间复用，避免每事件同步重排
   dragRatio = eventRatio(e);
+  dragPointer=e.pointerId;
+  lastHint=-1;
+  S.dragMetrics=null;
+  S.mpv?.send('drag-begin');
   progressWrap.setPointerCapture(e.pointerId);
   updateDragPreview(dragRatio);
 });
 progressWrap.addEventListener('pointermove', (e) => {
   const ratio = eventRatio(e);
-  if (dragging) { dragRatio = ratio; updateDragPreview(ratio); return; }
+  if (dragging) {
+    if (e.pointerId!==dragPointer) return;
+    dragRatio = ratio;
+    updateDragPreview(ratio);
+    hintDrag(e);
+    return;
+  }
   const tip = $('#pgTip');
   if (isFinite(video.duration) && video.duration > 0) {
     tip.textContent = fmtTime(ratio * video.duration);
@@ -956,16 +992,23 @@ progressWrap.addEventListener('pointermove', (e) => {
   }
 });
 progressWrap.addEventListener('pointerleave', () => { if (!dragging) $('#pgTip').classList.add('hidden'); });
-const endDrag = () => {
-  if (!dragging) return;
+function endDrag(commit,e) {
+  if (!dragging || (e && e.pointerId!==dragPointer)) return;
+  if (commit) dragRatio=eventRatio(e);
   dragging = false;
   dragRect = null;
   $('#pgTip').classList.add('hidden');
-  commitSeek(dragRatio);
+  if (commit) commitSeek(dragRatio);
+  else {
+    S.mpv?.send('drag-cancel');
+    updateProgressUI();
+  }
   dragRatio = -1;
-};
-progressWrap.addEventListener('pointerup', endDrag);
-progressWrap.addEventListener('pointercancel', endDrag);
+}
+progressWrap.addEventListener('pointerup', e => endDrag(true,e));
+progressWrap.addEventListener('pointercancel', e => endDrag(false,e));
+progressWrap.addEventListener('lostpointercapture', e => endDrag(false,e));
+window.addEventListener('blur', () => endDrag(false));
 
 function updateProgressUI() {
   const d = video.duration;
@@ -1069,19 +1112,22 @@ video.addEventListener('timeupdate', () => {
 });
 window.addEventListener('pagehide', () => {
   saveProgress();
+  if (S.progress) store.broadcast('history-updated', {});
   monitor.summary('close');
   clearInterval(monitorTimer);
+  clearInterval(episodeTimer);
+  clearTimeout(S.watchdog);
+  clearTimeout(S.slowHintTimer);
   clearTimeout(S.renewTimer);
   clearTimeout(seekHintTimer);
   keySeek.cancel();
   playbackListeners?.abort();
-  cancelAudioSwitch();
-  remux.stop();
+  prebuffer.stop();
+  unmountStream();
   S.canplayed = false;
   S.gen++;
   trackProbe.reset();
   ExtAudio.stop();
-  destroyHls();
 });
 
 // 音量
@@ -1135,7 +1181,7 @@ function takeScreenshot() {
     const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
-    canvas.getContext('2d').drawImage(video, 0, 0);
+    canvas.getContext('2d').drawImage(S.mpv?.canvas || video, 0, 0, canvas.width, canvas.height);
     canvas.toBlob((blob) => {
       if (!blob) { toast('截图失败', 'err'); return; }
       const a = document.createElement('a');
@@ -1167,6 +1213,7 @@ function rotate() {
     video.style.setProperty('--rot-scale', String(stage.clientHeight / Math.max(1, stage.clientWidth)));
   }
   showOsd(`画面旋转 ${S.rot}°`);
+  S.mpv?.resize();
   subtitles.syncRotation();
 }
 
@@ -1264,7 +1311,7 @@ function downloadCurrent() {
 }
 
 // ===================== 启动 =====================
-const prebuffer = createPrebuffer({ video, S, instanceId, getHls: () => hls, updateProgressUI });
+const prebuffer = createPrebuffer({ video, S, instanceId, getHls: () => engine.hls, updateProgressUI });
 const subtitles = createSubtitles({
   video, stage, S, work, currentLine, currentEp, currentRawUrl,
   rememberTrack, showOsd, logDiag
@@ -1309,12 +1356,12 @@ const remux = createRemuxPlayer(video, {
     // 同一次用户选择只试一轮，解码组件失效时保留原画和 PCM 兜底。
     S.remuxDisabled = true;
     logDiag({ event: 'remux_fallback', reason, playSec: position });
-    doSelect(position, { paused });
+    doSelect(position, { paused, recovery:S.engineRecovery });
   }
 });
 
 function startRemux(index) {
-  if (S.remuxPending || S.remuxDisabled || S.hlsMode || !S.panProxy || S.mediaContainer !== 'mkv' ||
+  if (S.mpv || S.remuxPending || S.remuxDisabled || S.hlsMode || !S.panProxy || S.mediaContainer !== 'mkv' ||
       !S.audioTracks[index] || Number(S.trackPrefs.audioOffset)) return false;
   const format = remuxFormat(S.videoCodec);
   if (!format || !Number.isFinite(video.duration) || video.duration <= 0) return false;
@@ -1333,8 +1380,7 @@ function renewLink() {
   logDiag({ event: 'resume_refresh', playSec: position });
   saveProgress();
   S.autoRetryUsed = false;
-  S.requestedAt = performance.now();
-  doSelect(position, { refresh: true });
+  doSelect(position, { refresh: true, recovery:S.engineRecovery });
 }
 video.addEventListener('pause', () => {
   if (S.canplayed && !S.remuxPending && !pendingAudioSwitch && !video.ended) S.pausedAt = Date.now();
@@ -1360,7 +1406,6 @@ video.addEventListener('waiting', () => {
 $('#btnSkipSeek').addEventListener('click', e => {
   e.stopPropagation();
   if (!S.canplayed) return;
-  S.requestedAt = performance.now();
   S.autoRetryUsed = false;
   doSelect(0, { fromStart: true });
 });
@@ -1401,7 +1446,17 @@ async function bootstrap() { window.__bootDone = true;
       if (transientErr) throw new Error(transientErr);
       // 引擎明确错误必须如实透出：原实现把 {error:"九七未返回分享链接…"}
       // 吞成通用「未获取到影片详情」，掩盖了真实原因（实测反馈）
-      if (data && data.error) throw new Error(String(data.error));
+      if (data?.error) {
+        if (/^https?:\/\//i.test(data.shareUrl || '')) {
+          const copy = $('#btnShareCopy');
+          copy.classList.remove('hidden');
+          copy.onclick = async () => {
+            try { await navigator.clipboard.writeText(data.shareUrl); toast('分享链接已复制', 'ok'); }
+            catch { toast('复制分享链接失败', 'err'); }
+          };
+        }
+        throw new Error(String(data.error));
+      }
       const vod = (data.list || [])[0];
       if (!vod) throw new Error((data && data.msg) || '未获取到影片详情');
       // 分享播放模式下以友好名称覆盖返回的链接名
@@ -1463,10 +1518,11 @@ async function bootstrap() { window.__bootDone = true;
 }
 
 const toggleStats = infoPanel(video, S, () => ({
-  line: currentLine()?.name, buffered: prebuffer.bufferedEnd(), local: ExtAudio.on, sub: S.subName,
-  codec: hls?.levels?.[hls.currentLevel]?.videoCodec || S.videoCodec?.replace(/^V_MPEG[4H]\/ISO\//, '')
+  line: currentLine()?.name, buffered: prebuffer.bufferedEnd(), local: ExtAudio.on, scheduled: !!ExtAudio.nextStart, sub: S.subName,
+  codec: engine.hls?.levels?.[engine.hls.currentLevel]?.videoCodec || S.videoCodec?.replace(/^V_MPEG[4H]\/ISO\//, '')
 }), (key, value) => {
   rememberTrack({ [key]: value });
+  if (S.mpv) return S.mpv.send(key==='audioOffset'?'audio-delay':'sub-delay',Number(value));
   if (key === 'audioOffset' && ExtAudio.on) ExtAudio.resync();
   if (key === 'subOffset') for (const track of video.textTracks) if (track.mode !== 'disabled') shiftCues(track);
 });

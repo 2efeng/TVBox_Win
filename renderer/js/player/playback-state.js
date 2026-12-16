@@ -21,7 +21,7 @@ export function playbackFailure(kind, message) {
   if (/分享.{0,20}(?:已失效|已被取消|不含视频|不存在)|未返回分享链接|资源已删除|已停止分享/.test(text)) return 'unavailable';
   if (/stoken|过期|转存/i.test(text)) return 'refresh';
   if (/超时|abort|timeout/i.test(text)) return 'timeout';
-  if (/未返回可播放地址|未获取到影片详情|未返回选集|没有解析出线路/.test(text)) return 'no_media';
+  if (/没有可播放|未解析出可播放|未返回可播放地址|未获取到影片详情|未返回选集|没有解析出线路/.test(text)) return 'no_media';
   if (/network|econn|socket|fetch|连接中断/i.test(text)) return 'network';
   return kind;
 }

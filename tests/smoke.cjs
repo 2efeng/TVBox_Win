@@ -8,16 +8,21 @@ const root=process.env.TVBOX_TEST_DIR;
 if (!root || !fs.statSync(root).isDirectory()) throw Error('需要隔离测试目录');
 app.setPath('userData',root);
 app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('mute-audio');
 app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('autoplay-policy','no-user-gesture-required');
 const project=process.env.TVBOX_TEST_ARCHIVE || path.resolve(__dirname,'..');
 const local=name=>require(path.join(project,'main',name));
+const internal=local('protocol');
+internal.register(require('electron').protocol);
 const errors=[];
 const events = [];
 const phases = { initCount: 0, resolves: 0, searches: 0, translations: 0 };
 let inPlayer = false;
 const sites=['a','b'].map(key=>({key,name:key,api:'/spider/'+key}));
 const listen=async s=>{s.listen(0,'127.0.0.1');await once(s,'listening');return s.address().port;};
+const transport=require(path.join(project,'lib/transport'));
+const engineStub=http.createServer((req,res)=>stub.emit('request',req,res));
 const stub=http.createServer(async(req,res)=>{
   // 真实后端会先读完 POST，不能直接应答并掩盖正文丢失。
   const body = [];
@@ -62,11 +67,13 @@ const stub=http.createServer(async(req,res)=>{
     out = { data: { providers: { baidu: { login: true } } } };
   }
   if (url.endsWith('/detail')) {
-    assert(JSON.parse(Buffer.concat(body).toString()).id);
+    const { id } = JSON.parse(Buffer.concat(body).toString());
+    assert(id);
     phases.detailAt = Date.now();
     await delay(250);
     phases.detailDone = Date.now();
     out = { list: [{ vod_id: 'v', vod_name: 'Demo', vod_play_from: 'other$$$百度原画', vod_play_url: '第2集$ep4#第1集$ep3$$$01$ep1#02$ep2' }] };
+    if (id === 'unavailable') out = { error: '该分享中没有可播放的视频，请选择其他资源', shareUrl: 'https://example.test/invalid' };
     if (phases.subtitleCase) {
       out.list[0].vod_play_from = '百度原画';
       out.list[0].vod_play_url = [4, 5, 6, 7].map(i => '[558.6MB]0' + i + ' 4K.mp4【合集/1-100】$episode' + i).join('#');
@@ -81,7 +88,7 @@ const stub=http.createServer(async(req,res)=>{
       return res.end(JSON.stringify({ error: 'Cookie 已失效，请重新登录' }));
     }
     out = {
-      url: 'http://127.0.0.1:' + stub.address().port + '/spider/a/proxy/baidu/' + (phases.mkv ? 'show.mkv' : phases.movie ? 'sample.mp4' : 'sound.wav'),
+      url: transport.ENGINE + '/spider/a/proxy/baidu/' + (phases.mkv ? 'show.mkv' : phases.movie ? 'sample.mp4' : 'sound.wav'),
       subs: phases.subtitleCase ? [] : [{ name: '本机字幕', url: '/api/demo.srt' }]
     };
   }
@@ -125,15 +132,19 @@ async function until(win,code) {
 const timer=setTimeout(()=>app.exit(1),35000);
 app.whenReady().then(async()=>{
   const preferred=await listen(stub);
-  process.env.TVBOX_WIN_BACKEND_PORT=String(preferred);
-  process.env.TVBOX_WIN_PORT=String(preferred);
+  engineStub.listen(transport.socketPath(transport.ENGINE));
+  await once(engineStub,'listening');
   process.env.TVBOX_PRELOAD_AUTOSTART='0';
   process.env.SUBTITLECAT_BASE = 'http://127.0.0.1:' + preferred;
   process.env.GTX_BASE = process.env.SUBTITLECAT_BASE + '/translate';
   const gateway=local('server');
-  const port=await gateway.startServer({dataRoot:root});
-  assert.notEqual(port,preferred);
-  const base='http://127.0.0.1:'+port;
+  await gateway.startServer({dataRoot:root});
+  assert.equal(gateway.BACKEND_URL,require('../lib/transport').ENGINE);
+  const base=internal.ORIGIN;
+  session.defaultSession.protocol.handle('tvbox', req => {
+    if (phases.pgsCase && new URL(req.url).pathname === '/api/media_tracks') return internal.handle(new Request(base+'/api/test-pgs-tracks'));
+    return internal.handle(req);
+  });
   const retiredRequests = [];
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['https://*/*', 'http://*/*'] }, (d, cb) => {
     const pathname = new URL(d.url).pathname;
@@ -141,6 +152,7 @@ app.whenReady().then(async()=>{
     if (phases.pgsCase && pathname === '/api/media_tracks') return cb({ redirectURL: base + '/api/test-pgs-tracks' });
     cb({ cancel: !d.url.startsWith(base + '/') });
   });
+  local('mpv').init(ipcMain,root);
   const profile=local('profile').profile(root);
   ipcMain.on('app:profile',(e,r)=>{
     try {assert.equal(e.senderFrame,e.sender.mainFrame); e.returnValue=profile(r);}
@@ -166,7 +178,7 @@ app.whenReady().then(async()=>{
   console.log('PASS source library / Worker module path');
   const main=windowForTest();
   // 升级场景下遗留的开关不能再启动旧服务。
-  profile({ op: 'put', key: 'tvboxw_settings', revision: 0, value: { danmuDefaultOn: true } });
+  profile({ op: 'put', key: 'tvboxw_settings', revision: 0, value: { danmuDefaultOn: true, playerEngine:'browser', muted:true } });
   const appearance='tvboxw_appearance';
   profile({op:'put',key:appearance,revision:0,value:{
     skin:'classic',cardW:234,view:'list',presets:{classic:{gap:12},ocean:{gap:15}}
@@ -213,6 +225,18 @@ app.whenReady().then(async()=>{
   const settings=windowForTest();
   await settings.loadURL(base+'/settings#tab=app');
   await until(settings,"!!document.querySelector('#opt-seekStep')");
+  assert.equal(await run(settings,"document.querySelector('#opt-baiduSeek').value"),'fast');
+  for(const [key,options] of [['videoDecoder',['auto','d3d11va','software']],
+     ['mpvCacheMiB',[0,128,256,512]],['dragPrefetch',[true,false]]]) {
+    for(const val of [...options,options[0]]){
+      await run(settings,"(()=>{const v=document.querySelector('#opt-"+key+"');v.value='"+val+"';v.dispatchEvent(new Event('change'))})()");
+      assert.equal(profile({op:'get',key:'tvboxw_settings'}).value[key],val);
+    }
+  }
+  for (const mode of ['full','fast']) {
+    await run(settings,"(()=>{const v=document.querySelector('#opt-baiduSeek');v.value='"+mode+"';v.dispatchEvent(new Event('change'))})()");
+    assert.equal(profile({op:'get',key:'tvboxw_settings'}).value.baiduSeek,mode);
+  }
   assert.equal(await run(settings, "document.querySelector('#swAutoDanmaku,#swDanmuOn') === null && !document.body.textContent.includes('弹幕')"), true);
   assert.equal(await run(settings,"document.querySelector('#opt-onlineChinese').value"), 'true');
   await run(settings,`var box=document.querySelector('#opt-seekStep');box.value='15';box.dispatchEvent(new Event('change'))`);
@@ -287,6 +311,10 @@ app.whenReady().then(async()=>{
   assert(events.some(e => e.event === 'play_end' && e.kind === 'change_episode' && e.epIndex === 0));
   assert.equal(history[0].epId,'ep2');
   assert.equal(history[0].episodes[0].epId,'ep1');
+  await run(main, "document.querySelector('#navHistory').click()");
+  assert.equal(await run(main, "document.querySelectorAll('#historyHost .h-item').length"), 1);
+  assert.equal(await run(main, "document.querySelector('#historyCount').textContent"), '共 1 部');
+  assert.equal(await run(main, "document.querySelector('#historyBadge').textContent"), '1');
   await run(player, "document.querySelector('video').currentTime=35");
   await until(player, "!document.querySelector('video').seeking && document.querySelector('video').currentTime>=35");
   await run(player, "document.querySelectorAll('.line-chips button')[1].click()");
@@ -366,6 +394,7 @@ app.whenReady().then(async()=>{
       if (events.slice(subEvents).some(e => e.epIndex === index && e.event === event)) return;
       await delay(60);
     }
+    console.error(events.slice(subEvents),phases,await run(win,'document.body.innerText.slice(-400)'));
     throw Error('未收到字幕事件 ' + event + ' ' + index);
   }
   await win.loadURL(base + '/player.html?v=subtitles#p=' + encodeURIComponent(Buffer.from(JSON.stringify(subArgs)).toString('base64')));
@@ -391,6 +420,16 @@ app.whenReady().then(async()=>{
   win.destroy();
   phases.subtitleCase = false;
   console.log('PASS subtitles / ignore legacy mismatches / Chinese only / explicit one-episode translation / next episode');
+  const failed = windowForTest(true);
+  const resolvesBefore = phases.resolves;
+  const missing = { ...payload, vodId: 'unavailable', openedAt: Date.now() };
+  await failed.loadURL(base + '/player.html?v=missing#p=' + encodeURIComponent(Buffer.from(JSON.stringify(missing)).toString('base64')));
+  await until(failed, "document.querySelector('#fatalBox').offsetWidth>0");
+  assert(await run(failed, "document.querySelector('#fatalText').textContent.includes('没有可播放')"));
+  assert(await run(failed, "document.querySelector('#btnShareCopy').offsetWidth>0"));
+  assert.equal(phases.resolves, resolvesBefore);
+  failed.destroy();
+  console.log('PASS unavailable share / original link available / no playback request');
   phases.pgsCase = true;
   phases.rejectLogin = true;
   phases.calls = 0;
@@ -399,6 +438,8 @@ app.whenReady().then(async()=>{
   await until(player, "document.querySelector('video').readyState>=3 && document.querySelector('video').currentTime>0");
   const recovered = events.findLast(e => e.event === 'play_ok');
   assert.equal(recovered.attempt, 2);
+  assert(!Object.hasOwn(recovered, 'detailMs'));
+  assert(recovered.readyMs >= 0 && Math.abs(recovered.readyMs - recovered.durationMs) < 100);
   assert.equal(phases.calls, 2);
   assert.equal(recovered.lineIndex, 1);
   assert.equal(recovered.epIndex, 1);
@@ -413,6 +454,32 @@ app.whenReady().then(async()=>{
   await delay(100);
   assert(events.some(e => e.session === recovered.session && e.event === 'play_end' && e.kind === 'close'));
   console.log('PASS login failure skips retry / same episode fallback / window close diagnostics');
+  if (process.env.TVBOX_TEST_NATIVE) {
+    const settings = profile({op:'get',key:'tvboxw_settings'});
+    const engine = playerEngine=>profile({op:'put',key:'tvboxw_settings',revision:profile({op:'get',key:'tvboxw_settings'}).revision,value:{...settings.value,playerEngine,muted:true}});
+    engine('mpv');
+    phases.movie=fs.readFileSync(process.env.TVBOX_TEST_NATIVE);
+    const movie=windowForTest(true);
+    const args={...payload,vodId:'native',openedAt:Date.now()};
+    const start=events.length;
+    try {
+      await movie.loadURL(base + '/player.html?v=native#p=' + encodeURIComponent(Buffer.from(JSON.stringify(args)).toString('base64')));
+      await until(movie,"document.querySelector('.mpv-output') && document.querySelector('video').currentTime>0.2 && document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames>1");
+      await run(movie,"document.querySelector('video').pause();document.querySelector('video').currentTime=2.5");
+      await until(movie,"!document.querySelector('video').seeking && document.querySelector('video').currentTime>=2.4");
+      await run(movie,"document.querySelector('#btnInfo').click();document.querySelector('video').play()");
+      await until(movie,"document.querySelector('#playInfo').innerText.includes('libmpv') && document.querySelector('video').currentTime>2.7");
+      assert(events.slice(start).some(e=>e.event==='first_frame'));
+      assert(!events.slice(start).some(e=>e.event==='mpv_error'));
+      await until(movie,"document.querySelector('video').currentTime>3.8");
+      const output=await run(movie,"(()=>{const v=document.querySelector('video'),c=document.querySelector('.mpv-output');return {w:c.width,h:c.height,frames:v.getVideoPlaybackQuality().totalVideoFrames,nonblack:c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((x,i)=>i%4!==3&&x>80)}})()");
+      assert(output.nonblack && output.frames>5);
+      await run(movie,"document.querySelector('#btnRotate').click()");
+      assert(await run(movie,"document.querySelector('.mpv-output').style.transform.includes('90deg')"));
+      console.log('PASS libmpv / embedded frames / seek / controls',output);
+    } catch(e) {console.error(events.slice(start));throw e;}
+    finally {movie.destroy();phases.movie=null;engine('browser');}
+  }
   if (process.env.TVBOX_TEST_MEDIA) {
     phases.movie = fs.readFileSync(process.env.TVBOX_TEST_MEDIA);
     const movie = windowForTest(true);
@@ -434,6 +501,8 @@ app.whenReady().then(async()=>{
     await closing;
     await delay(100);
     const stopped = events.find(e => e.session === active.session && e.event === 'play_end');
+    assert(events.some(e => e.session === active.session && e.event === 'audio_decoded' && e.audioBytes > 0));
+    assert(stopped?.audioBytes > 0);
     assert(stopped?.kind === 'close' && stopped.seeks >= 1 && stopped.frames > 3);
     console.log('PASS H.264 playback / first frame / pause / seek / close', {
       readyMs: active.readyMs, firstFrameMs: frame.frameMs, seeks: stopped.seeks, frames: stopped.frames, dropped: stopped.dropped
@@ -511,11 +580,66 @@ app.whenReady().then(async()=>{
       await closing;
     }
   }
+  // 同一详情有两个站点入口。用临时数据验证分集检索、原站续播、同名不同作品与删除范围。
+  const historyKey = 'tvbox_play_history';
+  const stored = () => profile({ op: 'get', key: historyKey });
+  const series = { siteKey: 'a', siteName: '站点 A', sourceId: 'builtin', vodId: '/show/71', vodName: '长夜',
+    vodPic: '/assets/icon-192.png', lineName: '原画', duration: 1400, epName: '第2集', epId: 'e2', currentTime: 90 };
+  const now = Date.now();
+  const sample = [
+    { ...series, updatedAt: now - 3000, episodes: [
+      { ...series, epName: '第1集', epId: 'e1', currentTime: 1053, updatedAt: now - 86400000 }
+    ] },
+    { ...series, epName: '第3集', epId: 'e3', siteKey: 'b', siteName: '站点 B', currentTime: 317, updatedAt: now },
+    { ...series, vodId: '/show/72', updatedAt: now - 2000 }
+  ];
+  assert(profile({ op: 'put', key: historyKey, value: sample, revision: stored().revision }).ok);
+  await main.loadURL(base + '/?history=1');
+  await until(main, "!!document.querySelector('#homeGridHost .vcard')");
+  const click = selector => run(main, `document.querySelector(${JSON.stringify(selector)}).click()`);
+  const count = selector => run(main, `document.querySelectorAll(${JSON.stringify(selector)}).length`);
+  const searchHistory = query => run(main, `(() => {
+    const input = document.querySelector('#historyQuery');
+    input.value = ${JSON.stringify(query)};
+    input.dispatchEvent(new Event('input'));
+  })()`);
+  const openHistory = async selector => {
+    opened = null;
+    await click(selector);
+    for (let i = 0; i < 40 && !opened; i++) await delay(25);
+    const { siteKey, resume } = readPayload(new URL(opened).hash);
+    return [siteKey, resume.epId, resume.startSeek];
+  };
+  assert.equal(await count('#recentShelf .shelf-record'), 2);
+  await click('#navHistory');
+  assert.equal(await count('.h-item'), 2);
+  assert.equal(await count('.h-episode'), 0);
+  assert.deepEqual(await openHistory('.h-item .primary'), ['b', 'e3', 317]);
+  await click('.h-toggle');
+  assert.equal(await count('.h-episode'), 3);
+  assert.deepEqual(await openHistory('.h-episode:last-child .h-resume'), ['a', 'e1', 1053]);
+  await searchHistory('第1集');
+  assert.equal(await count('.h-item'), 1);
+  assert.deepEqual(await openHistory('.h-item'), ['a', 'e1', 1053]);
+  await searchHistory('');
+  assert.deepEqual(stored().value, sample);
+  await click('.h-toggle');
+  await click('.h-episode:last-child .icon-btn');
+  assert.equal(stored().value[0].episodes.length, 0);
+  await run(main, 'window.confirm = () => false; void 0');
+  await click('.h-actions .icon-btn');
+  assert.equal(stored().value.length, 3);
+  await run(main, 'window.confirm = () => true; void 0');
+  await click('.h-actions .icon-btn');
+  assert.deepEqual(stored().value, [sample[2]]);
+  assert.equal(await count('#recentShelf .shelf-record'), 1);
+  assert.equal(await run(main, "document.querySelector('#historyBadge').textContent"), '1');
+  console.log('PASS one history card per series / latest and earlier resume / search / scoped removal');
   assert.deepEqual(retiredRequests, []);
   console.log('PASS no overlay controls, settings, script or requests during playback and switching');
   assert.deepEqual(errors,[]);
   console.log('PASS settings / playback / stats / favorites / next episode / stop at last episode');
   for (const win of [settings, main]) win.destroy();
-  gateway.stopServer();stub.close();
+  gateway.stopServer();stub.close();engineStub.close();
   clearTimeout(timer);app.exit(0);
 }).catch(e=>{console.error(e);app.exit(1);});

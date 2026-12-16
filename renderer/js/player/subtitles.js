@@ -46,6 +46,7 @@ export function createSubtitles({
   }
 
   function clearSubTracks() {
+    S.mpv?.send('sid','no');
     for (const t of video.querySelectorAll('track')) {
       try { if (t.src && t.src.startsWith('blob:')) URL.revokeObjectURL(t.src); } catch (e) {}
       t.remove();
@@ -57,6 +58,7 @@ export function createSubtitles({
 
   function mountVtt(name, vtt) {
     clearSubTracks();
+    if(S.mpv) { S.mpv.send('sub',vtt); return; }
     const track = document.createElement('track');
     track.kind = 'subtitles';
     track.label = name;
@@ -237,6 +239,13 @@ export function createSubtitles({
           logDiag({ event: 'online_sub_first', kind, waitMs: Math.round(performance.now() - onlineAt) });
         }
         addEmbeddedCues(state, 'embedded', msg.blocks);
+        if (S.mpv) {
+          const lines = state.list.map(cue=>{
+            const times=cueTimes.get(cue) || [cue.startTime,cue.endTime];
+            return fmtVttTime(times[0])+' --> '+fmtVttTime(times[1])+'\n'+cue.text+'\n';
+          });
+          S.mpv.send('sub','WEBVTT\n\n'+lines.join('\n'));
+        }
       }
       if (!current()) return;
       if (!complete || !state.list.length) throw Error('在线源无可用字幕');
@@ -425,6 +434,14 @@ export function createSubtitles({
     S.subtitleOff = false;
     S.manualTrack = true;
     if (!auto) rememberTrack({ off: false, sub: track.lang || track.name || track.title });
+    if(S.mpv) {
+      clearSubTracks();
+      S.extSubApplied=true;
+      S.mpv.send('sid',track.trackId);
+      updateSubBtn('external',track.name || track.lang);
+      renderSubMenu();
+      return;
+    }
     const raw = currentRawUrl();
     if (!raw) return;
     const gen = S.gen;

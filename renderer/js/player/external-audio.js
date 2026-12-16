@@ -9,7 +9,7 @@ import { isHlsUrl } from '../spider.js';
 // PCM 流自然结束时，视频距片尾不足此秒数才算「到片尾」（须大于 PCM 领先量）
 const EXT_AUDIO_END_SLACK = 12;
 const EXT_AUDIO_MAX_FAILS = 3;                 // 断流续拉次数上限
-const EXT_AUDIO_OK_BYTES = 48000 * 4 * 10;     // 本流已产出 10s 音频 = 中途断流，失败计数重新来
+const EXT_AUDIO_OK_BYTES = 48000 * 4 * 10;     // 至少 10 秒的音频实际完成排期才重置失败计数
 // 起流后这么久仍没有任何声音排期 → 判定本流挂住，重开（原画冷启动要等 ffmpeg 读
 // 头部+索引+定位三次串行请求，实测 27GB 文件首字节约 4s，慢网更久——阈值留足余量）
 const EXT_AUDIO_SILENT_MS = 30000;
@@ -63,7 +63,7 @@ export function createExternalAudio({ video, S, currentRawUrl, log = () => {}, n
       const myCtrl = ExtAudio.ctrl = new AbortController();
       const signal = myCtrl.signal;
       const current = () => ExtAudio.on && gen === ExtAudio.gen && !signal.aborted && ExtAudio.ctrl === myCtrl;
-      let streamBytes = 0;   // 本流已消费的 PCM 字节（推算 pts 及判定连续故障）
+      let streamBytes = 0, scheduledBytes = 0;   // 已读取的旧数据不等于已排期的声音
       ExtAudio.lastPcmAt = ExtAudio.streamAt = Date.now();   // 从请求发出开始计时，覆盖等不到响应头的情况
       try {
         const index = Math.max(0, S.audioIdx || 0);
@@ -110,11 +110,13 @@ export function createExternalAudio({ video, S, currentRawUrl, log = () => {}, n
           // 直到追上视频当前位置才开始调度（修复：漂移超限→重开流→更慢
           // 的死循环，实测原画冷启动 10-30s 必触发）
           const pts = ss + streamBytes / BYTES_PER_SEC;
-          const vnow = video.currentTime || 0;
+          const vnow = (video.currentTime || 0) - (Number(S.trackPrefs?.audioOffset) || 0);
           const stale = pts + usable / BYTES_PER_SEC < vnow - 0.15;
           streamBytes += usable;
-          if (streamBytes >= EXT_AUDIO_OK_BYTES) ExtAudio.fails = 0;
-          if (!stale) ExtAudio.feed(batch, usable, pts);
+          if (!stale) {
+            scheduledBytes += ExtAudio.feed(batch, usable, pts) || 0;
+            if (scheduledBytes >= EXT_AUDIO_OK_BYTES) ExtAudio.fails = 0;
+          }
           return true;
         };
         while (current()) {
@@ -137,9 +139,9 @@ export function createExternalAudio({ video, S, currentRawUrl, log = () => {}, n
         if (filled >= 4 && !await dispatch(filled - filled % 4)) return;
         if (!current()) return;
         if (ExtAudio.nearVideoEnd()) ExtAudio.eof = true;
-        else ExtAudio.retry('eof', streamBytes);
+        else ExtAudio.retry('eof', scheduledBytes);
       } catch (e) {
-        if (current()) ExtAudio.retry('network', streamBytes);
+        if (current()) ExtAudio.retry('network', scheduledBytes);
       }
     },
     // 网络异常与提前 EOF 共享重试上限。暂停、拖动和换集必须连同延时任务一起撤销。
@@ -157,6 +159,8 @@ export function createExternalAudio({ video, S, currentRawUrl, log = () => {}, n
       const ctrl = ExtAudio.ctrl;
       ExtAudio.retryTimer = setTimeout(() => {
         ExtAudio.retryTimer = 0;
+        // 网络抖动恢复后取消原本的缺音重开，不中断已重新排期的声音。
+        if (kind === 'underflow' && ExtAudio.nextStart > ExtAudio.ctx.currentTime + 0.05) return;
         if (ctrl === ExtAudio.ctrl && !ctrl.signal.aborted) ExtAudio.resync();
       }, 1500 * ExtAudio.fails);
     },
@@ -206,6 +210,7 @@ export function createExternalAudio({ video, S, currentRawUrl, log = () => {}, n
       src.start(when);
       ExtAudio.srcs.push(src);
       src.onended = () => { const i = ExtAudio.srcs.indexOf(src); if (i >= 0) ExtAudio.srcs.splice(i, 1); };
+      return n * 4;
     },
     checkSync() {
       if (!ExtAudio.on || !ExtAudio.ctx || ExtAudio.ctx.state !== 'running' || video.paused || video.seeking || ExtAudio.retryTimer || ExtAudio.eof) return;
@@ -242,7 +247,9 @@ export function createExternalAudio({ video, S, currentRawUrl, log = () => {}, n
     resync() {
       if (!ExtAudio.on || !ExtAudio.gain || ExtAudio.hold || video.paused || video.seeking) return;
       ExtAudio.cut();
-      ExtAudio.stream(Math.max(0, (video.currentTime || 0) - 0.3), ExtAudio.gen);
+      if (video.readyState < 3) { ExtAudio.hold = true; return; }
+      const offset = Number(S.trackPrefs?.audioOffset) || 0;
+      ExtAudio.stream(Math.max(0, (video.currentTime || 0) - offset - 0.3), ExtAudio.gen);
     },
     killSrcs() {
       for (const s of ExtAudio.srcs) { try { s.stop(); } catch (e) {} }
