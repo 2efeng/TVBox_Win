@@ -230,18 +230,17 @@ function selectSource(idx, opts = {}) {
   return loadActiveSource(opts);
 }
 
-/** 切换/加载源时的占位：立即清空上一个源的内容，给出可见的加载状态 */
-function showSourceLoadingUI(srcName) {
+/** 切换/加载源时的占位：立即清空上一个源的内容，只保留骨架屏。 */
+function showSourceLoadingUI() {
   spotlight.clear();
   $('#homeNotice').innerHTML = '';
   $('#homeGridHost').innerHTML = '';
   $('#categoryBar').innerHTML = '';
   $('#filterPanel').classList.add('hidden');
   content.scrollTop = 0;
-  $('#homeGridHost').append(skeletonGrid(12));
-  $('#homeNotice').append(el('div', { class: 'notice-card', 'data-kind': 'src-loading' },
-    el('div', { class: 'nc-title' }, `正在加载源「${srcName}」…`),
-    el('div', { class: 'nc-desc' }, '部分发布页源首次加载需要 5~30 秒，请稍候。')));
+  const grid = skeletonGrid(12);
+  grid.dataset.kind = 'src-loading';
+  $('#homeGridHost').append(grid);
 }
 
 /** 源加载失败的明确错误卡片（含重试），不再让旧内容悄悄留在屏幕上 */
@@ -579,10 +578,7 @@ async function loadSiteHome(retried) {
       el('button', { class: 'btn primary', onclick: openAddSourceModal }, '添加源')));
     return;
   }
-  const loading = el('div', { class: 'muted', role: 'status', hidden: true },
-    `正在加载「${state.site.name || state.site.key}」的首页…`);
-  $('#homeGridHost').append(loading, skeletonGrid(18));
-  const slow = setTimeout(() => { loading.hidden = false; }, 2500);
+  $('#homeGridHost').append(skeletonGrid(18));
   state.loadingHome = true;
   try {
     // 部分站点在 init 里取 Cookie/域名（如工作量证明挑战），首页必须等它完成。
@@ -619,17 +615,16 @@ async function loadSiteHome(retried) {
     }
     // 源站上游超时/网络类错误 → 自动重试一次（drpy 源首次冷连接常见）
     if (!retried && /超时|timeout|network|ENOTFOUND|ECONN|EAI_AGAIN|fetch failed|socket hang up/i.test(msg)) {
+      logInfo('Spider', `「${state.site.name || state.site.key}」首次连接超时，自动重试`);
       const host = $('#homeGridHost');
       host.innerHTML = '';
       host.append(el('div', { class: 'detail-loading' },
-        el('div', { class: 'spinner' }),
-        el('div', { class: 'muted' }, `首次连接 ${state.site.name || state.site.key} 超时，正在自动重试…`)));
+        el('div', { class: 'spinner' })));
       setTimeout(() => { if (gen === state.siteLoadGen) loadSiteHome(true); }, 1500);
       return;
     }
     renderSiteError(msg);
   } finally {
-    clearTimeout(slow);
     if (gen === state.siteLoadGen) {
       state.loadingHome = false;
     }

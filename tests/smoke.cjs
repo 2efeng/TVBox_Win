@@ -474,7 +474,7 @@ app.whenReady().then(async()=>{
   await run(settings, "srcListHost.lastChild.querySelector('button').click()");
   await until(main, "!!window.finishSource && siteBtn.disabled");
   await run(main, "finishHome(); new Promise(resolve=>setTimeout(resolve,0))");
-  assert(await run(main, "!homeGridHost.querySelector('.vname') && !!homeNotice.querySelector('[data-kind=src-loading]')"));
+  assert(await run(main, "!homeGridHost.querySelector('.vname') && !!homeGridHost.querySelector('[data-kind=src-loading]')"));
   await run(main, "finishSource()");
   await run(settings,"window.confirm=()=>true;document.querySelectorAll('#srcListHost .danger')[1].click()");
   await until(main,"!document.querySelector('#sourceMenu').textContent.includes('临时站点')");
