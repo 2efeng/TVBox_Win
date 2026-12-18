@@ -10,12 +10,11 @@ const tls = require('tls');
 const path = require('path');
 const fs = require('fs');
 const { attachBackendLog } = require('./diagnostics');
+const logger = require('./logger');
 const { readSystemProxy } = require('./system-proxy');
 
 const transport = require('../lib/transport');
 const BACKEND_URL = transport.ENGINE;
-
-const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
 
 let proc = null;
 let stopping = false;
@@ -39,35 +38,7 @@ function backendScript() {
     .replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
 }
 
-let logStream = null;
-let logRotateTimer = null;
 let currentLog = null;
-function logFileOf(dataDir) { return path.join(dataDir, 'logs', 'backend.log'); }
-function ensureLogStream(dataDir) {
-  if (logStream) return logStream;
-  try {
-    fs.mkdirSync(path.join(dataDir, 'logs'), { recursive: true });
-    logStream = fs.createWriteStream(logFileOf(dataDir), { flags: 'a' });
-    const stream = logStream;
-    stream.on('error', () => { if (logStream === stream) logStream = null; });
-  } catch (e) { logStream = null; }
-  return logStream;
-}
-// 日志逐行过滤后按需获取当前输出流，轮转时不再拆掉子进程管道。
-function startLogRotation(dataDir) {
-  if (logRotateTimer) return;
-  logRotateTimer = setInterval(() => {
-    const file = logFileOf(dataDir);
-    try {
-      if (!logStream || fs.statSync(file).size < LOG_ROTATE_BYTES) return;
-      logStream.end();
-      logStream = null;
-      // 同目录改名，失败时保留原文件，下次继续尝试。
-      fs.renameSync(file, file + '.1');
-    } catch {}
-  }, 60000);
-  logRotateTimer.unref();
-}
 
 /**
  * 出网代理解析（async，每次 spawn 重探，结果仅本次使用）：
@@ -236,14 +207,13 @@ function doSpawn() {
 
   console.log(`[BackendBridge] backend spawned (#${startCount}) transport=pipe`);
 
-  currentLog = attachBackendLog(proc, line => {
-    const stream = ensureLogStream(dataDir);
-    if (stream && !stream.destroyed && !stream.writableEnded) stream.write(line);
+  currentLog = attachBackendLog(proc, (line, level) => {
+    logger.writeLine('backend', level, line, { root: dataDir });
   });
-  startLogRotation(dataDir);
 
   proc.on('exit', (code) => {
-    console.log(`[BackendBridge] backend exited code=${code} lived=${Math.round((Date.now() - spawnedAt) / 1000)}s restartIn=${backoffMs}ms`);
+    const exitLog = code === 0 || stopping ? console.log : console.warn;
+    exitLog(`[BackendBridge] backend exited code=${code} lived=${Math.round((Date.now() - spawnedAt) / 1000)}s restartIn=${backoffMs}ms`);
     proc = null;
     if (stopping) return;
 
@@ -276,8 +246,6 @@ function start() {
 function stop() {
   stopping = true;
   currentLog?.flush();
-  clearInterval(logRotateTimer);
-  logRotateTimer = null;
   if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
   if (proc) {
     try { proc.kill(); } catch (e) {}

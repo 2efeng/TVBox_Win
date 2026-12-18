@@ -18,6 +18,7 @@ import { skipResourceKey, skipTimes, fitsVideo } from './player/skip-segments.js
 
 import { createPlaybackMonitor, createKeySeek, launchOffset, isPanProxy } from './player/playback-monitor.js';
 import { readPayload } from './player-context.js';
+import { logInfo } from './logger.js';
 
 const payload = readPayload();
 const payloadValid = payload && payload.playUrl && (payload.ep || payload.mode === 'detail');
@@ -478,8 +479,8 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, media, recovery) {
     const stayPaused=started ? video.paused : paused;
     const mode=next.browser?'browser':reason==='texture'?'texture':'software';
     logDiag({event:'mpv_fallback',reason:mode});
-    if (next.browser) toast('原生内核播放失败，正在尝试兼容播放','',2800);
-    else if (mode==='software') toast('正在尝试软件解码','',2400);
+    if (next.browser) toast('原生内核播放失败，正在尝试兼容播放','warn',2800);
+    else if (mode==='software') toast('正在尝试软件解码','warn',2400);
     saveProgress();
     doSelect(position,{paused:stayPaused,fromStart:true,recovery:next});
   }
@@ -560,10 +561,10 @@ function fail(kind, msg, stage) {
       S.audioBadLines.add(failedName);
       S.audioAutoOff = true;
       S.audioSwitchTried.add(failedName);
-      toast(`转码线路（${failedName}）连续起播失败，本集保持原线路静音播放`, '', 3600);
+      toast(`转码线路（${failedName}）连续起播失败，本集保持原线路静音播放`, 'warn', 3600);
     } else {
       S.audioSwitchCooldown.set(failedName, Date.now() + 120000);
-      toast(`转码线路（${failedName}）起播失败，稍后自动重试；先回退原线路`, '', 3600);
+      toast(`转码线路（${failedName}）起播失败，稍后自动重试；先回退原线路`, 'warn', 3600);
     }
     S.lineIndex = ctx.lineIndex;
     S.epIndex = ctx.epIndex;
@@ -575,7 +576,7 @@ function fail(kind, msg, stage) {
   // stoken / 过期 / 转存 → 刷新详情重试同集（60s 限流）
   if (reason === 'refresh' && Date.now() - S.lastDetailRefresh > 60000) {
     S.lastDetailRefresh = Date.now();
-    toast('播放链接疑似过期，正在刷新选集…', '', 2600);
+    toast('播放链接疑似过期，正在刷新选集…', 'warn', 2600);
     refreshLinesFromDetail(true).then((ok) => {
       if (S.gen !== failingGen) return;
       if (ok) doSelect(pos > 3 ? pos : S.startSeek, { refresh: true });
@@ -593,7 +594,7 @@ function fail(kind, msg, stage) {
   const staleLink = S.fromCache && S.startMs == null && mediaError === 4;
   if ((kind !== 'decode' || staleLink) && !permanent && !switchOnTimeout && !S.autoRetryUsed && stage !== 'seek') {
     S.autoRetryUsed = true;
-    toast(`${msg}，正在自动重试…`, '', 2200);
+    toast(`${msg}，正在自动重试…`, 'warn', 2200);
     doSelect(pos > 3 ? pos : S.startSeek, { refresh: true });
     return;
   }
@@ -614,7 +615,7 @@ function switchLine(li) {
   if (li === S.lineIndex && S.canplayed) return;
   const index = matchEpisode(currentLine(), S.epIndex, S.lines[li]);
   if (index < 0) {
-    toast('此线路没有匹配到当前集，已打开第一集，可在右侧重新选集', '', 4000);
+    toast('此线路没有匹配到当前集，已打开第一集，可在右侧重新选集', 'warn', 4000);
     selectEp(li, 0, 0);
     return;
   }
@@ -626,7 +627,7 @@ function switchToNextLine(seek) {
   const nextLi = findNextUntriedLine();
   if (nextLi < 0) return false;
   S.epIndex = matchEpisode(currentLine(), S.epIndex, S.lines[nextLi]);
-  toast('切换到线路：' + S.lines[nextLi].name, '', 2200);
+  logInfo('Player', '切换到线路：' + S.lines[nextLi].name);
   S.lineIndex = nextLi;
   S.autoRetryUsed = false;
   doSelect(seek);
@@ -715,7 +716,7 @@ async function autoSwitchToDecodableLine(badCodecs) {
     // 偶发超时，永久拉黑会让整集卡在无声）；确认音轨不可解=永久跳过
     let ok = false;
     let resolveErr = false, verifiedPlay;
-    toast(`正在尝试转码线路：${tgt.name}…`, '', 2400);
+    toast(`正在尝试转码线路：${tgt.name}…`, 'warn', 2400);
     try {
       const data = await safeFetchJson(payload.playUrl, { flag: tgt.name, id: tgt.eps[ei].id }, 60000, playbackListeners.signal);
       if (gen !== S.gen || playbackListeners.signal.aborted) return true;
@@ -752,7 +753,7 @@ async function autoSwitchToDecodableLine(badCodecs) {
     // 入口时刻的进度会丢掉这段已看内容）
     const posNow = video.currentTime || 0;
     S.audioSwitchCtx = { lineIndex: S.lineIndex, epIndex: S.epIndex, pos: posNow > 3 ? posNow : 0 };
-    toast(`音轨 ${badCodecs.join('、')} 无法解码（无声），已切换到转码线路：${tgt.name}`, '', 3200);
+    toast(`音轨 ${badCodecs.join('、')} 无法解码（无声），已切换到转码线路：${tgt.name}`, 'warn', 3200);
     S.lineIndex = target;
     S.epIndex = ei;
     doSelect(S.audioSwitchCtx.pos);
@@ -803,7 +804,7 @@ async function applyMediaTracks(meta, gen, rawUrl0) {
       const goodIdx = S.audioTracks.findIndex((t) => !isUndecodableAudio(t.codec));
       const firstBad = S.audioTracks[0] && isUndecodableAudio(S.audioTracks[0].codec);
       if (firstBad && goodIdx > 0 && S.audioIdx < 0 && !isHlsUrl(currentRawUrl() || '')) {
-        toast(`默认音轨为 ${S.audioTracks[0].codec}（浏览器无法解码、无声），已自动切换到音轨：${S.audioTracks[goodIdx].name || '#' + goodIdx}`, 'ok', 4000);
+        toast(`默认音轨为 ${S.audioTracks[0].codec}（浏览器无法解码、无声），已自动切换到音轨：${S.audioTracks[goodIdx].name || '#' + goodIdx}`, 'warn', 4000);
         S.audioSwitchCtx = null;   // 音轨内切换不涉换线，无回退现场
         switchAudioTrack(goodIdx, true);
       }
@@ -955,7 +956,7 @@ function nextEpisode(user) {
     selectEp(S.lineIndex, S.epIndex + 1, 0);
   } else if (S.lineIndex < S.lines.length - 1) {
     selectEp(S.lineIndex + 1, 0, 0);
-  } else if (user) toast('已经是最后一集了');
+  } else if (user) logInfo('Player', '已经是最后一集');
 }
 function prevEpisode() {
   if (S.epIndex > 0) selectEp(S.lineIndex, S.epIndex - 1, 0);
@@ -1557,7 +1558,7 @@ async function bootstrap() { window.__bootDone = true;
       }
       const target = resolveEpisode(S.lines, resume);
       if (resume && !target) {
-        toast('线路或剧集已变更，请在选集面板重新选择。旧进度已保留。', '', 5500);
+        toast('线路或剧集已变更，请在选集面板重新选择。旧进度已保留。', 'warn', 5500);
         showLoad(false);
         $('#sidePanel').classList.remove('away');
         renderSidePanel();

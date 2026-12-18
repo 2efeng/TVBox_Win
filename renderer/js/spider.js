@@ -47,7 +47,9 @@ export async function spiderCall(site, action, body, extSrc, timeoutMs = 60000, 
  * 解析 vod_play_from / vod_play_url → [{name, eps:[{name,id}]}]
  */
 export function parseLines(vod) {
-  const froms = String(vod.vod_play_from || '').split('$$$').map(s => s.trim()).filter(Boolean);
+  // 保持线路名与播放地址组按下标对齐：部分源会给出“线路A$$$$$$$$$$$$”这种
+  // 只有首组有名字的写法，过滤空项会让后续线路名整体错位。
+  const froms = String(vod.vod_play_from || '').split('$$$').map(s => s.trim());
   const groups = String(vod.vod_play_url || '').split('$$$');
   const lines = [];
   const n = Math.max(froms.length, groups.length);
@@ -58,7 +60,7 @@ export function parseLines(vod) {
       const segTrim = seg.trim();
       if (!segTrim) continue;
       const dollar = segTrim.indexOf('$');
-      if (dollar > 0) {
+      if (dollar >= 0) {
         eps.push({ name: segTrim.slice(0, dollar).trim() || `第${eps.length + 1}集`, id: segTrim.slice(dollar + 1).trim() });
       } else {
         eps.push({ name: `第${eps.length + 1}集`, id: segTrim });

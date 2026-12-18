@@ -17,6 +17,7 @@ import { showLiveHealth } from './home/live-health.js';
 import { launchPlayerWindow, resumeInfo } from './player-context.js';
 import './home/share.js';
 import { I } from './icons.js';
+import { logInfo, logWarn } from './logger.js';
 
 // ===================== 全局状态 =====================
 const state = {
@@ -29,6 +30,7 @@ const state = {
   tid: '', tidName: '',
   extend: {},
   page: 1, pagecount: 1,
+  seenIds: new Set(),
   loadingHome: false,
   view: 'home',
   searchCtl: null,
@@ -203,6 +205,7 @@ function clearCurrentSource() {
   state.filters = {};
   state.extend = {};
   state.page = state.pagecount = 1;
+  state.seenIds = new Set();
   $('#infiniteSentinel').classList.add('hidden');
   $('#liveHealth').classList.add('hidden');
   renderSiteMenu();
@@ -355,6 +358,7 @@ async function loadActiveSource(opts = {}) {
     if (srcStale()) return false;
     applyConfig(sites, lives, stats, warnings, url, Date.now(), false);
     store.setSourceCache(url, { sites, lives, stats, warnings, updatedAt: Date.now() });
+    logInfo('Source', `已加载源「${src.name || '未命名'}」：${sites.length} 个站点`);
     // 记录更新时间到源条目（设置页/自动更新判定使用）
     if (store.markSourceUpdated(url)) state.sources = store.getSources();
     if (force) toast(`源已更新${stats && stats.total ? `（${stats.total} 站）` : ''}`, 'ok');
@@ -379,7 +383,7 @@ function applyConfig(list, lives, stats, warnings, sourceUrl, updatedAt, fromCac
   const { sites, site } = prepareSites(list, prevKey || store.getActiveSiteKey());
   state.config = { sites, lives, parses: [], stats, warnings, sourceUrl, updatedAt };
   updateSourcePill();
-  if (warnings && warnings.length && !fromCache) toast(warnings[0], '', 3200);
+  if (warnings && warnings.length && !fromCache) toast(warnings[0], 'warn', 3200);
   // 首次加载、站点变更或缓存中的锁定状态已变化时，重新加载首页。
   const lockChanged = (site?._ok === false) !== (state.site?._ok === false);
   if (site && (!state.site || (site.key || site.name) !== prevKey || lockChanged)) {
@@ -431,7 +435,7 @@ function renderSiteMenu() {
       title: s._ok === false ? (s._reason || 'Windows 版暂不支持该站点') : s.name,
       onclick: () => {
         $('#siteDrop').classList.remove('open');
-        if (s._ok === false) return toast(s._reason || 'Windows 版暂不支持该站点', '', 4000);
+        if (s._ok === false) return toast(s._reason || 'Windows 版暂不支持该站点', 'warn', 4000);
         selectSite(s);
       }
     },
@@ -581,7 +585,8 @@ async function loadSiteHome(retried) {
   const slow = setTimeout(() => { loading.hidden = false; }, 2500);
   state.loadingHome = true;
   try {
-    spiderCall(state.site, 'init', {}, state.config.sourceUrl, 20000).catch(() => {});
+    // 部分站点在 init 里取 Cookie/域名（如工作量证明挑战），首页必须等它完成。
+    await spiderCall(state.site, 'init', {}, state.config.sourceUrl, 20000).catch(() => {});
     const data = await spiderCall(state.site, 'home', {}, state.config.sourceUrl, 45000);
     if (gen !== state.siteLoadGen) return;
     if (data.error) throw new Error(data.error);
@@ -726,6 +731,7 @@ async function loadCategory(tid, tidName, extend, append = false) {
   if (!append) spotlight.clear();
   const gen = beginSiteLoad();
   if (!state.site) return;
+  let loadedOk = false;
   state.loadingHome = true;
   state.tid = tid; state.tidName = tidName || '';
   state.extend = extend || {};
@@ -767,15 +773,51 @@ async function loadCategory(tid, tidName, extend, append = false) {
         el('span', { class: 'muted' }, '筛选条件暂未加载，已显示普通分类。'),
         el('button', { class: 'btn sm', onclick: retryCurrentPage }, '重新加载筛选')));
     }
-    state.pagecount = data.pagecount || 1;
+    const page = state.page;
+    const rawList = Array.isArray(data.list) ? data.list : [];
+    const cardKey = item => {
+      const id = item?.vod_id ?? item?.id;
+      return id !== undefined && id !== null && String(id) !== ''
+        ? String(id)
+        : `${item?.vod_name || ''}\u0000${item?.vod_pic || ''}`;
+    };
+    let list = rawList;
+    if (append) {
+      // 有些源忽略 pg、重复返回第一页，或最后一页之后仍返回旧数据。
+      // 只追加本分类从未出现过的条目，没有新条目就视为已经到底。
+      const fresh = [];
+      for (const item of rawList) {
+        if (typeof item?.vod_name !== 'string' || !item.vod_name.trim()) continue;
+        const key = cardKey(item);
+        if (state.seenIds.has(key)) continue;
+        state.seenIds.add(key);
+        fresh.push(item);
+      }
+      list = fresh;
+    } else {
+      state.seenIds = new Set();
+      list = rawList.filter(item => typeof item?.vod_name === 'string' && item.vod_name.trim());
+      for (const item of list) state.seenIds.add(cardKey(item));
+    }
+    // drpy 规则源与部分接口不返回总页数，只按页返回一批数据；拿不到
+    // pagecount 时按“还有下一页”乐观续页，直到空页或重复页为止。
+    const declared = Number(data.pagecount);
+    const total = Number(data.total), limit = Number(data.limit);
+    if (Number.isFinite(declared) && declared >= 1) state.pagecount = Math.max(page, Math.floor(declared));
+    else if (Number.isFinite(total) && total >= 0 && Number.isFinite(limit) && limit > 0) state.pagecount = Math.max(page, Math.ceil(total / limit));
+    else if (data.hasMore !== undefined) state.pagecount = data.hasMore ? page + 1 : page;
+    else if (data.more === true || data.has_more === true) state.pagecount = page + 1;
+    else state.pagecount = rawList.length ? page + 1 : page;
+    if (append && (!rawList.length || !list.length)) state.pagecount = page;
     if (!append) {
       $('#homeGridHost').innerHTML = '';
-      renderVideoCards(data.list || [], $('#homeGridHost'), true);
-      if (!(data.list || []).length) renderEmpty($('#homeGridHost'), '该分类下暂无内容');
+      renderVideoCards(list, $('#homeGridHost'), true);
+      if (!list.length) renderEmpty($('#homeGridHost'), '该分类下暂无内容');
     } else {
-      renderVideoCards(data.list || [], $('#homeGridHost'), false);
+      renderVideoCards(list, $('#homeGridHost'), false);
     }
     if (state.page >= state.pagecount) $('#infiniteSentinel').classList.add('hidden');
+    loadedOk = true;
   } catch (e) {
     if (gen !== state.siteLoadGen) return;
     if (!append) {
@@ -792,22 +834,42 @@ async function loadCategory(tid, tidName, extend, append = false) {
     if (gen === state.siteLoadGen) {
       state.loadingHome = false;
       $('#infiniteSentinel').classList.toggle('hidden', state.page >= state.pagecount);
+      if (loadedOk) scheduleMoreCheck();
     }
   }
 }
 
-// 无限滚动：IntersectionObserver 预加载（rootMargin 60% 提前量，滚动中持续触发），
-// 替代原「尾沿 debounce」——滚到底部不再出现「硬停-等加载-再滚」顿挫
-const sentinelIO = new IntersectionObserver((ents) => {
-  if (!ents.some(x => x.isIntersecting)) return;
+// 无限滚动：IntersectionObserver 负责提前量，滚动事件与加载完成后主动
+// 复检负责兜底。内容追加后 sentinel 可能仍在观察阈值内，此时 IO 不会再次
+// 触发（交叉状态没有变化），只靠 IO 会出现“加载更多”亮着却不再取下一页。
+let moreCheckFrame = 0;
+function scheduleMoreCheck() {
+  if (moreCheckFrame) return;
+  moreCheckFrame = requestAnimationFrame(() => {
+    moreCheckFrame = 0;
+    maybeLoadMore();
+  });
+}
+function maybeLoadMore() {
   if (state.view !== 'home' || !state.tid || state.loadingHome) return;
   if (state.page >= state.pagecount) return;
+  const sentinel = $('#infiniteSentinel');
+  if (!sentinel || sentinel.classList.contains('hidden')) return;
+  const rootRect = content.getBoundingClientRect();
+  if (!rootRect.height) return;
+  const near = sentinel.getBoundingClientRect().top <= rootRect.bottom + rootRect.height * 0.6;
+  if (!near) return;
   state.page++;
   loadCategory(state.tid, state.tidName, { ...state.extend }, true);
+}
+const sentinelIO = new IntersectionObserver((ents) => {
+  if (ents.some(x => x.isIntersecting)) scheduleMoreCheck();
 }, { root: content, rootMargin: '60% 0px' });
 sentinelIO.observe($('#infiniteSentinel'));
+content.addEventListener('scroll', scheduleMoreCheck, { passive: true });
 
 function renderSiteError(msg) {
+  logWarn('Spider', `「${state.site?.name || state.site?.key || '站点'}」加载失败：${msg || '未知错误'}`);
   $('#homeGridHost').innerHTML = '';
   const host = $('#homeNotice');
   host.innerHTML = '';
@@ -1054,7 +1116,7 @@ setInterval(async () => {
   if (Date.now() - last < hours * 3600e3) return;
   autoUpdating = true;
   try {
-    toast('源配置已到自动更新时间，正在后台刷新…', '', 2200);
+    logInfo('Source', '源配置到达自动更新时间，开始后台刷新');
     await loadActiveSource({ force: true });
   } finally {
     autoUpdating = false;

@@ -2,7 +2,7 @@
 
 Windows x64 桌面影视聚合播放器。支持 TVBox 订阅、多仓与本地 JSON 导入、网盘原画、直播、多音轨和字幕。应用内置解析引擎及 libmpv、Chromium 两种播放内核，无需另装 Node.js 或搭建本地服务。
 
-[下载最新版](https://github.com/2efeng/TVBox_Win/releases/latest) · [v1.7.18 发布说明](https://github.com/2efeng/TVBox_Win/releases/tag/v1.7.18) · [更新日志](CHANGELOG.md) · [常见问题](#常见问题) · [开发与测试](#开发与测试)
+[下载最新版](https://github.com/2efeng/TVBox_Win/releases/latest) · [v1.7.22 发布说明](https://github.com/2efeng/TVBox_Win/releases/tag/v1.7.22) · [更新日志](CHANGELOG.md) · [常见问题](#常见问题) · [开发与测试](#开发与测试)
 
 ## 下载与升级
 
@@ -15,12 +15,13 @@ Windows x64 桌面影视聚合播放器。支持 TVBox 订阅、多仓与本地 
 
 [发布页](https://github.com/2efeng/TVBox_Win/releases/latest)提供两个 EXE 的 SHA-256 校验值，可用 PowerShell 的 `Get-FileHash .\TVBoxWin-Setup.exe -Algorithm SHA256` 核对。安装版会自行读取 `latest.yml`，无需手动下载。当前 Windows 安装包和便携包均未签名。
 
-## v1.7.18 更新要点
+## v1.7.22 更新要点
 
-本次发布新增解析接口设置页。已安装 v1.7.17 的用户可以直接升级。
+本次发布补齐“滑动加载更多”的兼容逻辑，并继续修复聚合源中仍有可用上游的站点。
 
-- **解析接口管理**。设置中心可查看订阅和自定义解析接口的标签、成功率、延迟及最近错误，支持单条测试、重置战绩、新增和删除。
-- **自定义接口持久化**。最多保存 50 条自定义解析接口，进入迁移备份，并在网页解析失败时按已有战绩自动排序。
+- **滑动加载更多**。不返回总页数的分类源会继续按页加载，遇到空页或重复页自动停止；修复加载后 sentinel 不再触发、页面停在“加载更多…”的问题。
+- **更多站点恢复**。`音频 • DJ音乐` 改用新版音频接口，`网飞猫` 补上反爬 Cookie 与播放页提取，`番社 • 动漫` 接入通用 XBPQ 规则适配器。
+- **稳定性**。首页加载会等待站点初始化完成，避免首次进入需要 Cookie/域名的站点时首页请求抢跑；分类追加按影片去重，重复页不会产生重复卡片。
 
 ![TVBox Win 暮色影院首页](docs/screenshots/styles/cinema.png)
 
@@ -147,11 +148,11 @@ Windows 版无法直接运行安卓 JAR 爬虫。已有内置或 JavaScript 适�
 
 **怎样排查起播慢、拖动卡住或没有声音？**
 
-播放时按 **Q** 查看线路解析、媒体加载、点击到可播放和视频首帧的耗时，以及当前连续缓冲、卡顿和丢帧。诊断时先记下播放时间，再到「设置中心 → 应用设置 → 服务状态 → 引擎日志」查看记录，也可在托盘菜单打开日志目录。
+播放时按 **Q** 查看线路解析、媒体加载、点击到可播放和视频首帧的耗时，以及当前连续缓冲、卡顿和丢帧。诊断时先记下播放时间，再到「设置中心 → 应用设置 → 服务状态 → 引擎日志」查看记录，也可在托盘菜单打开日志目录。同一页的「运行日志」可关闭写入，或把等级设为仅错误、错误与警告、运行信息、调试详情。
 
-- `play-debug.log` 按 `session` 和 `attempt` 区分窗口与播放尝试。`play_ok` 表示已可播放，`first_frame` 记录视频帧回调，`play_end` 汇总关窗、换线、拖动与卡顿。均使用毫秒记录耗时。
-- `main.log` 中的 `[Stream]` 用 `session.attempt` 关联原画分段。`cancelBeforeHead` 表示请求方提前取消，`detachedComplete` 表示取消后网关收完了当前段，`recovered` 表示补流成功，`shortRead` 表示收到的数据仍不完整。内部探测、预取和本地解码归入 `internal`。
-- `backend.log` 每 30 秒汇总推流和健康检查。看到 `early_close` 时，请结合播放器事件和网关统计判断原因。单独的提前关闭记录无法证明画面卡顿。
+- `play-debug.log` 按 `session` 和 `attempt` 区分窗口与播放尝试，每条记录带 `level`。`play_ok` 表示已可播放，`first_frame` 记录视频帧回调，`play_end` 汇总关窗、换线、拖动与卡顿。均使用毫秒记录耗时；帧级细节归入 `debug`。
+- `main.log` 使用 `[时间] [等级] [组件] 内容` 格式。`[Stream]` 用 `session.attempt` 关联原画分段；`cancelBeforeHead` 表示请求方提前取消，`detachedComplete` 表示取消后网关收完了当前段，`recovered` 表示补流成功，`shortRead` 表示收到的数据仍不完整。
+- `backend.log` 使用带 `time`、`level`、`event` 的 JSON 行，每 30 秒汇总推流和健康检查。看到 `early_close` 时，请结合播放器事件和网关统计判断原因。
 - 日志时间戳中的 `Z` 表示 UTC。新版会过滤媒体地址和敏感字段。升级前的原始文件仍可能含有签名链接，分享日志时请留意个人信息。
 
 ## 开发与测试
@@ -194,6 +195,7 @@ TVBox_Win/
 │   ├── shared-texture.js     Windows NT 句柄转交与 GPU 释放回调
 │   ├── server.js             命名管道网关、路由分发、引擎转发
 │   ├── gateway/              流代理、缓存、预取、字幕和静态资源
+│   ├── logger.js             日志开关、等级过滤、统一格式与轮转
 │   ├── diagnostics.js        播放事件、网关统计与日志脱敏
 │   ├── backend-bridge.js     后端子进程启动、重启、日志、出网配置
 │   ├── backup-import.js      导入预检、自动备份与失败恢复

@@ -152,6 +152,24 @@
         <div class="setting-row"><span>预缓冲时长</span><div class="grow"></div><select class="input" id="selPrebufferMin" style="width:110px"><option value="1">1 分钟</option><option value="3">3 分钟</option><option value="5">5 分钟</option><option value="10">10 分钟</option></select></div>
       </div>
       <div class="card">
+        <div class="card-head"><h3>运行日志</h3></div>
+        <div class="setting-row">
+          <span>写入日志文件<em class="muted" style="font-style:normal;font-size:12px">（正常流程只记日志，界面仅提示需要处理的异常）</em></span>
+          <div class="grow"></div>
+          <div class="switch" id="swLogEnabled"></div>
+        </div>
+        <div class="setting-row">
+          <span>日志等级</span><div class="grow"></div>
+          <select class="input" id="selLogLevel" style="width:190px">
+            <option value="error">仅错误</option>
+            <option value="warn">错误与警告</option>
+            <option value="info">运行信息（推荐）</option>
+            <option value="debug">调试详情</option>
+          </select>
+        </div>
+        <div class="muted tip">日志保存在数据目录的 logs 文件夹，包括 main.log、backend.log 和 play-debug.log，自动轮转并隐藏地址与凭据。</div>
+      </div>
+      <div class="card">
         <div class="card-head"><h3>服务状态</h3><div class="grow"></div><button class="btn sm" id="btnRefreshStatus">刷新</button></div>
         <div id="statusHost" class="mono-note"></div>
         <div class="row wrap" style="margin-top:12px">

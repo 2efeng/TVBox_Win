@@ -58,7 +58,7 @@ function renderChoices(dialog, result, activate, onImport) {
       return;
     }
     dialog.close();
-    if (!saved.added) return toast('所选源都已添加');
+    if (!saved.added) return toast('所选源都已添加', 'warn');
     onImport(saved.list, saved.list.length - saved.added);
     toast('已导入 ' + saved.added + ' 个源', 'ok');
   };

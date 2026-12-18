@@ -256,6 +256,119 @@ test('drpy 规则对象支持标准列表字段、裸分页占位、对象二级
   assert.match(play.header['User-Agent'], /iPhone/);
 });
 
+test('drpy 规则对象方法共享预处理与辅助方法，并正确渲染筛选和详情上下文', async t => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://local.test');
+    requests.push(u.pathname + u.search);
+    if (u.pathname === '/auth') {
+      return res.end(JSON.stringify({ data: { imgDomain: 'cdn.local' } }));
+    }
+    if (u.pathname === '/list') {
+      return res.end(JSON.stringify({
+        data: [{ id: '42', title: '片名', thumbnail: '/p.jpg', mask: 'HD', score: '8.1' }]
+      }));
+    }
+    if (u.pathname === '/detail') {
+      return res.end(JSON.stringify({ data: { title: '详情-' + u.searchParams.get('id'), path: '/p.jpg' } }));
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const code = `
+    var rule = {
+      title: '上下文测试',
+      host: ${JSON.stringify(base)},
+      homeUrl: '/list?mode=home',
+      url: '/list?area={{fl.area or "0"}}&sort={{fl.sort or "update"}}&year={{fl.year or "0"}}&category_id={{fl.cateId}}&page=fypage',
+      detailUrl: '/detail?id=fyid',
+      class_name: '电影',
+      class_url: '1',
+      filter_def: { 1: { cateId: '1' } },
+      headers: { 'X-Demo': 'yes' },
+      预处理: async function () {
+        this.imghost = 'https://default.invalid';
+        const res = JSON.parse(await request(this.host + '/auth', { headers: this.headers }));
+        this.imghost = 'https://' + res.data.imgDomain;
+      },
+      推荐: async function () {
+        await this.预处理();
+        const rows = JSON.parse(await request(this.input, { headers: this.headers })).data;
+        return setResult(rows.map(it => ({
+          title: it.title,
+          img: this.imghost + it.thumbnail,
+          desc: it.mask,
+          url: it.id,
+        })));
+      },
+      一级: async function (tid, pg) {
+        await this.预处理();
+        const rows = JSON.parse(await request(this.input, { headers: this.headers })).data;
+        return setResult(rows.map(it => ({
+          title: it.title,
+          img: this.imghost + it.thumbnail,
+          desc: it.mask,
+          url: it.id + '@' + tid,
+        })));
+      },
+      二级: async function (ids) {
+        await this.预处理();
+        const id = this.input.split('=')[1].split('@')[0];
+        const res = JSON.parse(await request(this.host + '/detail?id=' + id, { headers: this.headers })).data;
+        return {
+          vod_id: ids[0],
+          vod_name: res.title,
+          vod_pic: this.imghost + res.path,
+          vod_play_url: '正片$https://media.invalid/' + id + '.m3u8',
+        };
+      },
+      lazy: async function (flag, id) {
+        return { parse: 0, url: id.includes('.m3u8') ? id : 'tvbox-xg:' + id };
+      },
+    };
+  `;
+  const state = { drpyWorkers: new Map() };
+  const site = { key: 'rule-context', _drpy: { kind: 'inline', code } };
+  t.after(() => killStateWorkers(state));
+
+  const home = await drpyEngineCall(state, site, 'home', {});
+  assert.equal(home.error, undefined);
+  assert.equal(home.list[0].vod_pic, 'https://cdn.local/p.jpg');
+
+  const picked = await drpyEngineCall(state, site, 'category', {
+    tid: '1', pg: 2, extend: { cateId: '5', area: '1', sort: 'hot', year: '2024' }
+  });
+  assert.equal(picked.list[0].vod_id, '42@1');
+  assert(requests.includes('/list?area=1&sort=hot&year=2024&category_id=5&page=2'), JSON.stringify(requests));
+
+  const fallback = await drpyEngineCall(state, site, 'category', {
+    tid: '1', pg: 1, extend: {}
+  });
+  assert.equal(fallback.list[0].vod_name, '片名');
+  assert(requests.includes('/list?area=0&sort=update&year=0&category_id=1&page=1'));
+
+  const detail = await drpyEngineCall(state, site, 'detail', { id: picked.list[0].vod_id });
+  assert.equal(detail.list[0].vod_id, '42@1');
+  assert.equal(detail.list[0].vod_name, '详情-42');
+  assert.equal(detail.list[0].vod_pic, 'https://cdn.local/p.jpg');
+  assert(requests.includes('/auth'));
+  assert(requests.includes('/detail?id=42'), JSON.stringify(requests));
+
+  const direct = await drpyEngineCall(state, site, 'play', {
+    flag: '正片', id: 'https://media.invalid/42.m3u8'
+  });
+  assert.deepEqual({ url: direct.url, parse: direct.parse }, {
+    url: 'https://media.invalid/42.m3u8', parse: 0
+  });
+  const special = await drpyEngineCall(state, site, 'play', { flag: '正片', id: 'abc' });
+  assert.deepEqual({ url: special.url, parse: special.parse }, {
+    url: 'tvbox-xg:abc', parse: 0
+  });
+});
+
 test('Worker 初始化失败后释放并发槽，后续任务仍可执行', async t => {
   const state = { drpyWorkers: new Map(), baseUrl: 'http://example.test/' };
   t.after(() => killStateWorkers(state));
@@ -343,4 +456,230 @@ test('失败的分享只返回可读原因和原链接，不生成虚假选集�
     assert.equal(result.shareUrl, url);
     assert(!result.list);
   }
+});
+
+test('drpy 模板支持首页路径、相邻占位符和 filter_url 内嵌页码', async t => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.url);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end('<ul id="l"><li><a href="/d/1.html" title="影片一">影片一</a></li></ul>');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const code = `
+    var rule = {
+      host: ${JSON.stringify(base)},
+      url: '/list/fyclassfyfilter/page-fypage.html[/list/fyclassfyfilter.html]',
+      filter_url: '{{fl.cateId}}/p-fypage',
+      filter_def: { 1: { cateId: '1' } },
+      class_name: '电影', class_url: '1',
+      一级: '#l&&li;a&&title;*;*;a&&href'
+    };
+  `;
+  const state = { drpyWorkers: new Map() };
+  const site = { key: 'template-pages', _drpy: { kind: 'inline', code } };
+  t.after(() => killStateWorkers(state));
+
+  const first = await drpyEngineCall(state, site, 'category', { tid: '1', pg: 1, extend: {} });
+  assert.equal(first.list.length, 1);
+  assert.equal(first.list[0].vod_name, '影片一');
+  assert(requests.includes('/list/11/p-1.html'), JSON.stringify(requests));
+
+  const second = await drpyEngineCall(state, site, 'category', { tid: '1', pg: 2, extend: {} });
+  assert.equal(second.list.length, 1);
+  assert(requests.includes('/list/11/p-2/page-2.html'), JSON.stringify(requests));
+});
+
+test('drpy 详情支持 jsp 工具、html 上下文与 :not/:contains 选择器', async t => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end('<h1>测试片</h1><div id="content"><h3>磁力一</h3><h3>网盘二</h3>'
+      + '<table class="context"><tr><td><a href="magnet:?xt=urn:btih:abcdef0123456789">1080P</a></td></tr></table></div>');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const code = `
+    var rule = {
+      host: ${JSON.stringify(base)},
+      二级: {
+        title: 'h1&&Text',
+        tabs: 'js:TABS=[];pdfa(html,"#content&&h3:not(:contains(网盘))").forEach(function(it){TABS.push(pdfh(it,"body&&Text"));});',
+        lists: 'js:LISTS=[];var d=pdfa(html,".context&&td");d=d.map(function(it){return pdfh(it,"a&&Text")+"$"+jsp.pd(it,"a&&href");});LISTS.push(d);'
+      }
+    };
+  `;
+  const state = { drpyWorkers: new Map() };
+  const site = { key: 'detail-jsp-not', _drpy: { kind: 'inline', code } };
+  t.after(() => killStateWorkers(state));
+
+  const detail = await drpyEngineCall(state, site, 'detail', { id: base + '/d/1.html' });
+  const vod = detail.list && detail.list[0];
+  assert(vod, JSON.stringify(detail));
+  assert.equal(vod.vod_name, '测试片');
+  assert.equal(vod.vod_play_from, '磁力一');
+  assert.match(vod.vod_play_url, /^1080P\$magnet:\?xt=urn:btih:abcdef0123456789$/);
+});
+
+test('drpy axios 保留响应头与状态码，失败时提供 response', async t => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/auth') {
+      res.setHeader('Set-Cookie', ['session=ok; Path=/']);
+      res.setHeader('Content-Type', 'application/json');
+      return res.end('{"ok":true}');
+    }
+    if (req.url === '/fail') {
+      res.writeHead(500, { 'Content-Type': 'application/json', 'X-Reason': 'upstream' });
+      return res.end('{"error":"boom"}');
+    }
+    if (req.url === '/data') {
+      const ok = String(req.headers.cookie || '').includes('session=ok');
+      res.writeHead(ok ? 200 : 403, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(ok ? { list: [{ id: '7', title: '影片' }] } : { error: 'need cookie' }));
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const code = `
+    var rule = {
+      host: ${JSON.stringify(base)},
+      url: '/data',
+      class_name: '电影', class_url: '1',
+      headers: { 'User-Agent': 'PC_UA' },
+      预处理: async function () {
+        if (this._auth) return;
+        var res = await axios.request({ url: this.host + '/auth', headers: this.headers });
+        var sc = res.headers['set-cookie'];
+        this._auth = Array.isArray(sc) ? sc[0] : String(sc || '');
+        this.headers.Cookie = String(this._auth).split(';')[0];
+      },
+      一级: async function () {
+        await this.预处理();
+        var res = await axios.request({ url: this.input, headers: this.headers });
+        return setResult(res.data.list.map(function (it) { return { title: it.title, url: it.id }; }));
+      },
+      lazy: async function () {
+        try {
+          await axios.request({ url: this.host + '/fail' });
+          return { url: 'https://media.invalid/never.m3u8' };
+        } catch (e) {
+          return { url: '', error: e.response ? e.response.status + ':' + e.response.headers['x-reason'] : 'no-response' };
+        }
+      }
+    };
+  `;
+  const state = { drpyWorkers: new Map() };
+  const site = { key: 'axios-headers', _drpy: { kind: 'inline', code } };
+  t.after(() => killStateWorkers(state));
+
+  const page = await drpyEngineCall(state, site, 'category', { tid: '1', pg: 1, extend: {} });
+  assert.equal(page.list[0].vod_name, '影片');
+  const played = await drpyEngineCall(state, site, 'play', { flag: '正片', id: 'x' });
+  assert.equal(played.error, '500:upstream');
+});
+
+test('选集解析保持空线路名的下标对齐，并支持 $ 开头的磁力地址', async () => {
+  const { parseLines } = await import('../renderer/js/spider.js');
+  const lines = parseLines({
+    vod_play_from: '线路A$$$$$$线路C',
+    vod_play_url: '第1集$https://a.invalid/1.m3u8#第2集$https://a.invalid/2.m3u8$$$特别篇$https://b.invalid/1.m3u8$$$正片$https://c.invalid/1.m3u8'
+  });
+  assert.deepEqual(lines.map(l => l.name), ['线路A', '线路2', '线路C']);
+  assert.deepEqual(lines.map(l => l.eps.length), [2, 1, 1]);
+
+  const magnet = parseLines({ vod_play_from: '', vod_play_url: '$magnet:?xt=urn:btih:abcdef0123456789' });
+  assert.equal(magnet[0].name, '线路1');
+  assert.equal(magnet[0].eps[0].id, 'magnet:?xt=urn:btih:abcdef0123456789');
+});
+
+test('聚合站点按名称和类名映射到已实测可用的后端与语料实现', () => {
+  const { resolveSiteEngine } = sources._internal;
+  const cases = [
+    [{ name: '世界 • 听书', type: 3, api: './py/世界听书.py' }, 'bookaishijie'],
+    [{ name: '天堂 • APP', type: 3, api: 'csp_AppDrama' }, 'wexaitiantang'],
+    [{ name: '虎斑 • 4K', type: 3, api: 'csp_PanWebShare' }, 'huban'],
+    [{ name: '花卷 • 4K', type: 3, api: 'csp_PanWebShareHJ' }, 'huajuan'],
+    [{ name: '移动 • 4K', type: 3, api: 'csp_Yidong4K' }, 'yidong4k'],
+    [{ name: '指南 • 4K', type: 3, api: 'csp_4KZhinan' }, 'zhinan4k'],
+    [{ name: '河马 • 短剧', type: 3, api: 'csp_ShortHema' }, 'hema'],
+    [{ name: '88 • 看球', type: 3, api: 'csp_Sports88' }, 'sportaikanqiu']
+  ];
+  for (const [site, alias] of cases) {
+    const r = resolveSiteEngine(site, 'https://example.test/config');
+    assert.equal(r.engine, 'backend', site.name);
+    assert.equal(r.alias, alias, site.name);
+  }
+  const new6v = resolveSiteEngine({ name: 'New6V • 磁力', type: 3, api: 'csp_New6v' }, 'https://example.test/config');
+  assert.equal(new6v.engine, 'drpy');
+  assert.equal(new6v.corpus, true);
+  assert.match(new6v.drpy.file, /6V新版/);
+  assert.equal(resolveSiteEngine({ name: '戏曲 • 多多', type: 3, api: 'csp_AppLY' }, 'https://example.test/config').alias, 'musicailiyuan');
+  const xbpq = resolveSiteEngine({
+    name: '番社 • 动漫', type: 3, api: 'csp_XBPQ',
+    ext: { '分类url': 'https://example.test/list/{cateId}/{catePg}.html', '分类': '全部$0#动画$20' }
+  }, 'https://example.test/config');
+  assert.equal(xbpq.engine, 'xbpq');
+  const dj = resolveSiteEngine({ name: '音频 • DJ音乐', type: 3, api: './js/DJ音乐.js' }, 'https://example.test/config');
+  assert.equal(dj.engine, 'drpy');
+  assert.equal(dj.corpus, true);
+  assert.match(dj.drpy.file, /DJ音乐\.js$/);
+});
+
+test('XBPQ 规则适配器解析分类、详情选集和 iframe 播放地址', async t => {
+  const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/list/')) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.end('<div class="card-img-bili"><a href="/d/192.html"><img data-url="https://img.example/a.jpg" alt="测试动画"></a></div>');
+    }
+    if (req.url === '/d/192.html') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.end('<h3 class="mt-0">测试动画</h3><div class="card-body button-list">'
+        + '<a href="?action=get&amp;p=1" class="btn">第1集</a><a href="?action=get&amp;p=2" class="btn">第2集</a></div>');
+    }
+    if (req.url === '/d/192.html?action=get&p=1') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.end('<iframe src="/play/iframe-1"></iframe>');
+    }
+    if (req.url === '/play/iframe-1') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      return res.end("var player = { url: 'https://cdn.example/a.m3u8' };");
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const ext = {
+    '分类url': base + '/list/{cateId}/{catePg}.html',
+    '分类': '全部$0#动画$20',
+    '数组': 'class="card-img-bili"&&</a>',
+    '标题': 'alt="&&"',
+    '图片': 'data-url="&&"',
+    '链接': 'href="&&"',
+    '线路标题': 'mt-0">&&</h3>',
+    '播放数组': 'class="card-body button-list"&&</div>',
+    '播放列表': '<a&&a>',
+    '播放链接': 'href="&&"',
+    '播放标题': '>&&</'
+  };
+  const { xbpqEngineCall } = require('../lib/sources/xbpq');
+  const site = { ext };
+  const home = await xbpqEngineCall({}, site, 'home', {});
+  assert.deepEqual(home.class.map(x => x.type_id), ['0', '20']);
+  const page = await xbpqEngineCall({}, site, 'category', { tid: '0', pg: 1, extend: {} });
+  assert.equal(page.list[0].vod_name, '测试动画');
+  assert.equal(page.list[0].vod_id, base + '/d/192.html');
+  const detail = await xbpqEngineCall({}, site, 'detail', { id: page.list[0].vod_id });
+  assert.equal(detail.list[0].vod_name, '测试动画');
+  assert.equal(detail.list[0].vod_play_url, '第1集$' + base + '/d/192.html?action=get&p=1#第2集$' + base + '/d/192.html?action=get&p=2');
+  const play = await xbpqEngineCall({}, site, 'play', { id: base + '/d/192.html?action=get&p=1' });
+  assert.equal(play.url, 'https://cdn.example/a.m3u8');
 });

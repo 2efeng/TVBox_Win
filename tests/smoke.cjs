@@ -384,6 +384,12 @@ app.whenReady().then(async()=>{
   assert.equal(await run(settings,"document.querySelector('#opt-onlineChinese').value"), 'true');
   await run(settings,`var box=document.querySelector('#opt-seekStep');box.value='15';box.dispatchEvent(new Event('change'))`);
   assert.equal(profile({op:'get',key:'tvboxw_settings'}).value.seekStep,15);
+  await run(settings,`var logLevel=document.querySelector('#selLogLevel');logLevel.value='debug';logLevel.dispatchEvent(new Event('change'))`);
+  assert.equal(profile({op:'get',key:'tvboxw_settings'}).value.logLevel,'debug');
+  await run(settings,"document.querySelector('#swLogEnabled').click()");
+  assert.equal(profile({op:'get',key:'tvboxw_settings'}).value.logEnabled,false);
+  await run(settings,"document.querySelector('#swLogEnabled').click()");
+  assert.equal(profile({op:'get',key:'tvboxw_settings'}).value.logEnabled,true);
   assert.equal(await run(settings,"document.querySelector('#autoUpdateRow').classList.contains('hidden')"),true);
   // 不启动系统浏览器或改写测试机剪贴板，检查实际发出的链接和复制内容。
   const repository = 'https://github.com/2efeng/TVBox_Win';
@@ -543,6 +549,38 @@ app.whenReady().then(async()=>{
   assert(await run(main, japan + ".ariaPressed==='true'"));
   console.log('PASS category filters / expansion / combination / reset one filter');
   console.log('PASS empty home hides recommendation tab / opens first category / never scans other categories');
+  // 分类接口没有 pagecount 时按滑动继续加载；重复页返回相同条目时停止，避免无限触发。
+  await run(main, `(() => {
+    const real = window.fetch;
+    window.__scrollCalls = [];
+    window.__restoreScroll = () => { window.fetch = real; };
+    window.fetch = (url, opts) => {
+      if (!String(url).includes('/emptyHome/category')) return real(url, opts);
+      const { tid, pg } = JSON.parse(opts.body);
+      const page = Number(pg) || 1;
+      window.__scrollCalls.push([tid, page]);
+      if (tid === 'tv') {
+        const prefix = page === 1 ? 'A' : 'B';
+        const list = Array.from({ length: 24 }, (_, i) => ({ vod_id: prefix + i, vod_name: '滚动' + prefix + i }));
+        return Promise.resolve(Response.json({ list }));
+      }
+      return Promise.resolve(Response.json({
+        pagecount: 2,
+        list: Array.from({ length: 24 }, (_, i) => ({ vod_id: 'C' + page + '-' + i, vod_name: '分页' + page + '-' + i }))
+      }));
+    };
+    categoryBar.children[0].click();
+  })()`);
+  await until(main, "homeGridHost.querySelectorAll('.vcard').length===24 && [...homeGridHost.querySelectorAll('.vname')].some(x=>x.textContent==='滚动A23')");
+  assert(await run(main, "!infiniteSentinel.classList.contains('hidden')"));
+  await run(main, 'content.scrollTop=content.scrollHeight');
+  await until(main, "homeGridHost.querySelectorAll('.vcard').length===48 && [...homeGridHost.querySelectorAll('.vname')].some(x=>x.textContent==='滚动B23')");
+  await run(main, 'content.scrollTop=content.scrollHeight');
+  await until(main, "window.__scrollCalls.some(x=>x[1]===3) && infiniteSentinel.classList.contains('hidden') && homeGridHost.querySelectorAll('.vcard').length===48");
+  await run(main, 'window.__restoreScroll()');
+  console.log('PASS infinite scroll loads pages without pagecount and stops on duplicate page');
+  await run(main, 'categoryBar.children[1].click()');
+  await until(main, "homeGridHost.querySelector('.vname')?.textContent==='影片1'");
   await run(main, `(() => {
     const real = window.fetch;
     window.restoreSearch = () => { window.fetch = real; };

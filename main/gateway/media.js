@@ -23,7 +23,7 @@ function syncGatewayOutbound() {
     const key = `${info.proxy}|${info.alias}|${info.bypass}|${info.directHosts}`;
     if (key === _gwOutboundKey) return;
     _gwOutboundKey = key;
-    console.log('[GW-OUT] proxy=' + (info.proxy || '无') + ' alias=' + (info.alias || '无').slice(0, 40));
+    console.debug('[GW-OUT] proxy=' + (info.proxy || '无') + ' alias=' + (info.alias || '无').slice(0, 40));
     gatewayPreload.setupOutbound(info);
   } catch (e) {}
 }
@@ -58,7 +58,7 @@ function startPcm(res, target, searchParams) {
     ];
     const child = childProcess.spawn(ff, args, { windowsHide: true });
     require('./decoder-input').feedDecoder(child,inner,ss);
-    child.stderr.on('data', (c) => { try { console.log(`[AudioPCM] ffmpeg: ${String(c).trim().slice(0, 200)}`); } catch (e) {} });
+    child.stderr.on('data', (c) => { try { console.debug(`[AudioPCM] ffmpeg: ${String(c).trim().slice(0, 200)}`); } catch (e) {} });
     res.writeHead(200, {
       'Content-Type': 'application/octet-stream',
       'Access-Control-Allow-Origin': '*',
@@ -98,7 +98,7 @@ function startPcm(res, target, searchParams) {
       paceWait = false;   // 进程已结束：不再限速，放行余量（客户端背压仍生效）
       gate();
       // 非零退出 = 解码/读流失败：对渲染层只是一条「自然结束」的 PCM 流，必须落日志
-      try { if (code) console.log(`[AudioPCM] ffmpeg 异常退出 code=${code}`); } catch (e) {}
+      try { if (code) console.warn(`[AudioPCM] ffmpeg 异常退出 code=${code}`); } catch (e) {}
     });
     res.on('close', () => { clearPace(); try { child.kill(); } catch (e) {} });
   });

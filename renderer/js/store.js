@@ -332,7 +332,9 @@ const DEFAULT_SETTINGS = {
   onlineChinese: true,
   pausePrebuffer: true,       // 暂停时后台预缓冲（HLS 调大缓冲上限 / 直连网关预取）
   pausePrebufferMinutes: 3,   // 预缓冲时长（分钟）：暂停期间向前囤的量
-  sourceAutoUpdateHours: 12   // 源配置自动更新间隔（0=关闭）
+  sourceAutoUpdateHours: 12,  // 源配置自动更新间隔（0=关闭）
+  logEnabled: true,           // 是否写入运行/播放日志
+  logLevel: 'info'            // error | warn | info | debug
 };
 export function getSettings() {
   // 旧版本全局秒数没有来源信息，不能绑定到任何一部作品。
