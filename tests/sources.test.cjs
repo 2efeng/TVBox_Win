@@ -623,9 +623,19 @@ test('聚合站点按名称和类名映射到已实测可用的后端与语料�
   assert.equal(resolveSiteEngine({ name: '戏曲 • 多多', type: 3, api: 'csp_AppLY' }, 'https://example.test/config').alias, 'musicailiyuan');
   const xbpq = resolveSiteEngine({
     name: '番社 • 动漫', type: 3, api: 'csp_XBPQ',
-    ext: { '分类url': 'https://example.test/list/{cateId}/{catePg}.html', '分类': '全部$0#动画$20' }
+    ext: {
+      '分类url': 'https://example.test/list/{cateId}/{catePg}.html', '分类': '全部$0#动画$20',
+      '数组': 'class="card"&&</a>', '标题': 'alt="&&"', '链接': 'href="&&"',
+      '播放数组': 'class="eps"&&</div>', '播放列表': '<a&&a>', '播放链接': 'href="&&"'
+    }
   }, 'https://example.test/config');
   assert.equal(xbpq.engine, 'xbpq');
+  const incompleteXbpq = resolveSiteEngine({
+    name: '飞宇影院', type: 3, api: 'csp_XBPQ',
+    ext: { '分类url': 'http://ntfeiyu.com/nt/{cateId}/page/{catePg}.html', '分类': '电影$1#电视剧$2' }
+  }, 'https://example.test/config');
+  assert.equal(incompleteXbpq.engine, 'unsupported');
+  assert.match(incompleteXbpq.reason, /缺少列表或播放规则/);
   const dj = resolveSiteEngine({ name: '音频 • DJ音乐', type: 3, api: './js/DJ音乐.js' }, 'https://example.test/config');
   assert.equal(dj.engine, 'drpy');
   assert.equal(dj.corpus, true);
