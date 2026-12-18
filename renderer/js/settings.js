@@ -9,6 +9,7 @@ import { refreshPans } from './settings/accounts.js';
 import { refreshSites, refreshSettingsRows, refreshEmby } from './settings/sites.js';
 import { refreshWebdav } from './settings/backup.js';
 import { renderAbout } from './settings/updates.js';
+import { initParseSettings, refreshParses } from './settings/parses.js';
 
 // ===================== Tab 切换 =====================
 function gotoTab(tab) {
@@ -17,6 +18,7 @@ function gotoTab(tab) {
   location.hash = `tab=${tab}`;
   if (tab === 'pan') refreshPans();
   if (tab === 'sites') { refreshSites(); refreshSettingsRows(); refreshEmby(); }
+  if (tab === 'parses') refreshParses();
   if (tab === 'app') { renderAppSrcList(); refreshStatus(); initAppSwitches(); }
   if (tab === 'controls') $('#sMain').scrollTop = 0;
   if (tab === 'data') refreshWebdav();
@@ -224,4 +226,5 @@ $$('.switch').forEach(sw => {
 // 外观（主题色/背景/动效开关）与主界面保持一致并实时跟随
 initAppearanceSync();
 initPreferences(api);
+initParseSettings();
 gotoTab($$('.s-tab').some(btn => btn.dataset.tab === hashTab) ? hashTab : 'pan');

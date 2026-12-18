@@ -12,6 +12,7 @@ const K = {
   HEALTH: 'tvboxw_health', TRACKS: 'tvboxw_tracks', FLAGS: 'tvboxw_appflags',
   RATE: 'tvbox_player_rate',
   APPEARANCE: 'tvboxw_appearance',
+  PARSES: 'tvboxw_parse_interfaces',
   SRC_CACHE: 'tvboxw_src_cache'          // url → {sites,lives,stats,warnings,updatedAt}
 };
 

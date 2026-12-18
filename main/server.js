@@ -158,6 +158,20 @@ function handleRequest(req, res) {
   if (pathname === '/api/ext/lives.m3u') {
     return extEngine.handleLivesM3uEndpoint(req, res, searchParams.get('url'));
   }
+  if (pathname.startsWith('/api/ext/parse/')) {
+    const action = pathname.slice('/api/ext/parse/'.length);
+    if (!['list', 'resolve', 'test', 'add', 'remove', 'reset-stats'].includes(action)) {
+      return json(res, 404, { error: '未知解析操作' });
+    }
+    return extEngine.handleParseEndpoint(req, res, searchParams.get('src'), action);
+  }
+  if (pathname.startsWith('/api/ext/live/')) {
+    const action = pathname.slice('/api/ext/live/'.length);
+    if (!['health', 'report', 'probe', 'clear'].includes(action)) {
+      return json(res, 404, { error: '未知直播操作' });
+    }
+    return extEngine.handleLiveEndpoint(req, res, searchParams.get('src'), action);
+  }
   if (pathname.startsWith('/api/ext/spider/')) {
     const rest = pathname.slice('/api/ext/spider/'.length);
     const slash = rest.lastIndexOf('/');
@@ -211,6 +225,8 @@ async function startServer(opts = {}) {
   server = srv;
   extEngine.init({
     backendUrl: BACKEND_URL, gatewayUrl: gatewayURL(),
+    dataRoot: opts.dataRoot,
+    profile: opts.profile,
     readLocalConfig: url => require('./source-import').readLocalConfig(opts.profile, url)
   });
   cacheSweep = setInterval(() => pruneRespCache().catch(() => {}), 3600e3).unref();

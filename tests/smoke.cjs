@@ -93,7 +93,7 @@ const stub=http.createServer(async(req,res)=>{
   }
   if (url==='/health') out={ok:true};
   if (url.endsWith('/home')) out={class:[{type_id:'1',type_name:'内地'}],list:[{vod_id:'1',vod_name:'Demo',vod_pic:'/assets/icon-192.png'},{vod_id:'2',vod_name:'Other',vod_pic:'/assets/icon-256.png'}]};
-  // 内置站点返回无效卡片且首分类 ID 为数字 0。映射站点和 CMS 只有分类。
+  // 内置站点返回无效卡片且首分类 ID 为数字 0。映射站点和 CMS 没有首页推荐。
   if (url === '/spider/b/home') out={class:[{type_id:0,type_name:'全部'}],list:[null,{vod_id:1,vod_name:''}]};
   if (url === '/spider/douban/home') out={class:[{type_id:'10',type_name:'内地'},{type_id:'1',type_name:'电影'}]};
   if (url.endsWith('/category')) {
@@ -310,9 +310,13 @@ app.whenReady().then(async()=>{
   } finally { killStateWorkers(mock); }
   console.log('PASS source library / Worker module path');
   const main=windowForTest();
-  const checkHomePreview = async title => {
+  const checkHomePreview = async (title, active) => {
     await until(main, "homeGridHost.querySelector('.vname')?.textContent===" + JSON.stringify(title));
-    assert(await run(main, "categoryBar.querySelector('.active').textContent==='推荐首页' && infiniteSentinel.classList.contains('hidden')"));
+    const hasRecommend = active === '推荐首页';
+    const sentinelHidden = hasRecommend ? "infiniteSentinel.classList.contains('hidden')" : 'true';
+    assert(await run(main, `categoryBar.querySelector('.active')?.textContent===${JSON.stringify(active)} && ` +
+      `([...categoryBar.children].some(x=>x.textContent==='推荐首页') === ${hasRecommend}) && ` +
+      sentinelHidden));
   };
   // 升级场景下遗留的开关不能再启动旧服务。
   profile({ op: 'put', key: 'tvboxw_settings', revision: 0, value: { danmuDefaultOn: true, playerEngine:'browser', muted:true } });
@@ -328,7 +332,7 @@ app.whenReady().then(async()=>{
   assert.equal(migrated.presets.ocean.gap,15);
   await run(main,`localStorage.setItem("tvbox_user_sources",JSON.stringify([{name:"Node",url:"builtin://node"}]));localStorage.setItem('tvbox_active_source_idx','0')`);
   await main.loadURL(base+'/?boot=1');
-  await until(main,"document.querySelector('#homeGridHost .vcard .vname')?.textContent==='Demo'");
+  await checkHomePreview('Demo', '推荐首页');
   const initBefore = phases.initCount;
   await run(main, `(() => {
     const real = Date.now;
@@ -434,12 +438,14 @@ app.whenReady().then(async()=>{
   })()`));
   await until(settings, "!btnSitesSave.disabled && sitesCount.textContent.includes('未保存')");
   await until(main, "siteLabel.textContent==='b' && siteMenu.children.length===1");
-  await checkHomePreview('b-0-1');
+  await checkHomePreview('b-0-1', '全部');
   assert.equal(phases.recommendedCategoryCalls,0,'已有首页推荐的站点不应请求分类');
   assert.equal(siteWrites,1);
   await run(settings, "btnSitesReset.click()");
   await until(settings, "!btnSitesReset.disabled && !sitesCount.textContent.includes('未保存')");
   await until(main, "siteMenu.children.length===2");
+  await run(main, 'siteMenu.children[0].click()');
+  await until(main, "homeGridHost.querySelector('.vname')?.textContent==='Demo'");
   await run(settings, "__gotoTab('app')");
   console.log('PASS site drafts / save lock / newer edits / live builtin updates');
   await run(settings,"document.querySelector('#appSrcName').value='临时站点';document.querySelector('#appSrcUrl').value='drpy-corpus://';document.querySelector('#btnAppSrcAdd').click()");
@@ -483,7 +489,7 @@ app.whenReady().then(async()=>{
   await until(main, readyPreview);
   await run(main, "document.querySelector('#btnImportSelected').click()");
   await until(main, "document.querySelector('#sourceLabel').textContent==='第一仓' && document.querySelector('#siteLabel').textContent==='示例站'");
-  await checkHomePreview('CMS-8-1');
+  await checkHomePreview('CMS-8-1', '电影');
   const menuNames = "[...siteMenu.querySelectorAll('.di-name')].map(el=>el.textContent)";
   const expectedMenu = ['✓ 示例站','✓ 已适配站','✓ 仅分类站','🔒 安卓专用甲','🔒 安卓专用乙'];
   assert.deepEqual(await run(main, menuNames), expectedMenu);
@@ -498,13 +504,28 @@ app.whenReady().then(async()=>{
   await run(main, 'siteMenu.children[1].click()');
   await main.loadURL(base + '/?savedSite=1');
   await until(main, "siteLabel.textContent==='已适配站'");
-  await checkHomePreview('douban-10-1');
+  await checkHomePreview('douban-10-1', '内地');
   console.log('PASS first category previews for native Node / CMS / mapped Android sites');
   console.log('PASS unsupported Android sites last / cached startup / adapted site selection');
-  await run(main, 'siteMenu.children[2].click()');
-  await until(main, "homeGridHost.querySelector('.vname')?.textContent==='剧集1'");
-  assert(await run(main, "categoryBar.querySelector('.active').textContent==='推荐首页' && !homeGridHost.querySelector('.empty')"));
-  await run(main, "categoryBar.children[2].click()");
+  // 没有首页推荐的源直接进入首个分类；首分类为空时停留在该分类，不再探测其他分类。
+  await run(main, `(() => {
+    const fetchPage = window.fetch;
+    window.previewCalls = [];
+    window.restorePreview = () => { window.fetch = fetchPage; };
+    window.fetch = (url,opts) => {
+      if (!url.includes('/emptyHome/category')) return fetchPage(url,opts);
+      const {tid} = JSON.parse(opts.body);
+      previewCalls.push(tid);
+      if (tid === 'tv') return Promise.resolve(Response.json({list:[]}));
+      return fetchPage(url,opts);
+    };
+    siteMenu.children[2].click();
+  })()`);
+  await until(main, "homeGridHost.querySelector('.empty')?.textContent.includes('该分类下暂无内容')");
+  assert.deepEqual(await run(main, 'previewCalls'), ['tv']);
+  assert(await run(main, "![...categoryBar.children].some(x=>x.textContent==='推荐首页') && categoryBar.querySelector('.active')?.textContent==='电视剧'"));
+  assert(await run(main, "!homeGridHost.textContent.includes('重试推荐') && !homeGridHost.querySelector('.vname')"));
+  await run(main, "restorePreview();categoryBar.children[1].click()");
   await until(main, "homeGridHost.querySelector('.vname')?.textContent==='影片1'");
   assert(await run(main, "categoryBar.querySelector('.active').textContent==='电影'"));
   const yearRow = "filterPanel.querySelector('[data-key=year]')";
@@ -521,51 +542,7 @@ app.whenReady().then(async()=>{
   await until(main, "homeGridHost.querySelector('.vname')?.textContent==='影片1jp'");
   assert(await run(main, japan + ".ariaPressed==='true'"));
   console.log('PASS category filters / expansion / combination / reset one filter');
-  // 依次跳过无效卡片、接口报错、网络失败。在综艺找到影片后不应再请求纪录片。
-  await run(main, `(() => {
-    const fetchPage = window.fetch;
-    window.previewCalls = [];
-    window.restorePreview = () => { window.fetch = fetchPage; };
-    window.fetch = (url,opts) => {
-      if (!url.includes('/emptyHome/category')) return fetchPage(url,opts);
-      const {tid,pg,extend} = JSON.parse(opts.body);
-      previewCalls.push([tid,pg,extend || {}]);
-      if (tid === 'tv') return Promise.resolve(Response.json({list:[null,{vod_name:'  '}]}));
-      if (tid === 'movie') return Promise.resolve(Response.json({error:'站点异常'}));
-      if (tid === 'anime') return Promise.reject(new TypeError('Failed to fetch'));
-      if (window.allEmpty) return Promise.resolve(Response.json({list:[]}));
-      return fetchPage(url,opts);
-    };
-    categoryBar.firstChild.click();
-  })()`);
-  const expectedCalls = ['tv','movie','anime','show','doc'].map(tid => [tid,1,{}]);
-  await checkHomePreview('show1');
-  assert.deepEqual(await run(main, 'previewCalls'), expectedCalls.slice(0,4));
-  await run(main, 'window.allEmpty=true;previewCalls.length=0;categoryBar.firstChild.click()');
-  await until(main, "homeGridHost.textContent.includes('重试推荐') && categoryBar.children.length===6");
-  assert.deepEqual(await run(main, 'previewCalls'), expectedCalls);
-  await run(main, "restorePreview();homeGridHost.querySelector('button').click()");
-  await checkHomePreview('剧集1');
-  await run(main, `(() => {
-    const fetchPage = window.fetch;
-    window.previewCalls = [];
-    window.restorePreview = () => { window.fetch = fetchPage; };
-    window.fetch = (url,opts) => {
-      if (!url.includes('/emptyHome/category')) return fetchPage(url,opts);
-      const {tid} = JSON.parse(opts.body);
-      previewCalls.push(tid);
-      if (tid !== 'tv') return fetchPage(url,opts);
-      return new Promise(resolve => window.finishPreview = () => resolve(Response.json({list:[]})));
-    };
-    categoryBar.firstChild.click();
-  })()`);
-  await until(main, '!!window.finishPreview');
-  await run(main, 'categoryBar.children[2].click()');
-  await until(main, "homeGridHost.querySelector('.vname')?.textContent==='影片1'");
-  await run(main, 'finishPreview(); new Promise(resolve=>setTimeout(resolve,0))');
-  assert(await run(main, "homeGridHost.querySelector('.vname')?.textContent==='影片1'"));
-  assert.deepEqual(await run(main, 'restorePreview(); previewCalls'), ['tv','movie']);
-  console.log('PASS empty home scans categories in order / stops on success / retry / manual cancellation');
+  console.log('PASS empty home hides recommendation tab / opens first category / never scans other categories');
   await run(main, `(() => {
     const real = window.fetch;
     window.restoreSearch = () => { window.fetch = real; };

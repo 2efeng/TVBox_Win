@@ -13,6 +13,7 @@ import { initAppearancePanel } from './home/appearance-panel.js';
 import { initCards } from './home/cards.js';
 import { initLibrary } from './home/library.js';
 import { initSearch, invalidateBuiltinSites } from './home/search.js';
+import { showLiveHealth } from './home/live-health.js';
 import { launchPlayerWindow, resumeInfo } from './player-context.js';
 import './home/share.js';
 import { I } from './icons.js';
@@ -31,7 +32,7 @@ const state = {
   loadingHome: false,
   view: 'home',
   searchCtl: null,
-  previewCtl: null,
+  homeHasContent: false,
   siteLoadGen: 0,
   srcLoadGen: 0
 };
@@ -187,10 +188,8 @@ function updateSourcePill() {
   }
 }
 
-// 切源、选站、手动进分类或刷新时，终止上一轮查找，避免它继续请求后面的分类。
+// 切源、选站、手动进分类或刷新时，废弃上一轮首页和分页请求。
 function beginSiteLoad() {
-  state.previewCtl?.abort();
-  state.previewCtl = null;
   return ++state.siteLoadGen;
 }
 
@@ -198,12 +197,14 @@ function clearCurrentSource() {
   beginSiteLoad();
   state.loadingHome = false;
   state.site = state.config = null;
+  state.homeHasContent = false;
   state.tid = state.tidName = '';
   state.classes = [];
   state.filters = {};
   state.extend = {};
   state.page = state.pagecount = 1;
   $('#infiniteSentinel').classList.add('hidden');
+  $('#liveHealth').classList.add('hidden');
   renderSiteMenu();
 }
 
@@ -443,10 +444,16 @@ function renderSiteMenu() {
 function updateSitePill() {
   $('#siteLabel').textContent = state.site ? (state.site.name || state.site.key) : '站点';
   $('#siteBtn').disabled = !state.site;
+  $('#liveHealth').classList.toggle('hidden', !isLiveSite(state.site));
+}
+
+function isLiveSite(site = state.site) {
+  return !!site && (!!site._virtualLives || site._engine === 'live' || site.key === '__lives__');
 }
 
 function selectSite(site, { activate = true } = {}) {
   state.site = site;
+  state.homeHasContent = false;
   state.tid = ''; state.extend = {};
   state.classes = []; state.filters = {};
   store.setActiveSiteKey(site.key || site.name);
@@ -491,6 +498,10 @@ const { performSearch, searchInput, getBuiltinSites } = initSearch({ state, curr
 const { renderShelf, renderFavorites, renderHistory, updateBadges } = initLibrary({
   state, cards, currentSites, switchView, selectSource, getBuiltinSites, openPlayerForVod
 });
+$('#liveHealth').addEventListener('click', () => showLiveHealth({
+  sourceUrl: state.config?.sourceUrl,
+  group: state.tid || 'g0'
+}));
 
 // ===================== 播放窗口唤回 =====================
 // 有播放器窗口打开时，顶栏出现「显示播放窗口」按钮，一键置前（不用去任务栏找）。
@@ -544,43 +555,9 @@ function homeVideos(data) {
     : [];
 }
 
-// 按站点顺序逐个查第一页，同一分类只请求一次，不改动当前页、选中态或筛选条件。
-async function loadCategoryPreview(signal) {
-  const { site, classes, config } = state;
-  const categories = new Map();
-  for (const c of classes) {
-    if (!categories.has(c.type_id)) categories.set(c.type_id, c.type_name || c.type_id);
-  }
-  const host = $('#homeGridHost');
-  const status = el('div', { class: 'muted' });
-  host.replaceChildren(el('div', { class: 'detail-loading', role: 'status' },
-    el('div', { class: 'spinner' }), status));
-  let checked = 0, failed = 0;
-  for (const [tid, name] of categories) {
-    status.textContent = `正在查找推荐，加载「${name}」中（${++checked}/${categories.size}）…`;
-    try {
-      const data = await spiderCall(site, 'category', { tid, pg: 1, filter: true },
-        config.sourceUrl, 30000, signal);
-      if (signal.aborted) return;
-      if (data.error) { failed++; continue; }
-      const list = homeVideos(data);
-      if (list.length) return list;
-    } catch {
-      if (signal.aborted) return;
-      failed++;
-    }
-  }
-  const reason = failed === checked ? '所有分类都加载失败了，请检查网络或稍后重试。'
-    : failed ? `${failed} 个分类加载失败，其余分类没有返回影片。`
-    : `已查看全部 ${checked} 个分类，暂时没有影片。可稍后重试或切换站点。`;
-  host.replaceChildren(el('div', { class: 'notice-card' },
-    el('div', { class: 'nc-title' }, '暂时未能加载推荐'),
-    el('div', { class: 'nc-desc' }, reason),
-    el('button', { class: 'btn primary', onclick: () => loadSiteHome() }, '重试推荐')));
-}
-
 async function loadSiteHome(retried) {
   spotlight.clear();
+  state.homeHasContent = false;
   state.tid = ''; state.tidName = ''; state.extend = {}; state.page = state.pagecount = 1;
   const gen = beginSiteLoad();
   if (!state.site) return;
@@ -599,7 +576,7 @@ async function loadSiteHome(retried) {
     return;
   }
   const loading = el('div', { class: 'muted', role: 'status', hidden: true },
-    `正在加载「${state.site.name || state.site.key}」的推荐…`);
+    `正在加载「${state.site.name || state.site.key}」的首页…`);
   $('#homeGridHost').append(loading, skeletonGrid(18));
   const slow = setTimeout(() => { loading.hidden = false; }, 2500);
   state.loadingHome = true;
@@ -608,23 +585,25 @@ async function loadSiteHome(retried) {
     const data = await spiderCall(state.site, 'home', {}, state.config.sourceUrl, 45000);
     if (gen !== state.siteLoadGen) return;
     if (data.error) throw new Error(data.error);
-    // 丢弃空分类，保留有效的数字 ID（包括 0），使补载和手动点击使用相同的 tid。
+    // 丢弃空分类，保留有效的数字 ID（包括 0），使自动进入首分类和手动点击使用相同的 tid。
     state.classes = Array.isArray(data.class) ? data.class
       .filter(c => typeof c?.type_id === 'string' ? c.type_id.trim() : Number.isFinite(c?.type_id))
       .map(c => ({ ...c, type_id: String(c.type_id).trim() })) : [];
     state.filters = data.filters || {};
+    const list = homeVideos(data);
+    state.homeHasContent = list.length > 0;
+    // 源本身没有首页推荐时，不保留推荐入口，也不探测其他分类补内容。
+    if (!list.length && state.classes.length) {
+      const first = state.classes[0];
+      await loadCategory(first.type_id, first.type_name || first.type_id, {});
+      return;
+    }
     renderCategoryBar();
     renderFilterPanel();
     setViewTitle('');
-    let list = homeVideos(data);
-    if (!list.length && state.classes.length) {
-      state.previewCtl = new AbortController();
-      list = await loadCategoryPreview(state.previewCtl.signal);
-      if (gen !== state.siteLoadGen || !list) return;
-    }
     spotlight.load(list, state.site, state.config.sourceUrl);
     renderVideoCards(list, $('#homeGridHost'), true);
-    if (!list.length) renderEmpty($('#homeGridHost'), '该站点没有返回推荐或可浏览的分类，可尝试全网搜索或切换站点。');
+    if (!list.length) renderEmpty($('#homeGridHost'), '该站点首页暂无推荐内容');
   } catch (e) {
     if (gen !== state.siteLoadGen) return;
     const msg = e.name === 'AbortError' ? '站点请求超时' : e.message || String(e);
@@ -647,7 +626,6 @@ async function loadSiteHome(retried) {
   } finally {
     clearTimeout(slow);
     if (gen === state.siteLoadGen) {
-      state.previewCtl = null;
       state.loadingHome = false;
     }
   }
@@ -678,10 +656,12 @@ function renderEngineBootingCard(gen) {
 function renderCategoryBar() {
   const bar = $('#categoryBar');
   bar.innerHTML = '';
-  bar.append(el('button', {
-    class: `chip ${!state.tid ? 'active' : ''}`,
-    onclick: () => loadSiteHome()
-  }, '推荐首页'));
+  if (state.homeHasContent) {
+    bar.append(el('button', {
+      class: `chip ${!state.tid ? 'active' : ''}`,
+      onclick: () => loadSiteHome()
+    }, '推荐首页'));
+  }
   for (const c of state.classes) {
     bar.append(el('button', {
       class: `chip ${state.tid === c.type_id ? 'active' : ''}`,
@@ -888,7 +868,7 @@ function openPlayerForVod(item, siteOverride, resumeFrom = null, sourceUrl = sta
   launchPlayerWindow({
     mode: 'detail',
     vodId: item.vod_id,
-    live: !!site._virtualLives || site._engine === 'live' || siteKey === '__lives__',
+    live: isLiveSite(site),
     vod: { vod_id: item.vod_id, vod_name: item.vod_name || '', vod_pic: item.vod_pic || '' },
     siteKey, siteName, sourceId: sourceOf(site, sourceUrl), stationId: stationId(site, sourceUrl),
     initUrl: getSpiderApiUrl(site, 'init', sourceUrl),

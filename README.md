@@ -2,7 +2,7 @@
 
 Windows x64 桌面影视聚合播放器。支持 TVBox 订阅、多仓与本地 JSON 导入、网盘原画、直播、多音轨和字幕。应用内置解析引擎及 libmpv、Chromium 两种播放内核，无需另装 Node.js 或搭建本地服务。
 
-[下载最新版](https://github.com/2efeng/TVBox_Win/releases/latest) · [v1.7.15 发布说明](https://github.com/2efeng/TVBox_Win/releases/tag/v1.7.15) · [更新日志](CHANGELOG.md) · [常见问题](#常见问题) · [开发与测试](#开发与测试)
+[下载最新版](https://github.com/2efeng/TVBox_Win/releases/latest) · [v1.7.18 发布说明](https://github.com/2efeng/TVBox_Win/releases/tag/v1.7.18) · [更新日志](CHANGELOG.md) · [常见问题](#常见问题) · [开发与测试](#开发与测试)
 
 ## 下载与升级
 
@@ -15,14 +15,12 @@ Windows x64 桌面影视聚合播放器。支持 TVBox 订阅、多仓与本地 
 
 [发布页](https://github.com/2efeng/TVBox_Win/releases/latest)提供两个 EXE 的 SHA-256 校验值，可用 PowerShell 的 `Get-FileHash .\TVBoxWin-Setup.exe -Algorithm SHA256` 核对。安装版会自行读取 `latest.yml`，无需手动下载。当前 Windows 安装包和便携包均未签名。
 
-## v1.7.15 更新要点
+## v1.7.18 更新要点
 
-本次发布包含 v1.7.11 至 v1.7.15 的改进。已安装 v1.7.10 的用户可以直接升级。
+本次发布新增解析接口设置页。已安装 v1.7.17 的用户可以直接升级。
 
-- **推荐首页**。站点没有提供推荐时，按顺序查找有影片的分类。找到内容就显示，手动选分类或切站会停止查找。
-- **分类筛选**。直接使用站点提供的选项，支持组合筛选和翻页。长列表可点「展开」。优酷会更新当次返回的选项，茶杯狐在连接中断时保留筛选栏。
-- **站点兼容**。修复茶杯狐等脚本的加载问题，补齐 CMS 和 AppYs 筛选条件。豆瓣导航卡片支持按片名全网搜索。
-- **站点排序**。带锁的站点排在列表末尾，点击可查看原因。已有桌面适配的站点保留订阅顺序。
+- **解析接口管理**。设置中心可查看订阅和自定义解析接口的标签、成功率、延迟及最近错误，支持单条测试、重置战绩、新增和删除。
+- **自定义接口持久化**。最多保存 50 条自定义解析接口，进入迁移备份，并在网页解析失败时按已有战绩自动排序。
 
 ![TVBox Win 暮色影院首页](docs/screenshots/styles/cinema.png)
 
@@ -48,9 +46,10 @@ Windows x64 桌面影视聚合播放器。支持 TVBox 订阅、多仓与本地 
 
 - **多仓导入**　在首页点击「＋」，或打开「设置中心 → 应用设置 → TVBox 源配置管理」。粘贴地址后点「解析多仓」，勾选需要的源并确认。支持 `store`、`stores`、`urls`、根数组及相对地址。首页会启用第一个新源，设置中心保留当前源。想把多个子源合并为一项时，直接添加聚合订阅地址即可。
 - **本地 JSON**　点「导入本地 JSON」可多选，例如 `我的片库.json` 和 `家庭多仓.json`。本地清单可引用所在目录或子目录内的 JSON。每个文件最多 8 MiB，单批读取和保存后的整个源列表各限 16 MiB。站点、直播与解析配置随用户数据保存，可移走原文件。原文件有改动时请重新导入，引用的本地脚本等其他文件不会一起复制。
-- **站源和搜索**　支持内置 Node 站点、社区 drpy 脚本、CMS、AppYsV2V3 和部分 csp 别名映射。仅添加你信任的脚本源。在线站点是否可用取决于上游服务。
-- **推荐首页**　站点没有提供推荐影片时，首页会按顺序查看各分类的第一页，跳过空分类和加载失败的分类，找到影片就停止。手动选择分类会停止查找，可继续翻页和筛选。如果所有分类都没有返回影片，可点「重试推荐」或切换站点。
-- **直播**　支持 M3U、TXT（`#genre#`）和 JSON 直播列表。使用「站源与播放」调整内置站源启停和排序、网盘解析优先级及代理模式。
+- **站源和搜索**　支持内置 Node 站点、社区 drpy 脚本、CMS、AppYsV2V3 和部分 csp 别名映射。订阅中的全局请求头会按主机规则匹配，正文支持 GBK 等旧站编码；CMS 等站点返回播放页时，会先提取页面里的媒体地址，再使用订阅中的解析接口兜底。仅添加你信任的脚本源。在线站点是否可用取决于上游服务。
+- **推荐首页**　只有站点本身返回首页推荐内容时才显示「推荐首页」标签。没有推荐时直接展示首个分类；首个分类为空或加载失败时停留在该分类，不探测其他分类来补推荐。
+- **直播**　支持 M3U、TXT（`#genre#`）和 JSON 直播列表。不同源的同名频道合并为一张卡并保留多条线路；线路体检只读 4 KiB，可用且画质更高的线路排在前面。选择直播站点后可从顶栏打开「直播体检」，查看可用、失败和未测线路，并手动重新体检或清空结果。使用「站源与播放」调整内置站源启停和排序、网盘解析优先级及代理模式。
+- **解析接口**　设置中心「解析接口」页列出订阅和自定义接口，支持查看战绩、单条测试、重置战绩、新增和删除。自定义接口可使用 `{url}` 占位符或自动追加 `url=` 参数，并按线路标签参与排序。
 - **刷新**　默认每 12 小时后台刷新订阅，也可在源配置管理中调整或关闭。点「↻」可手动刷新。刷新失败时会尽量保留上次成功加载的站点。
 
 ### 播放控制与快捷键
@@ -130,7 +129,9 @@ Windows x64 桌面影视聚合播放器。支持 TVBox 订阅、多仓与本地 
 | `wexfnwconfig.json` | 后端引擎配置库 |
 | `userdata/` | 订阅、分集进度、收藏、偏好和按集保存的字幕 |
 | `userdata/tvboxw_skips.json` | 按作品保存的片头片尾时长 |
+| `userdata/tvboxw_parse_interfaces.json` | 自定义解析接口，随迁移备份导出 |
 | `userdata/backups/` | 本地导入前的自动备份 |
+| `service-cache/` | 直播体检与解析战绩缓存，只保存哈希键和结果，可随时清空 |
 | `data/fake115share.db` | 115 分享索引库 |
 | `logs/` | 主进程、后端引擎和播放诊断日志 |
 
@@ -203,7 +204,7 @@ TVBox_Win/
 │   ├── response-body.js      站点文本与字幕解压，输出上限 32 MiB
 │   ├── transport.js          引擎和媒体网关的内部地址映射
 │   ├── ext-source-engine.js  站点识别、配置缓存、调度和对外接口
-│   ├── sources/              HTTP、配置解析、站点适配、直播和 Worker 管理
+│   ├── sources/              HTTP、配置解析、站点适配、直播体检、网页解析和 Worker 管理
 │   ├── ext-drpy-worker.js    独立 Worker 入口
 │   ├── media/                MP4 字幕样本表、分段读取及字幕时间格式
 │   └── …                     音轨嗅探、MKV 字幕、在线字幕、出网代理
@@ -217,7 +218,7 @@ TVBox_Win/
 │   │   ├── player.js         播放入口、线路容灾、控件和快捷键
 │   │   ├── player/           片头片尾、选集、轨道探测、预缓冲、本地音频和字幕
 │   │   ├── settings.js       设置入口、应用选项和服务状态
-│   │   ├── settings/         账号、站点、备份、下载、偏好和更新
+│   │   ├── settings/         账号、站点、解析接口、备份、下载、偏好和更新
 │   │   └── …                 跨页复用的存储、外观、播放器参数、请求和 UI 工具
 │   └── css/                  基础组件、皮肤及各页面样式
 ├── native/                   libmpv 播放宿主和随机读取回调
@@ -242,6 +243,7 @@ TVBox_Win/
 | 兼容播放和本地解码 | [音轨探测](renderer/js/player/track-probe.js)、[连续流](main/gateway/continuous.js)、[媒体接口](main/gateway/media.js)、[音频排期](renderer/js/player/external-audio.js) |
 | 字幕提取或显示 | [MKV 提取](lib/mkv-sub-extractor.js)、[MP4 提取](lib/media/mp4-subtitles.js)、[随播提取](main/gateway/taps.js)、[字幕控制](renderer/js/player/subtitles.js) |
 | 订阅不生效、搜索漏片 | [配置解析](lib/sources/config.js)、[外部源调度](lib/ext-source-engine.js)、[搜索](renderer/js/home/search.js)、[分组](renderer/js/home/discovery.js) |
+| 直播线路排序或网页解析失败 | [直播合并与体检](lib/sources/lives.js)、[线路缓存](lib/sources/live-health.js)、[网页解析](lib/sources/parse.js)、[外部源调度](lib/ext-source-engine.js) |
 | 收藏、续播或跨窗口状态 | [数据接口](renderer/js/store.js)、[主进程存储](main/profile.js)、[播放器参数](renderer/js/player-context.js)、[续播匹配](renderer/js/player/playback-state.js) |
 
 ### 数据流和验证

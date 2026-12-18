@@ -177,6 +177,85 @@ test('未适配的脚本依赖会明确提示，避免误判成网络错误', as
   await assert.rejects(drpyEngineCall(state, site, 'home', {}), /暂不支持的 dual\.js 接口/);
 });
 
+test('drpy 规则对象支持标准列表字段、裸分页占位、对象二级与函数播放解析', async t => {
+  const paths = [];
+  const server = http.createServer((req, res) => {
+    paths.push(req.url);
+    if (req.url === '/') {
+      return res.end(`<div class="item"><a href="/vod-detail-id/1.html" title="片一">片一</a><img src="/img/1.jpg"><span class="note">更新</span></div>`);
+    }
+    if (req.url.startsWith('/list/')) {
+      return res.end(`<div class="item"><a href="/vod-detail-id/1.html" title="片一">片一</a><img src="/img/1.jpg"><span class="note">更新</span></div>`);
+    }
+    if (req.url === '/vod-detail-id/1.html') {
+      return res.end(`
+        <h1 class="title">片一</h1>
+        <div class="cover"><img src="/img/cover.jpg"></div>
+        <div class="content"><p>测试简介</p></div>
+        <div class="tabs"><ul><li>线路A</li><li>线路B</li></ul></div>
+        <div class="eps"><ul><li><a href="/play/1-1.html">第1集</a></li></ul></div>
+        <div class="eps"><ul><li><a href="/play/2-1.html">第1集</a></li></ul></div>
+      `);
+    }
+    if (req.url === '/play/1-1.html') return res.end("mac_url='第1集$/video.m3u8#';");
+    res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const code = `
+    var rule = {
+      title: '本地规则测试',
+      host: ${JSON.stringify(base + '/')},
+      homeUrl: '/',
+      url: '/list/fyclass-pg-fypage-order--by-time-class-0-year-0-letter--area--lang-.html',
+      headers: { 'User-Agent': 'MOBILE_UA' },
+      class_name: '电影',
+      class_url: '1',
+      '一级': '.item;a&&title;img&&src;.note&&Text;a&&href',
+      '二级': {
+        title: '.title&&Text',
+        img: '.cover&&img&&src',
+        content: '.content p&&Text',
+        tabs: '.tabs li',
+        lists: '.eps:eq(#id) li'
+      },
+      lazy: $js.toString(() => {
+        const html = request(input, { headers: { 'User-Agent': MOBILE_UA } });
+        const match = html.match(/mac_url='(.*?)'/);
+        return match ? match[1].split('#')[0].split('$')[1] : input;
+      })
+    };
+  `;
+  const state = { drpyWorkers: new Map() };
+  const site = { key: 'rule-object', _drpy: { kind: 'inline', code } };
+  t.after(() => killStateWorkers(state));
+  const home = await drpyEngineCall(state, site, 'home', {});
+  assert.equal(home.list.length, 1);
+  assert.deepEqual(home.list[0], {
+    vod_id: base + '/vod-detail-id/1.html',
+    vod_name: '片一',
+    vod_pic: base + '/img/1.jpg',
+    vod_remarks: '更新'
+  });
+  const category = await drpyEngineCall(state, site, 'category', { tid: '1', pg: 2, extend: {} });
+  assert.equal(category.list[0].vod_id, base + '/vod-detail-id/1.html');
+  assert(paths.includes('/list/1-pg-2-order--by-time-class-0-year-0-letter--area--lang-.html'));
+  const detail = (await drpyEngineCall(state, site, 'detail', { id: category.list[0].vod_id })).list[0];
+  assert.equal(detail.vod_name, '片一');
+  assert.equal(detail.vod_pic, base + '/img/cover.jpg');
+  assert.equal(detail.vod_content, '测试简介');
+  assert.equal(detail.vod_play_from, '线路A$$$线路B');
+  assert.equal(detail.vod_play_url, `第1集$${base}/play/1-1.html$$$第1集$${base}/play/2-1.html`);
+  const play = await drpyEngineCall(state, site, 'play', {
+    flag: '线路A',
+    id: base + '/play/1-1.html'
+  });
+  assert.equal(play.url, base + '/video.m3u8');
+  assert.match(play.header['User-Agent'], /iPhone/);
+});
+
 test('Worker 初始化失败后释放并发槽，后续任务仍可执行', async t => {
   const state = { drpyWorkers: new Map(), baseUrl: 'http://example.test/' };
   t.after(() => killStateWorkers(state));
