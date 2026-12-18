@@ -376,10 +376,18 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
       if (gen === S.gen && !S.canplayed) showLoad(true, '大文件冷启动中（4K 原画通常 30~60 秒），请稍候…');
     }, 20000);
   }
-  mountStream(gen, startSeek, isHlsUrl(data.url, data.format), data.subs, paused, data.url, recovery);
+  const useHls = isHlsUrl(data.url, data.format);
+  let driver = chooseEngine({ preference: S.options.playerEngine, native: !!window.tvboxNative?.mpvOpen,
+    hls: useHls, media: data.url, headers: S.curHeader, recovery });
+  if (useHls && driver === 'mpv' && window.tvboxNative.hlsNeedsGateway) {
+    const viaGateway = await window.tvboxNative.hlsNeedsGateway(new URL(data.url).hostname).catch(() => false);
+    if (gen !== S.gen || playbackListeners.signal.aborted) return;
+    if (viaGateway) driver = 'browser';
+  }
+  mountStream(gen, startSeek, useHls, data.subs, paused, driver, recovery);
 }
 
-function mountStream(gen, startSeek, useHls, extSubs, paused, media, recovery) {
+function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) {
   const { signal } = playbackListeners;
   const proxyUrl = S.curProxyBase;
   const mountedAt = performance.now();
@@ -465,8 +473,6 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, media, recovery) {
   };
 
   const preference=S.options.playerEngine;
-  const driver=chooseEngine({preference,native:!!window.tvboxNative?.mpvOpen,hls:useHls,
-    media,headers:S.curHeader,recovery});
   if (recovery?.software) S.options={...S.options,videoDecoder:'software'};
   S.disableSharedTexture=!!recovery?.texture;
   function nativeError(reason) {

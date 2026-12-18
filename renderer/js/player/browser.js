@@ -13,11 +13,18 @@ export function openBrowser(video,{signal,url,ready,error,hls,monitor}) {
   video.addEventListener('error',()=>error({code:video.error?.code}),{signal});
   const Hls=window.Hls;
   if (hls && Hls?.isSupported()) {
-    const instance=player=new Hls({enableWorker:true});
+    // 给网关逐路尝试留出时间。下载正文仍由 Hls.js 的分片超时控制。
+    const config={enableWorker:true};
+    for (const key of ['manifestLoadPolicy','playlistLoadPolicy','fragLoadPolicy','keyLoadPolicy']) {
+      const defaults=Hls.DefaultConfig?.[key]?.default;
+      if (defaults) config[key]={default:{...defaults,maxTimeToFirstByteMs:60000,
+        maxLoadTimeMs:Math.max(60000,defaults.maxLoadTimeMs)}};
+    }
+    const instance=player=new Hls(config);
     instance.on(Hls.Events.ERROR,(_,event)=>{
       if (player===instance && event?.fatal) error({playlist:event.details||event.type||'播放失败'});
     });
-    instance.loadSource(url);
+    instance.loadSource(url.startsWith('/api/stream?') ? url+'&hls=playlist' : url);
     instance.attachMedia(video);
   } else video.src=url;
   return {

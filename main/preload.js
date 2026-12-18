@@ -32,6 +32,7 @@ if (receivesTextures) sharedTexture.setSharedTextureReceiver(async ({importedSha
 
 contextBridge.exposeInMainWorld('tvboxNative', {
   isElectron: true,
+  hlsNeedsGateway: hostname => ipcRenderer.invoke('app:hls-needs-gateway', hostname),
   mpvOpen: async (media,hls,allowTexture,preferences) => {
     const canvas=document.querySelector('.mpv-output');
     const shared=!!(allowTexture && receivesTextures && canvas);

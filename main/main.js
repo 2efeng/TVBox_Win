@@ -30,6 +30,9 @@ const legacyUserData = app.getPath('userData');
 let mainWindow = null;
 let tray = null;
 let quitting = false;
+// 首次启动迁移旧配置时就可能写日志，此时用户设置尚未加载。
+let logReady = false;
+const pendingLogs = [];
 
 // ---------- 数据目录（全部收敛到 exe 同目录 data/；dev = 项目根） ----------
 // 打包后目标：exe 目录之外不落任何数据 ——
@@ -125,8 +128,6 @@ function migrateLegacyData(newRoot) {
 }
 
 // ---------- 文件日志（打包后无控制台，日志落盘便于诊断） ----------
-let logReady = false;
-const pendingLogs = [];
 function logLine(msg, level = 'info', root = null) {
   if (!logReady && !root) {
     if (pendingLogs.length < 50) pendingLogs.push([msg, level]);
@@ -656,6 +657,8 @@ appProtocol.handleApp(ipcMain,'app:pin', e => {
   return win.isAlwaysOnTop();
 });
 appProtocol.handleApp(ipcMain,'app:player-count', () => playerWindows().length);
+appProtocol.handleApp(ipcMain,'app:hls-needs-gateway', (_e, hostname) =>
+  require('./gateway/outbound').needsGateway(hostname));
 
 // ---------- 生命周期 ----------
 let desktopStarted=false;

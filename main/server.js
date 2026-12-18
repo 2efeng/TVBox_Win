@@ -216,6 +216,7 @@ function handleRequest(req, res) {
 // ===================== 启停 =====================
 async function startServer(opts = {}) {
   runtime.dataRoot = opts.dataRoot || runtime.dataRoot;
+  if (process.env.TVBOX_PRELOAD_AUTOSTART !== '0') require('../lib/proxy-preload').setupOutbound();
   shareSub.init({ backendUrl: BACKEND_URL });
   pruneRespCache().catch(() => {});
   const transport = require('../lib/transport');
