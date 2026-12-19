@@ -74,7 +74,7 @@ export function parseLines(vod) {
 
 /**
  * 网盘分享链接识别（集 id 为 base64 JSON {providerId, shareId, ...}）
- * 返回 {provider:'quark'|'uc'|'baidu', url} 或 null
+ * 返回 {provider:'quark'|'uc'|'baidu'|'ali', url} 或 null
  */
 export function decodePanShare(epId) {
   try {
@@ -85,6 +85,7 @@ export function decodePanShare(epId) {
     if (p === 'quark') return { provider: 'quark', url: `https://pan.quark.cn/s/${shareId}` };
     if (p === 'uc') return { provider: 'uc', url: `https://drive.uc.cn/s/${shareId}` };
     if (p === 'baidu') return { provider: 'baidu', url: `https://pan.baidu.com/s/${shareId}` };
+    if (p === 'ali') return { provider: 'ali', url: `https://www.alipan.com/s/${shareId}` };
     return null;
   } catch (e) { return null; }
 }

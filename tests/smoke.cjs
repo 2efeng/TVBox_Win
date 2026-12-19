@@ -92,6 +92,15 @@ const stub=http.createServer(async(req,res)=>{
     out={code:0,data:configuredSites};
   }
   if (url==='/health') out={ok:true};
+  if (url === '/website/api/login/start') {
+    assert.equal(JSON.parse(Buffer.concat(body).toString()).provider, 'ali');
+    out = { code: 0, taskId: 'ali-task', qrImage: '/assets/icon-192.png' };
+  }
+  if (url === '/website/api/login/poll') {
+    assert.deepEqual(JSON.parse(Buffer.concat(body).toString()), { provider: 'ali', taskId: 'ali-task' });
+    out = phases.aliScanned ? { code: 0, status: 'success' } : { code: 0, status: 'scanned', msg: '已扫码，请在手机上确认登录' };
+    phases.aliScanned = true;
+  }
   if (url.endsWith('/home')) out={class:[{type_id:'1',type_name:'内地'}],list:[{vod_id:'1',vod_name:'Demo',vod_pic:'/assets/icon-192.png'},{vod_id:'2',vod_name:'Other',vod_pic:'/assets/icon-256.png'}]};
   // 内置站点返回无效卡片且首分类 ID 为数字 0。映射站点和 CMS 没有首页推荐。
   if (url === '/spider/b/home') out={class:[{type_id:0,type_name:'全部'}],list:[null,{vod_id:1,vod_name:''}]};
@@ -339,6 +348,14 @@ app.whenReady().then(async()=>{
   await run(main,`localStorage.setItem("tvbox_user_sources",JSON.stringify([{name:"Node",url:"builtin://node"}]));localStorage.setItem('tvbox_active_source_idx','0')`);
   await main.loadURL(base+'/?boot=1');
   await checkHomePreview('Demo', '推荐首页');
+  await run(main, `btnSharePlay.click();
+    sharePlayInput.value = '分享视频 https://www.aliyundrive.com/s/Example/folder/season?from=app 提取码：aB12';
+    sharePlayInput.dispatchEvent(new Event('input'))`);
+  await until(main, "!btnSharePlayGo.disabled && sharePlayPreview.querySelector('.sp-provider')?.textContent==='阿里云盘'");
+  assert.equal(await run(main, "sharePlayPreview.querySelector('.sp-url').textContent"),
+    'https://www.aliyundrive.com/s/Example/folder/season?from=app&pwd=aB12');
+  await run(main, "btnSharePlayCancel.click(); sharePlayInput.value=''");
+  console.log('PASS AliPan share dialog / folder / extraction code');
   const initBefore = phases.initCount;
   await run(main, `(() => {
     const real = Date.now;
@@ -397,6 +414,16 @@ app.whenReady().then(async()=>{
   await run(settings,"document.querySelector('#swLogEnabled').click()");
   assert.equal(profile({op:'get',key:'tvboxw_settings'}).value.logEnabled,true);
   assert.equal(await run(settings,"document.querySelector('#autoUpdateRow').classList.contains('hidden')"),true);
+  await run(settings, "window.__gotoTab('pan/ali')");
+  await until(settings, "provOverlay.classList.contains('open') && provTitle.textContent.includes('阿里云盘')");
+  await run(settings, "provBody.querySelector('button').click()");
+  await until(settings, "!!qrBox.querySelector('img')");
+  assert.equal(await run(settings, "!!qrBox.querySelector('button')"), false);
+  await until(settings, "qrBox.textContent.includes('已扫码')");
+  await until(settings, "qrBox.textContent.includes('登录成功')");
+  assert.equal(await run(settings, "provBody.querySelector('input').value"), '');
+  await run(settings, "btnProvClose.click()");
+  console.log('PASS AliPan auto QR polling / phone confirmation / saved account');
   // 不启动系统浏览器或改写测试机剪贴板，检查实际发出的链接和复制内容。
   const repository = 'https://github.com/2efeng/TVBox_Win';
   const external = [];

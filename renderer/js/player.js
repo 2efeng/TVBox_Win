@@ -82,8 +82,11 @@ const work = { siteKey: S.siteKey, vodId: S.vodId, sourceId: payload?.sourceId |
 const skipButton = $('#btnSkipSegments');
 skipButton.disabled = true;
 let skipKey = null, segments = skipTimes(), skipAvailable = false;
+function isAliPreview() {
+  return currentLine()?.name.startsWith('阿里云盘试看');
+}
 function refreshSegments() {
-  skipAvailable = !!skipKey && !payload.live && S.siteKey !== '__lives__' && currentLine()?.name !== '直播';
+  skipAvailable = !!skipKey && !payload.live && S.siteKey !== '__lives__' && currentLine()?.name !== '直播' && !isAliPreview();
   segments = skipTimes(skipAvailable ? store.getSkipTimes(skipKey) : null);
   const { skipIntro, skipOutro } = segments;
   skipButton.classList.toggle('hidden', !skipAvailable);
@@ -469,6 +472,7 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) 
     }
     // 续播提示在真正起播时才展示（提前弹会被加载罩层盖住、且 toast 贴底不显眼）
     if (S.resumeNote) { showCenterNote(S.resumeNote); S.resumeNote = null; }
+    if (isAliPreview()) toast('当前为限时试看。完整播放请在设置中心配置阿里云盘后重新打开。', 'warn', 6000);
     applyRate();
     if (!paused) video.play().then(() => {
       if (!signal.aborted) $('#startOverlay').classList.add('hidden');
@@ -477,7 +481,7 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) 
     });
     // canplay 后才落历史（避免失败播放留下 0 进度记录）
     const line2 = currentLine(), ep2 = currentEp();
-    if (line2 && ep2) {
+    if (line2 && ep2 && !isAliPreview()) {
       S.progress = {
         sourceId: work.sourceId, playSession: instanceId + '-' + gen,
         vodId: S.vodId, vodName: S.vod.vod_name || '', vodPic: S.vod.vod_pic || '',
@@ -1152,7 +1156,7 @@ video.addEventListener('seeked', () => {
 });
 
 function saveProgress() {
-  if (!S.siteKey || S.vodId === '' || !S.canplayed || video.seeking || S.remuxPending || pendingAudioSwitch) return;
+  if (!S.progress || !S.siteKey || S.vodId === '' || !S.canplayed || video.seeking || S.remuxPending || pendingAudioSwitch) return;
   // 自动跳尾也算看完。切集与关窗会再次保存，不能把完成状态退回到片尾开始处。
   store.updateHistoryProgress(S.progress, S.skippedEnd ? video.duration : video.currentTime, video.duration);
 }
@@ -1164,9 +1168,10 @@ function onEpisodeEnd() {
   const settings = store.getSettings();
   const line = currentLine();
   const hasNext = line && S.epIndex < line.eps.length - 1;
-  const shouldNext = settings.autoNext !== false && (hasNext || (settings.autoNextMode === 'cross' && S.lineIndex < S.lines.length - 1));
+  const shouldNext = !isAliPreview() && settings.autoNext !== false && (hasNext || (settings.autoNextMode === 'cross' && S.lineIndex < S.lines.length - 1));
   if (shouldNext && !settings.nextDelay) return nextEpisode(false);
-  if (settings.closeOnEnd && !shouldNext) return window.close();
+  if (isAliPreview()) showCenterNote('试看结束，请在设置中心配置阿里云盘后重新打开', 6000);
+  else if (settings.closeOnEnd && !shouldNext) return window.close();
   $('#endedOverlay').classList.remove('hidden');
   $('#btnNextEp').textContent = hasNext ? '下一集' : '下一线路';
   $('#btnNextEp').classList.toggle('hidden', !hasNext && S.lineIndex === S.lines.length - 1);

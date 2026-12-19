@@ -22,7 +22,7 @@ async function refreshPans(providerId) {
   grid.innerHTML = '';
   for (const p of PROVIDERS) {
     const st = (panStatus.providers && panStatus.providers[p.id]) || {};
-    const badge = st.login ? 'ok' : (st.configured ? 'bad' : 'warn');
+    const badge = st.login ? 'ok' : (st.configured && !st.pending ? 'bad' : 'warn');
     grid.append(el('div', { class: 'prov-card', onclick: () => openProvider(p) },
       el('div', { class: 'pc-head' },
         el('span', { style: { fontSize: '22px' } }, p.icon),
@@ -38,12 +38,14 @@ async function refreshPans(providerId) {
 }
 
 function openProvider(p) {
+  stopQr();
   $('#provTitle').textContent = `${p.icon} ${p.name}`;
   const body = $('#provBody');
   const foot = $('#provFoot');
   body.innerHTML = '';
   foot.innerHTML = '';
   const creds = panCreds[p.id] || {};
+  if (p.hint) body.append(el('div', { class: 'mono-note' }, p.hint));
   const fieldInputs = {};   // f.key → input 元素（登录按钮必须读当前值，不能按索引/快照取）
 
   // 二维码登录区
@@ -65,7 +67,8 @@ function openProvider(p) {
       rows: f.type === 'textarea' ? 3 : null,
       type: f.type === 'password' ? 'password' : 'text',
       value: f.type === 'textarea' ? undefined : val,
-      placeholder: f.readonly ? '由登录流程自动写入' : `输入${f.label}`
+      placeholder: f.readonly ? '由登录流程自动写入' : p.id === 'ali' && panStatus.providers?.ali?.configured
+        ? '凭据已保存，留空无需修改' : `输入${f.label}`
     });
     if (f.type === 'textarea') input.value = val;
     if (f.readonly) input.readOnly = true;
@@ -79,7 +82,12 @@ function openProvider(p) {
       el('button', { class: 'btn sm', onclick: busyAction(async () => {
         if (!input.value.trim()) return toast(`请输入${f.label}，或点击清除`, 'warn');
         try {
+          if (p.id === 'ali') stopQr();
           await api(path, 'PUT', { value: input.value });
+          if (p.id === 'ali') {
+            input.value = '';
+            input.placeholder = '凭据已保存，留空无需修改';
+          }
           toast(`已保存 ${f.label}`, 'ok');
           await refreshPans();
         } catch (e) { toast(`保存失败：${e.message}`, 'err'); }
@@ -87,8 +95,10 @@ function openProvider(p) {
       el('button', { class: 'btn sm danger', onclick: busyAction(async () => {
         if (p.id === 'thunder' && !confirm('确定清除迅雷登录？')) return;
         try {
+          if (p.id === 'ali') stopQr();
           await api(f.clearPath || path, 'DELETE');
           input.value = '';
+          if (p.id === 'ali') input.placeholder = '输入' + f.label;
           toast(`已清除 ${f.label}`, 'ok');
           await refreshPans();
         } catch (e) { toast(`清除失败：${e.message}`, 'err'); }
@@ -161,17 +171,39 @@ function openProvider(p) {
       catch (e) { toast(`失败：${e.message}`, 'err'); }
     }) }, p.clearAll.label));
   }
-  foot.append(el('button', { class: 'btn primary', onclick: () => { closeModal($('#provOverlay')); refreshPans(); } }, '完成'));
+  foot.append(el('button', { class: 'btn primary', onclick: closeProvider }, '完成'));
   openModal($('#provOverlay'));
 }
-$('#btnProvClose').addEventListener('click', () => { closeModal($('#provOverlay')); refreshPans(); });
+function closeProvider() {
+  stopQr();
+  closeModal($('#provOverlay'));
+  refreshPans();
+}
+$('#btnProvClose').addEventListener('click', closeProvider);
 
 // ---- 扫码 ----
-let qrTimer = 0;
+let currentQr;
+function cancelTask(task) {
+  if (task?.taskId && !task.p.qrDedicated) {
+    api('/login/cancel', 'POST', { taskId: task.taskId }).catch(() => {});
+  }
+}
+function stopQr() {
+  const task = currentQr;
+  currentQr = null;
+  if (task) {
+    clearTimeout(task.timer);
+    cancelTask(task);
+  }
+  $('#qrBox')?.classList.add('hidden');
+}
+globalThis.addEventListener?.('pagehide', stopQr);
+
 async function startQr(p, provider) {
-  clearTimeout(qrTimer);
+  stopQr();
   const box = $('#qrBox');
   if (!box) return;
+  const task = currentQr = { p, provider, box };
   box.classList.remove('hidden');
   box.innerHTML = '';
   box.append(el('div', { class: 'spinner' }), el('div', { class: 'qr-tip' }, '正在获取二维码…'));
@@ -179,51 +211,59 @@ async function startQr(p, provider) {
     const r = p.qrDedicated
       ? await api('/bili/login/start', 'POST', {})
       : await api('/login/start', 'POST', { provider });
+    task.taskId = r?.taskId;
+    if (task !== currentQr) return cancelTask(task);
     if (!r || (!r.qrImage && !r.qrUrl)) throw new Error(r && r.msg || '未返回二维码');
     box.innerHTML = '';
     if (r.qrImage) box.append(el('img', { src: r.qrImage }));
     box.append(el('div', { class: 'qr-tip' }, p.manual
       ? '请用对应 App 扫码，并在手机上确认后，点击下方按钮'
-      : '请用对应 App 扫码，确认后自动完成…'));
-    const taskId = r.taskId;
+      : r.msg || '请用对应 App 扫码，确认后自动完成…'));
     if (p.manual) {
-      box.append(el('button', { class: 'btn primary', onclick: busyAction(() => pollQr(p, provider, taskId, true)) }, '我已扫码确认'));
+      box.append(el('button', { class: 'btn primary', onclick: busyAction(() => pollQr(task)) }, '我已扫码确认'));
     } else {
-      pollQrLoop(p, provider, taskId);
+      pollQrLoop(task);
     }
   } catch (e) {
+    if (task !== currentQr) return;
     box.innerHTML = '';
     box.append(el('div', { class: 'qr-tip' }, `获取二维码失败：${e.message}`));
   }
 }
 
-function pollQrLoop(p, provider, taskId, attempt = 0) {
-  // 弹窗已关闭：停止轮询（否则后台空转最长 5 分钟，重开后还会对着已重建的 DOM 继续跑）
-  const overlayOpen = () => { const o = $('#provOverlay'); return !!o && o.classList.contains('open'); };
-  if (!overlayOpen()) return;
+function pollQrLoop(task, attempt = 0) {
+  if (task !== currentQr) return;
+  if (!$('#provOverlay').classList.contains('open')) return stopQr();
   if (attempt > 200) {   // 约 5 分钟后停止轮询
-    const box = $('#qrBox');
-    if (box) {
-      box.innerHTML = '';
-      box.append(el('div', { class: 'qr-tip', style: { color: 'var(--warn)' } }, '轮询超时，请重新获取二维码'));
-    }
+    currentQr = null;
+    cancelTask(task);
+    task.box.innerHTML = '';
+    task.box.append(el('div', { class: 'qr-tip', style: { color: 'var(--warn)' } }, '轮询超时，请重新获取二维码'));
     return;
   }
-  qrTimer = setTimeout(async () => {
-    if (!overlayOpen()) return;
-    const done = await pollQr(p, provider, taskId, false);
-    if (!done) pollQrLoop(p, provider, taskId, attempt + 1);
+  task.timer = setTimeout(async () => {
+    if (task !== currentQr) return;
+    if (!$('#provOverlay').classList.contains('open')) return stopQr();
+    if (!await pollQr(task)) pollQrLoop(task, attempt + 1);
   }, 1500);
 }
 
-async function pollQr(p, provider, taskId, manual) {
-  const box = $('#qrBox');
+async function pollQr(task) {
+  if (task !== currentQr) return true;
+  const { p, provider, taskId, box } = task;
   try {
     const r = p.qrDedicated
       ? await api('/bili/login/poll', 'POST', { taskId })
       : await api('/login/poll', 'POST', { provider, taskId });
+    if (task !== currentQr) return true;
     const status = r && r.status;
     if (status === 'success') {
+      currentQr = null;
+      if (p.id === 'ali') {
+        const input = $('#provBody input');
+        input.value = '';
+        input.placeholder = '凭据已保存，留空无需修改';
+      }
       box.innerHTML = '';
       box.append(el('div', { class: 'qr-tip', style: { color: 'var(--ok)' } }, '登录成功！凭证已保存'));
       toast(`${p.name} 扫码登录成功`, 'ok');
@@ -231,19 +271,22 @@ async function pollQr(p, provider, taskId, manual) {
       return true;
     }
     if (status === 'expired' || status === 'error') {
+      currentQr = null;
       box.innerHTML = '';
       box.append(el('div', { class: 'qr-tip', style: { color: 'var(--err)' } }, (r && r.msg) || '二维码已过期，请重新获取'));
       return true;
     }
-    if (manual) {
-      // 手动确认模式：单次查询
+    if (p.manual || p.id === 'ali') {
+      // 阿里扫码后仍需在手机上确认，保持二维码可见并更新提示。
       const tip = box.querySelector('.qr-tip');
       if (tip) tip.textContent = r && r.msg ? `状态：${r.msg}` : '尚未确认，请扫码后在手机上确认…';
       return false;
     }
     return false;
   } catch (e) {
-    if (manual) { toast(`查询失败：${e.message}`, 'err'); return true; }
+    if (task !== currentQr) return true;
+    if (p.manual) { toast(`查询失败：${e.message}`, 'err'); return true; }
+    if (p.id === 'ali') box.querySelector('.qr-tip').textContent = '暂时无法查询扫码状态，正在重试…';
     return false;
   }
 }
