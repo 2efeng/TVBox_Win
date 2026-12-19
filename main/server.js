@@ -234,6 +234,7 @@ async function startServer(opts = {}) {
 }
 
 function stopServer() {
+  require('../lib/sources/python').closePython();
   prefetch.stopAll();
   runtime.streamStats.flush();
   clearStreams();

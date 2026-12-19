@@ -392,6 +392,45 @@ test('drpy 规则对象方法共享预处理与辅助方法，并正确渲染筛
   });
 });
 
+test('列表脚本吞掉请求错误时保留真实原因，不误判空分类、重试成功或其他动作', async t => {
+  const server = http.createServer((req,res)=>{
+    const route=req.url.split('?')[0];
+    if (route==='/reset') return req.socket.destroy();
+    if (route==='/verify') return res.end('<h1 id="slg-title">需要验证</h1>');
+    res.writeHead(Number(route.slice(1))).end('test body');
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const state={drpyWorkers:new Map(),baseUrl:'http://127.0.0.1:'+server.address().port+'/'};
+  t.after(()=>{killStateWorkers(state);server.closeAllConnections();server.close();});
+  const site={key:'listing',_drpy:{kind:'inline',code:`
+    async function home(){req('/403');return {class:[{type_id:'1'}],list:[]};}
+    async function category(tid) {
+      await Promise.resolve();
+      try {
+        for (const code of tid.split(',')) req('/'+code+'?token=privatevalue');
+      } catch {}
+      if (tid==='503') return {error:'站点维护中'};
+      if (tid==='502') return {list:[{vod_name:'已缓存的影片'}]};
+      return JSON.stringify({list:[]});
+    }
+    function search(){req('/403');return {list:[]};}
+  `}};
+  const call=tid=>drpyEngineCall(state,site,'category',{tid});
+  assert.equal((await drpyEngineCall(state,site,'home',{})).class.length,1);
+  const [blocked,empty]=await Promise.all([call('403,403'),call('200')]);
+  assert.match(blocked.error,/HTTP 403/);
+  assert.doesNotMatch(blocked.error,/privatevalue|127\.0\.0\.1/);
+  assert.deepEqual(empty,{list:[]});
+  assert.match((await call('verify')).error,/验证页/);
+  assert.match((await call('429')).error,/HTTP 429/);
+  assert.match((await call('reset')).error,/连接中断/);
+  assert.equal((await call('503')).error,'站点维护中');
+  assert.deepEqual((await call('502')).list,[{vod_name:'已缓存的影片'}]);
+  assert.deepEqual(await call('403,200'),{list:[]});
+  assert.deepEqual(await drpyEngineCall(state,site,'search',{wd:'test'}),{list:[]});
+});
+
 test('Worker 初始化失败后释放并发槽，后续任务仍可执行', async t => {
   const state = { drpyWorkers: new Map(), baseUrl: 'http://example.test/' };
   t.after(() => killStateWorkers(state));

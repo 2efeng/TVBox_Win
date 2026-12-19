@@ -96,6 +96,7 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
-    "koffi": "3.5.0"
+    "koffi": "3.5.0",
+    "pyodide": "314.0.8"
   }
 }

@@ -13,6 +13,7 @@ import { initAppearancePanel } from './home/appearance-panel.js';
 import { initCards } from './home/cards.js';
 import { initLibrary } from './home/library.js';
 import { initSearch, invalidateBuiltinSites } from './home/search.js';
+import { alternateSite } from './home/alternate.js';
 import { showLiveHealth } from './home/live-health.js';
 import { launchPlayerWindow, resumeInfo } from './player-context.js';
 import './home/share.js';
@@ -224,7 +225,7 @@ function selectSource(idx, opts = {}) {
   clearCurrentSource();
   state.activeIdx = idx;
   store.setActiveSourceIdx(idx);
-  store.setActiveSiteKey('');
+  store.setActiveSiteKey(opts.siteKey || '');
   renderSourceMenu();
   if (state.view !== 'home') switchView('home');   // 切源后回到首页视图，让变化可见
   return loadActiveSource(opts);
@@ -385,7 +386,8 @@ function applyConfig(list, lives, stats, warnings, sourceUrl, updatedAt, fromCac
   if (warnings && warnings.length && !fromCache) toast(warnings[0], 'warn', 3200);
   // 首次加载、站点变更或缓存中的锁定状态已变化时，重新加载首页。
   const lockChanged = (site?._ok === false) !== (state.site?._ok === false);
-  if (site && (!state.site || (site.key || site.name) !== prevKey || lockChanged)) {
+  const engineChanged = site?._engine !== state.site?._engine;
+  if (site && (!state.site || (site.key || site.name) !== prevKey || lockChanged || engineChanged)) {
     selectSite(site, { activate: false });
     return;
   }
@@ -868,33 +870,60 @@ function renderSiteError(msg) {
   $('#homeGridHost').innerHTML = '';
   const host = $('#homeNotice');
   host.innerHTML = '';
-  const transient = /socket hang up|ECONN|超时|time[\s-]?out|fetch failed|network/i.test(msg || '');
-  const hint = transient ? '连接超时或被中断，请先重试。' : '';
+  const cause = /ECONNRESET|socket hang up/i.test(msg) ? '读取列表时连接被中断（ECONNRESET）'
+    : /ENOTFOUND|EAI_AGAIN/i.test(msg) ? '无法解析站点地址'
+    : /ETIMEDOUT|time[\s-]?out/i.test(msg) ? '等待站点响应超时'
+    : msg || '未能读取影片列表';
+  const isPythonFallback = state.site._corpus && /\.py(?:[?#]|$)/i.test(state.site.api);
+  const hint = isPythonFallback
+    ? '订阅使用 Python 规则，Windows 版当前使用内置同名规则，站点地址可能已变更。'
+    : '请稍后重试，或切换其他站点。';
   host.append(el('div', { class: 'site-error' },
     el('div', { class: 'se-title' }, `「${state.site.name || state.site.key}」加载失败`),
-    el('div', { class: 'se-desc' }, `${msg || '未知错误'}。${hint}该站点可能暂时不可用，可尝试切换其他站点。`),
-    el('div', { class: 'row' },
-      el('button', { class: 'btn', onclick: retryCurrentPage }, '重试'),
+    el('div', { class: 'se-desc' }, cause.replace(/[。！]+$/, '') + '。', el('br'), hint),
+    el('div', { class: 'row wrap', style: { justifyContent:'center' } },
+      el('button', { class: 'btn primary', onclick: retryCurrentPage }, '重试'),
       el('button', { class: 'btn', onclick: () => selectSource(state.activeIdx, { force: true }) }, '刷新源'),
-      quickSiteBtn('dkewl', '切到独播'),
-      quickSiteBtn('guazi', '瓜子'),
-      quickSiteBtn('豆瓣', '豆瓣')
+      el('button', { class: 'btn', onclick: () => $('#siteBtn').click() }, '切换站点'),
+      alternateButton()
     )
   ));
+}
+function alternateButton() {
+  const site = state.site, gen = state.siteLoadGen;
+  const others = state.sources.filter((s,i) => i !== state.activeIdx && !isBuiltinSource(s.url) && s.url !== 'drpy-corpus://');
+  if (!others.length) return null;
+  const button = el('button', {class:'btn'}, '查找同名备用站');
+  function offer(src, sites) {
+    const match = alternateSite(site, sites || []);
+    if (!match) return false;
+    button.textContent = '切到「' + (src.name || '其他订阅') + ' · ' + (match.name || match.key) + '」';
+    button.disabled = false;
+    button.onclick = () => {
+      const index = state.sources.findIndex(s => s.url === src.url);
+      if (index >= 0 && gen === state.siteLoadGen) selectSource(index, {siteKey:match.key});
+    };
+    return true;
+  }
+  if (!others.some(src => offer(src, store.getSourceCache(src.url)?.sites))) {
+    button.onclick = async () => {
+      button.disabled = true;
+      button.textContent = '正在查找…';
+      for (const src of others) {
+        if (gen !== state.siteLoadGen || !button.isConnected) return;
+        try {
+          const result = await safeFetchJson('/api/ext/config_raw?url=' + encodeURIComponent(src.url), null, 12000);
+          if (offer(src, result.sites)) return;
+        } catch { /* 单个订阅失败不影响查找其他订阅 */ }
+      }
+      button.textContent = '未找到同名备用站';
+    };
+  }
+  return button;
 }
 function retryCurrentPage() {
   if (state.tid) return loadCategory(state.tid, state.tidName, state.extend);
   return loadSiteHome();
-}
-function quickSiteBtn(kw, label) {
-  return el('button', { class: 'btn sm', onclick: () => switchQuickSite(kw) }, label);
-}
-function switchQuickSite(kw) {
-  const s = currentSites().find(x =>
-    x._ok !== false && ((x.key || '').toLowerCase().includes(kw.toLowerCase()) ||
-                        (x.name || '').includes(kw)));
-  if (s) selectSite(s);
-  else toast(`当前源未找到「${kw}」站点`, 'err');
 }
 
 function renderEmpty(host, msg) {

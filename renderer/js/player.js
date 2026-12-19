@@ -517,7 +517,8 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) 
     saveProgress();
     doSelect(position,{paused:stayPaused,fromStart:true,recovery:next});
   }
-  function browserError({code,playlist}) {
+  function browserError({code,playlist,missing}) {
+    if (missing) return fail('unavailable', '当前线路没有提供可播放的视频（HTTP '+missing+'）');
     if (playlist) return fail('network','HLS 错误：'+playlist);
     if (S.remuxActive) return remux.fail('decode');
     if (S.canplayed && (S.renewOnWait || (Date.now()>=S.linkDeadline && Date.now()-S.linkCreated>60000))) return renewLink();
@@ -526,6 +527,7 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) 
     fail('network','视频流加载失败');
   }
   engine.mount(driver,{signal,url:proxyUrl,hls:useHls,ready:onCanPlay,
+    canChangeLine:()=>!S.canplayed && !payload.live && S.siteKey!=='__lives__' && findNextUntriedLine()>=0,
     error:driver==='mpv'?nativeError:browserError,
     monitor:{
       log:fields=>logDiag({...fields,kind:S.remuxActive?'remux':'native',
