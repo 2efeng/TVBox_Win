@@ -5,7 +5,7 @@ import * as store from './store.js';
 import { initAppearanceSync } from './appearance.js';
 import { I } from './icons.js';
 import { infoPanel } from './player/info.js';
-import { resolveEpisode, matchEpisode, playbackFailure, freshSpiderUrl, linkDeadline, workHash, preferredTrack } from './player/playback-state.js';
+import { resolveEpisode, matchEpisode, playbackFailure, loginPrompt, freshSpiderUrl, linkDeadline, workHash, preferredTrack } from './player/playback-state.js';
 import { createPrebuffer } from './player/prebuffer.js';
 import { createRemuxPlayer, remuxFormat } from './player/remux.js';
 import { createExternalAudio } from './player/external-audio.js';
@@ -13,6 +13,7 @@ import { createSubtitles } from './player/subtitles.js';
 import { initPlaylist, preferLinesByLogin, warmPanLogin } from './player/playlist.js';
 import { createTrackProbe } from './player/track-probe.js';
 import { initControlBar } from './player/control-bar.js';
+import { initQualityMenu } from './player/quality.js';
 import { initSkipDialog } from './player/skip-dialog.js';
 import { skipResourceKey, skipTimes, fitsVideo } from './player/skip-segments.js';
 
@@ -125,13 +126,38 @@ function showLoad(show, text) {
   $('#btnSkipSeek').classList.add('hidden');
   if (text) setLoadText(text);
 }
-function fatal(msg) {
+function fatal(msg, login = null) {
   showLoad(false);
   $('#startOverlay').classList.add('hidden');
   $('#endedOverlay').classList.add('hidden');
-  $('#fatalText').textContent = msg;
+  $('#fatalBox').classList.toggle('login-required', !!login);
+  $('#fatalTitle').textContent = login?.title || '';
+  $('#fatalTitle').classList.toggle('hidden', !login);
+  $('#fatalText').textContent = login?.reason || msg;
+  const open = $('#btnFatalLogin');
+  open.classList.toggle('hidden', !login?.provider);
+  open.onclick = !login?.provider ? null : async () => {
+    const anchor = 'pan/' + login.provider;
+    try {
+      if (window.tvboxNative?.openSettings) await window.tvboxNative.openSettings(anchor);
+      else window.open('/settings#tab=' + anchor, '_blank');
+    } catch { toast('请在设置中心的「网盘账号」中登录。', 'warn'); }
+  };
+  $('#btnFatalRetry').textContent = login ? '登录后重试' : '重试播放';
+  $('#btnFatalRetry').classList.toggle('primary', !login?.provider);
   $('#btnFatalRestart').classList.toggle('hidden', !payloadValid || !S?.lines?.length || !(S.startSeek > 4));
   $('#fatalBox').classList.remove('hidden');
+}
+function showDetailLogin(data) {
+  const login = loginPrompt(data, S);
+  if (!login) return false;
+  const vod = data?.list?.[0];
+  if (vod) S.vod = { ...S.vod, ...vod, vod_name: payload.vodName || vod.vod_name || S.vod.vod_name };
+  updateTitle();
+  renderSidePanel();
+  logDiag({ event:'detail_fail', reason:'login', provider:login.provider });
+  fatal(login.reason, login);
+  return true;
 }
 $('#btnFatalClose').addEventListener('click', () => window.close());
 // 重试保留进度。无法定位的资源还可显式选择从头播放。
@@ -153,7 +179,7 @@ $('#btnFatalRestart').addEventListener('click', () => {
 $('#btnFatalCopy').addEventListener('click', async () => {
   const ep = currentEp(), line = currentLine();
   const info = `TVBox Win 播放失败诊断
-错误：${$('#fatalText').textContent}
+错误：${[$('#fatalTitle').textContent, $('#fatalText').textContent].filter(Boolean).join(' · ')}
 站点：${S.siteName || S.siteKey || ''}  线路：${(line && line.name) || ''}  集：${(ep && ep.name) || ''}
 时间：${new Date().toLocaleString()}
 会话编号 ${instanceId}（可在 play-debug.log 中对应查询）`;
@@ -350,7 +376,7 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
 
   if (!data || !data.url || typeof data.url !== 'string' || !/^https?:/i.test(data.url)) {
     const msg = (data && (data.message || data.error || data.msg)) || '未返回可播放地址';
-    return fail('parse', String(msg));
+    return fail('parse', String(msg), undefined, loginPrompt(data, S, 'play'));
   }
   // 命中时不延长有效期，避免一直复用过期的签名地址。
   if (!S.fromCache) rememberPlay(key, data);
@@ -400,6 +426,7 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) 
   const onCanPlay = () => {
     if (gen !== S.gen || S.canplayed) return;
     S.canplayed = true;
+    if (useHls) attachQuality(engine.hls, S.mpv, signal);
     S.subtitleDuration = video.duration;
     monitor.ready();
     S.startMs = performance.now() - S.requestedAt;
@@ -523,10 +550,10 @@ function unmountStream() {
   engine.close();
 }
 
-function fail(kind, msg, stage) {
+function fail(kind, msg, stage, login = null) {
   if (S.gen <= 0 || S.failedGen === S.gen) return;
   S.failedGen = S.gen;
-  const reason = playbackFailure(kind, msg);
+  const reason = login ? 'login' : playbackFailure(kind, msg);
   const mediaError = video.error?.code;
   const pos = pendingAudioSwitch?.pos ?? (S.startMs != null ? remux.position || 0 : S.startSeek || 0);
   saveProgress();
@@ -584,7 +611,7 @@ function fail(kind, msg, stage) {
     S.lastDetailRefresh = Date.now();
     toast('播放链接疑似过期，正在刷新选集…', 'warn', 2600);
     refreshLinesFromDetail(true).then((ok) => {
-      if (S.gen !== failingGen) return;
+      if (S.gen !== failingGen || ok === null) return;
       if (ok) doSelect(pos > 3 ? pos : S.startSeek, { refresh: true });
       else if (!switchToNextLine(pos > 3 ? pos : 0)) fatal('播放失败：' + msg);
     });
@@ -607,6 +634,7 @@ function fail(kind, msg, stage) {
 
   // 切换下一条未尝试线路
   if (switchToNextLine(pos > 3 ? pos : S.startSeek)) return;
+  if (reason === 'login') return fatal(msg, login || loginPrompt({ message:msg }, S, 'play'));
 
   // 终态
   (async () => {
@@ -655,6 +683,7 @@ async function refreshLinesFromDetail(reorder = false) {
   try {
     const data = await safeFetchJson(freshSpiderUrl(payload.detailUrl), { id: S.vodId }, 45000);
     if (gen !== S.gen) return false;
+    if (showDetailLogin(data)) return null; // 已给出登录指引，调用方不再覆盖
     const vod = (data.list || [])[0];
     if (!vod) return false;
     let lines = parseLines(vod);
@@ -674,7 +703,10 @@ async function refreshLinesFromDetail(reorder = false) {
       S.lines = lines; renderSidePanel(); return true;
     }
     return false;
-  } catch (e) { return false; }
+  } catch (e) {
+    if (gen === S.gen && showDetailLogin(e)) return null;
+    return false;
+  }
 }
 
 // ===================== 媒体轨（音轨 / 内嵌字幕） =====================
@@ -894,6 +926,7 @@ function cycleAudioTrack() {
 function closeMenus() {
   const open = $$('.ctx-menu:not(.hidden)');
   open.forEach(m => m.classList.add('hidden'));
+  $('#btnQuality').setAttribute('aria-expanded', 'false');
   if (open.length) pokeUI();
 }
 document.addEventListener('mousedown', (e) => {
@@ -1320,12 +1353,18 @@ video.addEventListener('click', () => togglePlay());
 video.addEventListener('dblclick', toggleFullscreen);
 
 const { pokeUI, showOsd } = initControlBar({ stage, video, isDragging: () => dragging, cancelDrag: () => endDrag(false) });
+const attachQuality = initQualityMenu({ toggleMenu, closeMenus, showOsd, onNativeChange() {
+  $('#btnAudio').classList.toggle('hidden', S.audioTracks.length < 2);
+  renderAudioMenu();
+  renderSubMenu();
+} });
 
 // ===================== 快捷键 =====================
 window.addEventListener('keydown', (e) => {
   if ($('#skipDialog').open) return;
   const tag = document.activeElement && document.activeElement.tagName;
   if (/input|textarea/i.test(tag || '')) return;
+  if (e.key === ' ' && document.activeElement?.closest('#qualityMenu')) return;
   // 带 Ctrl/Alt/Meta 的组合键不抢：Ctrl+C 复制、Ctrl+S 保存等系统习惯
   // 操作不再误触单键快捷键（此前 Ctrl+C 会调出字幕菜单，实测反馈）
   if (e.ctrlKey || e.altKey || e.metaKey) return;
@@ -1507,10 +1546,12 @@ async function bootstrap() { window.__bootDone = true;
         }
         try {
           data = await fetchDetail();
+          if (showDetailLogin(data)) return;
           if (data && data.error && TRANSIENT.test(String(data.error))) { transientErr = String(data.error); continue; }
           transientErr = null;
           break;
         } catch (e1) {
+          if (showDetailLogin(e1)) return;
           if (!TRANSIENT.test(String(e1.message || e1))) throw e1;
           transientErr = String(e1.message || e1);
         }
@@ -1540,6 +1581,7 @@ async function bootstrap() { window.__bootDone = true;
         // （引擎侧已不缓存无选集的详情，此处重试必走真实上游）
         await new Promise(r => setTimeout(r, 2500));
         const data2 = await safeFetchJson(freshSpiderUrl(payload.detailUrl), { id: payload.vodId }, 60000);
+        if (showDetailLogin(data2)) return;
         const vod2 = data2 && Array.isArray(data2.list) && data2.list[0];
         if (data2 && data2.error) throw new Error(String(data2.error));
         if (vod2) {
@@ -1549,7 +1591,7 @@ async function bootstrap() { window.__bootDone = true;
       }
       if (!S.lines.length) {
         logDiag({ event: 'detail_fail', reason: 'no_media' });
-        return fatal('站点详情未返回选集：站点页面可能临时限流或已改版，请稍后重试，或重新搜索本片/更换站点');
+        return fatal('已获取影片信息，但站点没有返回可播放的选集。请稍后重试或更换站点。');
       }
       // 线路优选：已登录网盘的线路排前（哪个网盘的资源用哪个网盘的 cookie），
       // 未知/免登录线路居中，未登录网盘线路殿后；同组内保持站点原始顺序
@@ -1574,6 +1616,7 @@ async function bootstrap() { window.__bootDone = true;
       selectEp(li, ei, seek > 5 ? seek : 0, false);
       if (seek > 5) S.resumeNote = '已从上次位置继续（' + fmtTime(seek) + '）';
     } catch (e) {
+      if (showDetailLogin(e)) return;
       logDiag({ event: 'detail_fail', reason: playbackFailure('detail', e.message) });
       fatal(`选集获取失败：${e.message || e}`);
     }
@@ -1581,6 +1624,7 @@ async function bootstrap() { window.__bootDone = true;
     if (!S.lines.length) {
       // 只有 ep 无 lines → 拉详情
       const ok = await refreshLinesFromDetail();
+      if (ok === null) return;
       if (!ok) return fatal('缺少选集数据');
     }
     selectEp(S.lineIndex, S.epIndex, S.startSeek || 0, false);

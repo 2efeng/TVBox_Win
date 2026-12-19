@@ -13,11 +13,12 @@ import { initParseSettings, refreshParses } from './settings/parses.js';
 import { logInfo } from './logger.js';
 
 // ===================== Tab 切换 =====================
-function gotoTab(tab) {
+function gotoTab(anchor) {
+  const [tab, provider] = anchor.split('/');
   $$('.s-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   $$('.s-page').forEach(p => p.classList.toggle('active', p.id === `tab-${tab}`));
   location.hash = `tab=${tab}`;
-  if (tab === 'pan') refreshPans();
+  if (tab === 'pan') refreshPans(provider);
   if (tab === 'sites') { refreshSites(); refreshSettingsRows(); refreshEmby(); }
   if (tab === 'parses') refreshParses();
   if (tab === 'app') { renderAppSrcList(); refreshStatus(); initAppSwitches(); }
@@ -27,7 +28,7 @@ function gotoTab(tab) {
 }
 window.__gotoTab = gotoTab;
 $$('.s-tab').forEach(b => b.addEventListener('click', () => gotoTab(b.dataset.tab)));
-const hashTab = (location.hash.match(/tab=(\w+)/) || [])[1];
+const hashTab = new URLSearchParams(location.hash.slice(1)).get('tab') || 'pan';
 // ===================== 服务状态灯 =====================
 (async function pollSvc() {
   try {
@@ -247,4 +248,4 @@ $$('.switch').forEach(sw => {
 initAppearanceSync();
 initPreferences(api);
 initParseSettings();
-gotoTab($$('.s-tab').some(btn => btn.dataset.tab === hashTab) ? hashTab : 'pan');
+gotoTab($$('.s-tab').some(btn => btn.dataset.tab === hashTab.split('/')[0]) ? hashTab : 'pan');

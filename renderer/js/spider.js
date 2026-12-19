@@ -20,6 +20,7 @@ export function safeFetchJson(url, postData, timeoutMs = 60000, signal = null) {
       const text = await r.text();
       if (!text && r.ok && (r.status === 204 || url.split('?')[0].endsWith('/init'))) return {};
       let data;
+      if (r.status === 401) throw Object.assign(new Error('站点要求登录'), { status: 401 });
       try { data = JSON.parse(text); } catch { throw new Error(r.ok ? '站点返回数据不完整或格式错误' : '请求失败 HTTP ' + r.status); }
       if (!r.ok || data == null) throw new Error(data?.error || data?.message || '请求失败 HTTP ' + r.status);
       return data;
@@ -129,5 +130,5 @@ export function posterUrl(raw) {
 }
 
 export function isHlsUrl(url, format) {
-  return url.includes('.m3u8') || /mpegurl/i.test(format || '');
+  return /\.m3u8/i.test(url) || /mpegurl|^(hls|m3u8)$/i.test(format || '');
 }

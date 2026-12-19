@@ -37,8 +37,11 @@ export function initControlBar({ stage, video, isDragging, cancelDrag }) {
     for (const [id] of [...barControls, ...titleControls]) {
       $('#' + id).classList.toggle('control-off', options.hidden.includes(id));
     }
-    for (const [button, menu] of [['btnSub', 'subMenu'], ['btnAudio', 'audioMenu'], ['btnSpeed', 'speedMenu']]) {
-      if (hideBar || options.hidden.includes(button)) $('#' + menu).classList.add('hidden');
+    for (const [button, menu] of [['btnSub', 'subMenu'], ['btnAudio', 'audioMenu'], ['btnSpeed', 'speedMenu'], ['btnQuality', 'qualityMenu']]) {
+      if (hideBar || options.hidden.includes(button)) {
+        $('#' + menu).classList.add('hidden');
+        if (button === 'btnQuality') $('#btnQuality').setAttribute('aria-expanded', 'false');
+      }
     }
     if (!options.osd) {
       clearTimeout(osdTimer);

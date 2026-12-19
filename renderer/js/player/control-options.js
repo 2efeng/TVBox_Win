@@ -2,7 +2,7 @@
 export const barControls = [
   ['progressWrap', '进度条'], ['pgBuffer', '缓冲进度'], ['pgTip', '时间预览'], ['timeLabel', '播放时间'],
   ['btnPlay', '播放 / 暂停', '空格'], ['btnPrev', '上一集', 'P'], ['btnNext', '下一集', 'N'], ['volWrap', '音量', 'M'],
-  ['btnAudio', '音轨', 'A'], ['btnSub', '字幕', 'C'], ['btnSpeed', '倍速'], ['btnPip', '画中画', 'I'],
+  ['btnAudio', '音轨', 'A'], ['btnSub', '字幕', 'C'], ['btnQuality', '清晰度'], ['btnSpeed', '倍速'], ['btnPip', '画中画', 'I'],
   ['btnShot', '截图', 'S'], ['btnRotate', '旋转', 'R'], ['btnWebFs', '网页全屏', 'W'], ['btnFs', '全屏', 'F']
 ];
 export const titleControls = [

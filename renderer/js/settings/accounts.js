@@ -1,45 +1,20 @@
 import { $, el, toast, openModal, closeModal } from '../ui.js';
 import { api, busyAction } from './api.js';
+import { PROVIDERS } from './providers.js';
 
-// ===================== 网盘账号 =====================
-const PROVIDERS = [
-  { id: 'quark', name: '夸克网盘', icon: '🌩️', qr: 'quark', manual: true,
-    fields: [{ key: 'cookie', label: 'Cookie', type: 'textarea' }] },
-  { id: 'uc', name: 'UC 网盘', icon: '🔵', qr: 'ucCookie', qrAlt: [{ label: 'TV Token 扫码', provider: 'ucToken' }],
-    fields: [{ key: 'cookie', label: 'Cookie', type: 'textarea' }, { key: 'token', label: 'TV Token', type: 'textarea' }, { key: 'refreshtoken', label: 'Refresh Token', type: 'textarea' }],
-    clearAll: { path: '/uc', label: '清除 UC 全部配置' } },
-  { id: 'baidu', name: '百度网盘', icon: '🔴', qr: 'baidu', manual: true,
-    fields: [{ key: 'cookie', label: 'Cookie', type: 'textarea' }] },
-  { id: 'pan115', name: '115 网盘', icon: '🟢', qr: 'pan115', manual: true,
-    fields: [{ key: 'cookie', label: 'Cookie', type: 'textarea', path: '/pan115/cookie' }] },
-  { id: 'pan123', name: '123 网盘', icon: '🟡', account: { path: '/pan123/account', clear: '清除账号和密码' },
-    fields: [{ key: 'account', label: '账号' }, { key: 'password', label: '密码', type: 'password' }] },
-  { id: 'pan123ziyuan', name: '123 分享社区', icon: '🟤',
-    fields: [{ key: 'cookie', label: 'Cookie（pan1.me）', type: 'textarea' }] },
-  { id: 'pan189', name: '天翼云盘', icon: '🟠', qr: 'pan189', manual: true, sms: 'pan189', account: { path: '/pan189/account', clear: '清除账号和 Cookie' },
-    fields: [{ key: 'cookie', label: 'Cookie', type: 'textarea', path: '/pan189/cookie' }, { key: 'account', label: '账号' }, { key: 'password', label: '密码', type: 'password' }] },
-  { id: 'new139', name: '移动云盘', icon: '🔵', sms: 'new139',
-    fields: [{ key: 'session', label: '会话（自动）', type: 'textarea', readonly: true }] },
-  { id: 'guangya', name: '光鸭网盘', icon: '🦆', qr: 'guangya', manual: true, sms: 'guangya',
-    fields: [{ key: 'token', label: 'Token（JSON）', type: 'textarea', path: '/guangya/token' }] },
-  { id: 'thunder', name: '迅雷云盘', icon: '⚡', sms: 'thunder',
-    fields: [{ key: 'config', label: 'thunderCfg（JSON）', type: 'textarea', path: '/thunder/config', clearPath: '/thunder' }] },
-  { id: 'woniu4k', name: '蜗牛影视', icon: '🐌', verifyLogin: true,
-    fields: [{ key: 'account', label: '账号' }, { key: 'password', label: '密码', type: 'password' }, { key: 'cookie', label: 'Cookie', type: 'textarea' }] },
-  { id: 'bili', name: '哔哩哔哩', icon: '📺', qr: 'bili', qrDedicated: true, manual: true,
-    fields: [{ key: 'cookie', label: 'Cookie', type: 'textarea', path: '/bili/cookie' }] }
-];
+let panStatus = null, panCreds = null, panRequest = 0;
 
-let panStatus = null, panCreds = null;
-
-async function refreshPans() {
+async function refreshPans(providerId) {
+  const request = ++panRequest;
   const grid = $('#provGrid');
   grid.innerHTML = '';
   grid.append(el('div', { class: 'muted', style: { gridColumn: '1/-1', padding: '20px', textAlign: 'center' } }, '加载中…'));
   try {
     const [s, c] = await Promise.all([api('/status'), api('/credentials')]);
+    if (request !== panRequest) return;
     panStatus = s.data || {}; panCreds = c.data || {};
   } catch (e) {
+    if (request !== panRequest) return;
     grid.innerHTML = '';
     grid.append(el('div', { class: 'mono-note' }, `后端接口暂不可用：${e.message}\n请确认应用完全启动后重试。`));
     return;
@@ -55,6 +30,10 @@ async function refreshPans() {
         el('span', { class: `status-badge ${badge}` })),
       el('div', { class: 'pc-state' }, st.state || (st.login ? '已登录' : st.configured ? '已配置但疑似失效' : '未配置'))
     ));
+  }
+  const target = PROVIDERS.find(p => p.id === providerId);
+  if (target && $('#tab-pan').classList.contains('active') && !$('#provOverlay').classList.contains('open')) {
+    openProvider(target);
   }
 }
 

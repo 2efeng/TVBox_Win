@@ -11,10 +11,15 @@ test('每日转存补丁可重复应用，遇到未知引擎布局停止', () =>
   const entry = process.env.TVBOX_QA_ENTRY || path.resolve(__dirname, '../backend/index.js');
   const current = fs.readFileSync(entry, 'utf8');
   assert(patchEngine(current) === current, '引擎没有应用每日转存补丁');
-  const original = 's.dailyTransfer.prepare(),s.get("/health",handler)';
+  const start = 's.dailyTransfer.prepare(),s.get("/health",handler)';
+  const detail = 'm=OFt(c,n);if(!m.length)return d;';
+  const original = start + ';' + detail;
   const patched = patchEngine(original);
   assert(!patched.includes('dailyTransfer.prepare'));
+  assert(patched.includes('site-access.cjs'));
   assert.equal(patchEngine(patched), patched);
+  assert.throws(() => patchEngine(start), /蜗牛详情/);
+  assert.throws(() => patchEngine(original + detail), /蜗牛详情/);
   assert.throws(() => patchEngine(original + original), /启动逻辑/);
   assert.throws(() => patchEngine('unknown'), /启动逻辑/);
 });
@@ -37,7 +42,15 @@ async function checkEngine() {
   };
   let server;
   globalThis.catServerFactory = handler => {
-    server = http.createServer(handler);
+    server = http.createServer((req,res) => {
+      if (req.url === '/locked' || req.url === '/ordinary') {
+        res.setHeader('Content-Type','text/html; charset=utf-8');
+        const locked = '<div class="pan-lock-box"><p class="pan-lock-desc">游客可浏览影片信息，登录后可查看完整网盘链接。</p></div>';
+        return res.end('<h1>测试影片</h1><nav>登录</nav><div id="detailDescText">登录后可查看完整网盘链接</div>' +
+          (req.url === '/locked' ? locked : ''));
+      }
+      handler(req,res);
+    });
     return server;
   };
   const engine = require(process.env.TVBOX_QA_ENTRY);
@@ -48,6 +61,14 @@ async function checkEngine() {
   try {
     const health = await (await request('/health')).json();
     assert(health.ok);
+    const detail = async page => (await (await request('/spider/woniu4k/3/detail',
+      send('POST', {id:base+page}))).json()).list[0];
+    const locked = await detail('/locked');
+    assert.equal(locked.vod_name,'测试影片');
+    assert.equal(locked.loginRequired,true);
+    assert.equal(locked.loginProvider,'woniu4k');
+    assert.equal(locked.loginRejected,false);
+    assert.equal((await detail('/ordinary')).loginRequired,undefined);
     const config = await (await request('/config')).json();
     assert(config.video.sites.length > 0);
     assert(!Object.hasOwn(config.video, 'danmuSearchUrl'));

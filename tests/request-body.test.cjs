@@ -10,6 +10,82 @@ process.env.TVBOX_OUTBOUND_PROXY = 'off';
 const { setupOutbound } = require('../lib/proxy-preload');
 const { network } = require('../lib/network-paths');
 
+test('站点探测超时、备用网卡 DNS 失败后，旧 socket 不会销毁成功的请求', {timeout:8000}, async t=>{
+  const addresses = ['192.0.2.11','192.0.2.12','192.0.2.13'];
+  t.mock.method(network,'inspect',()=>({
+    interfaces:addresses.map(address=>({address,family:4})), servers:['198.18.0.2']
+  }));
+  network.nextCheck = 0;
+  const attempts = [];
+  const server = http.createServer((req,res)=>{
+    if (attempts.length > 1) res.end('homepage');
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const agent = new http.Agent({keepAlive:false});
+  agent.createConnection = opts=>{
+    attempts.push(opts.localAddress || 'system');
+    if (opts.localAddress===addresses[0]) {
+      return net.connect({host:'no-dns.example',port:server.address().port,family:4,
+        lookup:(_host,_opts,cb)=>process.nextTick(cb,Object.assign(Error('DNS'),{code:'ENOTFOUND'}))});
+    }
+    return net.connect(server.address().port,'127.0.0.1');
+  };
+  t.after(()=>{
+    network.nextCheck = 0;
+    agent.destroy();
+    server.closeAllConnections();
+    server.close();
+  });
+  setupOutbound();
+  const read = () => new Promise((resolve,reject)=>{
+    const request = http.get('http://rotating.example/',{agent},res=>{
+      let body = '';
+      res.on('data',chunk=>{ body+=chunk; });
+      res.once('end',()=>resolve(body));
+    });
+    const sockets = [];
+    request.on('socket',socket=>{
+      sockets.push(socket);
+      // 和引擎 HTTP 客户端相同，任一已经交付的 socket 报错即取消整个请求。
+      socket.on('error',error=>{request.destroy(error);reject(error);});
+    });
+    request.once('error',reject);
+    request.once('response',res=>assert.deepEqual(sockets,[res.socket]));
+  });
+  assert.equal(await read(),'homepage');
+  assert.deepEqual(attempts,['system',addresses[0],addresses[1]]);
+  assert.equal(await read(),'homepage');
+  assert.equal(attempts[3],addresses[1]);
+});
+
+test('延后交付 socket 仍遵守 setTimeout，切换中主动取消不会重试', {timeout:3000}, async t=>{
+  t.mock.method(network,'inspect',()=>({interfaces:['192.0.2.21','192.0.2.22']
+    .map(address=>({address,family:4})),servers:[]}));
+  network.nextCheck = 0;
+  const ctl = new AbortController();
+  let calls = 0;
+  const server = http.createServer(()=>{
+    if (++calls===2) ctl.abort();
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const agent = new http.Agent({keepAlive:false});
+  agent.createConnection = ()=>net.connect(server.address().port,'127.0.0.1');
+  t.after(()=>{
+    network.nextCheck = 0;
+    agent.destroy();
+    server.closeAllConnections();
+    server.close();
+  });
+  setupOutbound();
+  const request = http.get('http://cancel.example/',{agent,signal:ctl.signal});
+  request.setTimeout(100);
+  const [error] = await once(request,'error');
+  assert.equal(error.code,'ABORT_ERR');
+  assert.equal(calls,2);
+});
+
 test('后端 GET 的超时、拒绝响应与恢复只交付一次，POST 的 403 不重放', async t=>{
   const addresses = ['192.0.2.15','192.0.2.16'];
   t.mock.method(network,'inspect',()=>({interfaces:addresses.map(address=>({address,family:4})),servers:[]}));

@@ -46,6 +46,29 @@ test('外部源配置、CMS、内置 JS 源库及直播列表', async t => {
   assert.equal(state.stats.total, 0);
 });
 
+test('CMS 和 AppYs 详情保留登录限制，普通空详情仍能补取选集', async t => {
+  const { cmsEngineCall, appysEngineCall } = require('../lib/sources/adapters');
+  let calls = 0;
+  const server = http.createServer((req,res)=>{
+    calls++;
+    const q = new URL(req.url,'http://localhost').searchParams;
+    const result = q.get('ids')==='locked' ? {list:[],msg:'请先登录后查看',other:'private'}
+      : q.get('ac')==='detail' ? {list:[],msg:'ok'} : {list:[{vod_play_url:'正片$ep'}]};
+    res.end(JSON.stringify(result));
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{ server.closeAllConnections(); server.close(); });
+  const api = 'http://127.0.0.1:'+server.address().port+'/vod';
+  const state = {appysCache:new Map([['app',[{api}]]])};
+  for (const call of [cmsEngineCall.bind(null, {api}), appysEngineCall.bind(null,state,{key:'app'})]) {
+    const before = calls;
+    assert.deepEqual(await call('detail',{id:'locked'}),{list:[],loginRequired:true});
+    assert.equal(calls,before+1);
+    assert.equal((await call('detail',{id:'ordinary'})).list[0].vod_play_url,'正片$ep');
+  }
+});
+
 test('CMS 和 AppYs 保留站点原生筛选和自定义参数，分类补取详情时也不丢失', async t => {
   const { cmsEngineCall, appysEngineCall } = require('../lib/sources/adapters');
   const filters = { film: [{ key: 'studio', name: '出品方', value: [{ n: '甲', v: 'a/b' }] }] };

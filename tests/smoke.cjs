@@ -124,6 +124,12 @@ const stub=http.createServer(async(req,res)=>{
     phases.detailDone = Date.now();
     out = { list: [{ vod_id: 'v', vod_name: 'Demo', vod_play_from: 'other$$$百度原画', vod_play_url: '第2集$ep4#第1集$ep3$$$01$ep1#02$ep2' }] };
     if (id === 'unavailable') out = { error: '该分享中没有可播放的视频，请选择其他资源', shareUrl: 'https://example.test/invalid' };
+    if (id === 'login-required') {
+      phases.loginDetails = (phases.loginDetails || 0) + 1;
+      if (!phases.loginComplete) out = { list: [{
+        vod_name:'测试影片', loginRequired:true, loginProvider:'woniu4k', loginRejected:false
+      }] };
+    }
     if (phases.subtitleCase) {
       out.list[0].vod_play_from = '百度原画';
       out.list[0].vod_play_url = [4, 5, 6, 7].map(i => '[558.6MB]0' + i + ' 4K.mp4【合集/1-100】$episode' + i).join('#');
@@ -798,9 +804,33 @@ app.whenReady().then(async()=>{
   await until(failed, "document.querySelector('#fatalBox').offsetWidth>0");
   assert(await run(failed, "document.querySelector('#fatalText').textContent.includes('没有可播放')"));
   assert(await run(failed, "document.querySelector('#btnShareCopy').offsetWidth>0"));
+  assert.equal(await run(failed, "btnFatalLogin.offsetWidth"), 0);
   assert.equal(phases.resolves, resolvesBefore);
   failed.destroy();
   console.log('PASS unavailable share / original link available / no playback request');
+  const locked = windowForTest(true);
+  const lockedPayload = { ...payload, siteKey:'nodejs_woniu4k', siteName:'蜗牛|4K', vodId:'login-required', openedAt:Date.now() };
+  const beforeLogin = phases.resolves;
+  ipcMain.removeHandler('app:open-settings');
+  ipcMain.handle('app:open-settings', (_e, anchor) => {
+    assert.equal(anchor, 'pan/woniu4k');
+    return run(settings, 'window.__gotoTab(' + JSON.stringify(anchor) + ')');
+  });
+  await locked.loadURL(base+'/player.html#p='+encodeURIComponent(Buffer.from(JSON.stringify(lockedPayload)).toString('base64')));
+  await until(locked, "btnFatalLogin.offsetWidth>0");
+  assert(await run(locked, "fatalTitle.textContent.includes('登录蜗牛影视') && fatalText.textContent.includes('网盘链接') && tbTitle.textContent==='测试影片'"));
+  assert.equal(phases.loginDetails,1);
+  assert.equal(phases.resolves,beforeLogin);
+  assert(events.some(e=>e.site==='nodejs_woniu4k' && e.event==='detail_fail' && e.reason==='login'));
+  await run(locked, 'btnFatalLogin.click()');
+  await until(settings, "provTitle.textContent.includes('蜗牛影视') && provOverlay.classList.contains('open')");
+  await settingClick('#btnProvClose');
+  phases.loginComplete=true;
+  await run(locked,'btnFatalRetry.click()');
+  await until(locked,"video.currentTime>0 && !btnFatalLogin.offsetWidth");
+  assert.equal(phases.loginDetails,2);
+  locked.destroy();
+  console.log('PASS explicit login gate / no blind retry / correct account / retry after login');
   phases.pgsCase = true;
   phases.rejectLogin = true;
   phases.calls = 0;
