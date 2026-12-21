@@ -406,6 +406,19 @@ button { font-family: inherit; }
   opacity: 0;
 }
 .vcard .poster img.loaded { opacity: 1; }
+.poster-missing { display: none; }
+body:not(.ap-list) .vcard .poster img[data-fallback-applied] + .poster-missing {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding: 20% 11%; text-align: center;
+  background: linear-gradient(150deg, color-mix(in srgb, var(--accent) 10%, var(--bg-2)), var(--bg-2) 72%);
+  color: var(--text-2);
+}
+.poster-missing svg { width: 24%; color: var(--text-3); opacity: .75; }
+.poster-missing span {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; overflow-wrap: anywhere; line-height: 1.45; font-size: 13px; font-weight: 600;
+}
 .vcard .poster .remarks {
   position: absolute;
   right: 6px; top: 6px;

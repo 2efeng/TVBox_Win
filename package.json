@@ -1,7 +1,7 @@
 {
   "name": "tvbox-win",
   "productName": "TVBox Win",
-  "version": "1.7.25",
+  "version": "1.7.26",
   "description": "TVBox 影视聚合 Windows 桌面版（Electron + libmpv · 内部管道通信，独立 exe 单文件运行）",
   "main": "main/main.js",
   "author": "TVBox Win",

@@ -20,6 +20,28 @@ test('豆瓣导航卡片按片名搜索，海报地址与请求头分开，其�
   assert.equal(searchTitle({vod_id:12345}), '');
 });
 
+test('首页和分类只把合法空数组视为空结果，保留可用的分类和影片', async t => {
+  const { spiderCall } = await import('../renderer/js/spider.js');
+  let response;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(response));
+  const call = (data, action = 'home') => {
+    response = data;
+    return spiderCall({ key: 'demo' }, action, {});
+  };
+  assert.deepEqual(await call({ class: [] }), { class: [], list: [] });
+  assert.deepEqual(await call({ list: [] }, 'category'), { list: [] });
+  assert.deepEqual(await call({ list: [null], class: [{ type_id: 0 }] }), { class: [{ type_id: '0' }], list: [] });
+  const film = { vod_name: '示例' };
+  assert.deepEqual((await call({ list: [{}, film] })).list, [film]);
+  for (const data of [null, {}, { list: 'invalid' }, { list: [{ vod_name: '  ' }] }]) {
+    await assert.rejects(call(data), /格式错误/);
+  }
+  await assert.rejects(call({ class: [] }, 'category'), /格式错误/);
+  await assert.rejects(call({ list: [], code: 503 }), /503/);
+  await assert.rejects(call({ list: [], success: false, msg: '拒绝访问' }), /拒绝访问/);
+  await assert.rejects(call({ list: [], error: '请求超时' }, 'category'), /请求超时/);
+});
+
 test('外部源配置、CMS、内置 JS 源库及直播列表', async t => {
   const backend = http.createServer((req, res) => {
     const api = 'http://127.0.0.1:' + backend.address().port;

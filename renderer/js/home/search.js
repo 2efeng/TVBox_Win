@@ -1,6 +1,6 @@
-import { $, el, skeletonGrid } from '../ui.js';
-import { addResults, chooseSource, score, stationId } from './discovery.js';
-import { safeFetchJson, spiderCall } from '../spider.js';
+import { $, el, loadPoster, loadedPoster, skeletonGrid } from '../ui.js';
+import { addResults, chooseSource, isCooling, score, stationId } from './discovery.js';
+import { posterSource, safeFetchJson, spiderCall } from '../spider.js';
 import * as store from '../store.js';
 import { logEvent } from '../logger.js';
 
@@ -30,6 +30,20 @@ async function getBuiltinSites() {
   } catch { return builtinSitesCache || []; }
 }
 
+// 先排除用户暂停和近期反复失败的站点，再取前 70 个，给正常站点留出并发名额。
+export function rankSearchSites(sites, url, stats) {
+  let cooling = 0;
+  const ranked = [];
+  for (const site of sites) {
+    const h = stats[stationId(site, url)];
+    if (h?.priority === -1) continue;
+    if (h?.priority !== 1 && isCooling(h)) { cooling++; continue; }
+    ranked.push({ site, score: score(h) });
+  }
+  const pool = ranked.sort((a, b) => b.score - a.score).slice(0, 70).map(row => row.site);
+  return { pool, cooling };
+}
+
 export function initSearch({ state, currentSites, switchView, cards, openPlayerForVod }) {
   const { bindGridDelegation, createVideoCard, cardData } = cards;
   async function buildSearchPool() {
@@ -49,13 +63,11 @@ export function initSearch({ state, currentSites, switchView, cards, openPlayerF
       const alias = s.key || s.name;
       if (aliasSeen.has(alias)) continue;
       // 与当前源站点同名/同别名的内置站跳过
-      if (currentSites().some(x => (x._alias || x.key || x.name) === alias)) continue;
+      if (currentSites().some(x => x._ok !== false && (x._alias || x.key || x.name) === alias)) continue;
       aliasSeen.add(alias);
       pool.push(s);
     }
-    const stats = store.readJSON('tvboxw_health', {});
-    const stat = s => stats[stationId(s, state.config?.sourceUrl)];
-    return pool.filter(s => stat(s)?.priority !== -1).sort((a, b) => score(stat(b)) - score(stat(a))).slice(0, 70);
+    return rankSearchSites(pool, state.config?.sourceUrl, store.readJSON('tvboxw_health', {}));
   }
 
   async function performSearch(kw) {
@@ -78,8 +90,14 @@ export function initSearch({ state, currentSites, switchView, cards, openPlayerF
 
     // 搜索结果不做任何缓存（含内存/磁盘层）：时效性强，重复搜索永远实时打引擎
 
-    const pool = await buildSearchPool();
+    const { pool, cooling } = await buildSearchPool();
     if (ctl.signal.aborted) return;
+    if (!pool.length && cooling) {
+      host.replaceChildren(el('div', { class: 'empty' },
+        el('div', { class: 'empty-title' }, '近期连续失败的站点已暂缓搜索'),
+        el('div', { class: 'empty-desc' }, '请稍后重试，或打开「站点健康」手动测试。')));
+      return;
+    }
     const extSrc = state.config ? state.config.sourceUrl : '';
     const groups = new Map();   // normKey → {title, remarks, items:[{item, site}]}
     let failCount = 0, done = 0;
@@ -99,7 +117,8 @@ export function initSearch({ state, currentSites, switchView, cards, openPlayerF
         const data = await spiderCall(site, 'search', { wd: kw, pg: 1 }, extSrc, 30000, ctl.signal);
         if (ctl.signal.aborted) return;
         if (data.error) throw Error(data.error);
-        addResults(groups, site, data.list || [], extSrc, normTitle);
+        if (!Array.isArray(data.list)) throw Error('站点返回的搜索列表格式错误');
+        addResults(groups, site, data.list, extSrc, normTitle);
         store.recordHealth(stationId(site, extSrc), true, performance.now() - started);
       } catch (e) {
         if (!ctl.signal.aborted) {
@@ -222,12 +241,20 @@ export function initSearch({ state, currentSites, switchView, cards, openPlayerF
       const best = items[0];
       const count = new Set(items.map(r => r.station)).size;
       const label = items.length > 1 ? count + ' 源 · ' + items.length + ' 条' : (best.site.name || best.site.key);
-      const card = old?.card || createVideoCard(best.item, { site: best.site, siteLabel: label });
+      // 选片和封面分别处理，同组后到的图片可以补齐早到的无图卡片。
+      const posters = items.map(r => posterSource(r.item, r.site)).filter(Boolean);
+      const card = old?.card || createVideoCard(best.item, { site: best.site, siteLabel: label, posters });
+      const img = card.querySelector('.poster img');
       if (old) {
         card.querySelector('.site-tag').textContent = label;
         cardData.get(card).site = best.site;
+        if (posters.length) loadPoster(img, posters);
       }
-      cardData.get(card).open = () => chooseSource(items, r => openPlayerForVod(r.item, r.site, null, r.src));
+      cardData.get(card).open = () => chooseSource(items, r => {
+        const pic = loadedPoster(img);
+        const item = pic && !posterSource(r.item, r.site) ? { ...r.item, vod_pic: pic } : r.item;
+        openPlayerForVod(item, r.site, null, r.src);
+      });
       if (!old) grid.append(card);
       grid.cards.set(group.key, { card, n: items.length });
     }

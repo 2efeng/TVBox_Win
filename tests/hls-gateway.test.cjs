@@ -149,6 +149,23 @@ test('未见过的域名从 403 和无效清单恢复，子清单、密钥和跨
   assert.equal(calls[5][0],'cdn.example');
 });
 
+test('大清单协商压缩后仍能正确重写，视频片段不发送清单压缩头', {timeout:5000},async t=>{
+  const {gzipSync}=require('node:zlib');
+  await fixture(t,(req,res)=>{
+    if(req.url==='/list.m3u8'){
+      assert.match(req.headers['accept-encoding'],/gzip/);
+      return res.writeHead(200,{'content-encoding':'gzip','content-type':'application/vnd.apple.mpegurl'})
+        .end(gzipSync('#EXTM3U\n#EXTINF:4,\nclip.ts\n#EXT-X-ENDLIST\n'));
+    }
+    assert.equal(req.headers['accept-encoding'],undefined);
+    res.end('media');
+  });
+  const url=base+'/api/stream?url='+encodeURIComponent('https://compressed.example/list.m3u8')+'&hls=playlist';
+  const body=await (await fetch(url)).text();
+  assert.match(body,/^#EXTM3U/);
+  assert.equal(await (await fetch(base+body.split('\n')[2])).text(),'media');
+});
+
 test('正常路径不做额外探测，404 不重复，所有路径失败后原样返回最后状态', {timeout:5000},async t=>{
   const {calls,get} = await fixture(t,(req,res)=>{
     if (req.url==='/good') return res.end('ok');
