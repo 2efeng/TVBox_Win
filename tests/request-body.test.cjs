@@ -10,10 +10,41 @@ process.env.TVBOX_OUTBOUND_PROXY = 'off';
 const { setupOutbound } = require('../lib/proxy-preload');
 const { network } = require('../lib/network-paths');
 
+test('Mihomo TUN 接管域名，首字节超过两秒仍能完成请求', async t=>{
+  t.mock.method(network,'inspect',()=>({
+    interfaces:[{address:'10.85.0.1',family:4,pointToPoint:true,cidr:'10.85.0.1/30'},{address:'192.0.2.11',family:4}],
+    servers:['10.85.0.2']
+  }));
+  network.nextCheck = 0;
+  const server = http.createServer((req,res)=>setTimeout(()=>res.end(req.headers.host),2200));
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const agent = new http.Agent({keepAlive:false});
+  t.after(()=>{
+    network.nextCheck = 0;
+    agent.destroy();
+    server.closeAllConnections();
+    server.close();
+  });
+  let attempts = 0;
+  agent.createConnection = opts=>{
+    attempts++;
+    assert.equal(opts.localAddress,undefined);
+    assert.equal(opts.lookup,undefined);
+    return net.connect(server.address().port,'127.0.0.1');
+  };
+  setupOutbound();
+  const [res] = await once(http.get('http://slow.example/',{agent,timeout:5000}),'response');
+  let body = '';
+  for await (const chunk of res) body += chunk;
+  assert.equal(body,'slow.example');
+  assert.equal(attempts,1);
+});
+
 test('站点探测超时、备用网卡 DNS 失败后，旧 socket 不会销毁成功的请求', {timeout:8000}, async t=>{
   const addresses = ['192.0.2.11','192.0.2.12','192.0.2.13'];
   t.mock.method(network,'inspect',()=>({
-    interfaces:addresses.map(address=>({address,family:4})), servers:['198.18.0.2']
+    interfaces:addresses.map((address,i)=>({address,family:4,pointToPoint:i===0})), servers:['9.9.9.9']
   }));
   network.nextCheck = 0;
   const attempts = [];
