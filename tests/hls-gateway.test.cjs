@@ -12,7 +12,7 @@ const a = '192.0.2.11', b = '192.0.2.12';
 const snapshot = () => ({ interfaces:[a,b].map(address=>({address,family:4})), servers:['198.18.0.2'] });
 process.env.TVBOX_OUTBOUND_PROXY = 'off';
 
-test('TUN DNS 保留系统和已配置代理，关闭后恢复物理网卡', t=>{
+test('TUN DNS 保留系统、已配置代理和非隧道网卡，遵守 NO_PROXY', t=>{
   const { TVBOX_OUTBOUND_PROXY, NO_PROXY } = process.env;
   t.after(()=>{
     process.env.TVBOX_OUTBOUND_PROXY = TVBOX_OUTBOUND_PROXY;
@@ -26,13 +26,16 @@ test('TUN DNS 保留系统和已配置代理，关闭后恢复物理网卡', t=>
   let now = 0;
   const p = new NetworkPaths({inspect:()=>state,now:()=>now});
   const kinds = host => p.plan(host).map(r=>r.kind);
-  assert.deepEqual(kinds('media.example'),['system','proxy']);
-  assert.deepEqual(kinds('direct.example'),['system']);
+  assert.deepEqual(kinds('media.example'),['system','proxy','interface','interface']);
+  assert.equal(p.tunnel,true);
+  assert.deepEqual(kinds('direct.example'),['system','interface','interface']);
+  assert.deepEqual(p.plan('direct.example')[1].servers,[]);
   assert.deepEqual(kinds('198.18.0.3'),['system']);
   assert.deepEqual(kinds('203.0.113.1'),['system','proxy','interface','interface']);
   state.interfaces.pop();
   now += 3100;
   assert.deepEqual(kinds('media.example'),['system','proxy','interface','interface']);
+  assert.equal(p.tunnel,false);
 });
 
 test('按实际前缀识别跨 /24 的自定义 DNS 和 IPv6，排除普通 LAN 和子网外地址',()=>{
@@ -44,7 +47,7 @@ test('按实际前缀识别跨 /24 的自定义 DNS 和 IPv6，排除普通 LAN 
     const nic = {address,cidr,family:address.includes(':')?6:4,pointToPoint:true};
     const state = {interfaces:[...snapshot().interfaces,nic],servers:[server]};
     const plan = ()=>new NetworkPaths({inspect:()=>state}).plan('tv.example');
-    assert.equal(plan().length===1,expected);
+    assert.equal(plan().length,expected ? 3 : 4);
     nic.pointToPoint=false;
     assert.equal(plan().length,4);
   }
@@ -64,7 +67,8 @@ test('虚拟网卡需赢得默认路由或同时接管两条半网路由',async(
   const plan = ()=>p.plan('tv.example').map(r=>r.id);
   assert.deepEqual(plan(),['system',a,b]);
   await p.pendingRoutes;
-  assert.deepEqual(plan(),['system']);
+  assert.deepEqual(plan(),['system',a]);
+  assert.equal(p.tunnel,true);
   routes.pop();
   now += 61000;
   plan();

@@ -41,10 +41,11 @@ test('Mihomo TUN 接管域名，首字节超过两秒仍能完成请求', async 
   assert.equal(attempts,1);
 });
 
-test('站点探测超时、备用网卡 DNS 失败后，旧 socket 不会销毁成功的请求', {timeout:8000}, async t=>{
+test('TUN 探测超时、备用网卡 DNS 失败后，继续到下一张网卡并复用成功路径', {timeout:8000}, async t=>{
   const addresses = ['192.0.2.11','192.0.2.12','192.0.2.13'];
   t.mock.method(network,'inspect',()=>({
-    interfaces:addresses.map((address,i)=>({address,family:4,pointToPoint:i===0})), servers:['9.9.9.9']
+    interfaces:[{address:'10.9.0.1',family:4,pointToPoint:true,cidr:'10.9.0.1/30'},
+      ...addresses.map(address=>({address,family:4}))], servers:['10.9.0.2']
   }));
   network.nextCheck = 0;
   const attempts = [];
@@ -85,6 +86,7 @@ test('站点探测超时、备用网卡 DNS 失败后，旧 socket 不会销毁�
     request.once('response',res=>assert.deepEqual(sockets,[res.socket]));
   });
   assert.equal(await read(),'homepage');
+  assert.equal(network.tunnel,true);
   assert.deepEqual(attempts,['system',addresses[0],addresses[1]]);
   assert.equal(await read(),'homepage');
   assert.equal(attempts[3],addresses[1]);
