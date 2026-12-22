@@ -20,3 +20,4 @@ tools/ffmpeg.exe
 /tools/ffmpeg.exe.download
 /tools/mpv/*.dll
 /tools/mpv/*.exe
+/dist-archive
