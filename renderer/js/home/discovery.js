@@ -37,7 +37,7 @@ export function score(item) {
 export function addResults(groups, site, list, src, normalize) {
   for (const item of list) {
     if (!item?.vod_name || item.vod_id == null || searchTitle(item)) continue;
-    const key = normalize(item.vod_name) + '|' + (item.vod_year || '');
+    const key = normalize(item.vod_name, item) + '|' + (item.vod_year || '');
     let g = groups.get(key);
     if (!g) {
       g = { key, items: [], seen: new Set() };

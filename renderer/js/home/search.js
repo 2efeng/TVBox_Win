@@ -338,7 +338,8 @@ export function initSearch({ state, currentSites, switchView, cards, openPlayerF
       if (data.error) throw Error(data.error);
       if (!Array.isArray(data.list)) throw Error('站点返回的搜索列表格式错误');
 
-      addResults(rs.groups, site, data.list, extSrc, normTitle);
+      // 网盘搜索的每条资源都是独立分享，不能按同名片名合并成一张卡片。
+      addResults(rs.groups, site, data.list, extSrc, (_name, item) => String(item?.vod_id ?? item?.id ?? ''));
       const loaded = resultCount(rs.groups);
       const current = Math.max(pg, Number(data.page) || pg);
       const rawTotal = Number(data.total);

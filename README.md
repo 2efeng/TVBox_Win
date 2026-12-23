@@ -2,7 +2,7 @@
 
 Windows x64 桌面影视聚合播放器。支持 TVBox 订阅、多仓与本地 JSON 导入、网盘原画、直播、多音轨和字幕。应用内置解析引擎及 libmpv、Chromium 两种播放内核，无需另装 Node.js 或搭建本地服务。
 
-[下载最新版](https://github.com/2efeng/TVBox_Win/releases/latest) · [v1.7.31 发布说明](https://github.com/2efeng/TVBox_Win/releases/tag/v1.7.31) · [更新日志](CHANGELOG.md) · [常见问题](#常见问题) · [开发与测试](#开发与测试)
+[下载最新版](https://github.com/2efeng/TVBox_Win/releases/latest) · [v1.7.32 发布说明](https://github.com/2efeng/TVBox_Win/releases/tag/v1.7.32) · [更新日志](CHANGELOG.md) · [常见问题](#常见问题) · [开发与测试](#开发与测试)
 
 ## 下载与升级
 
@@ -15,11 +15,11 @@ Windows x64 桌面影视聚合播放器。支持 TVBox 订阅、多仓与本地 
 
 [发布页](https://github.com/2efeng/TVBox_Win/releases/latest)提供两个 EXE 的 SHA-256 校验值，可用 PowerShell 的 `Get-FileHash .\TVBoxWin-Setup.exe -Algorithm SHA256` 核对。安装版会自行读取 `latest.yml`，无需手动下载。当前 Windows 安装包和便携包均未签名。
 
-## v1.7.31 更新要点
+## v1.7.32 更新要点
 
-- **网盘资源改为用户配置**。程序不再内置第三方域名、路径或默认接口。未配置时不会发起任何网盘搜索请求。
-- **配置后即可使用**。在首页「添加源 → 配置网盘资源」或设置中心「应用设置 → 配置网盘资源」填写自己的 API 地址、路径、请求方式和请求头，保存后立即生成一个本地 JSON 配置源并启用。
-- **分页与播放保留**。配置的接口正常返回后支持分页累加、结果去重、失败重试、分享链接解析与现有网盘播放链路。
+- **修复网盘资源数量与卡片不一致**。同名但属于不同分享的资源不再折叠到同一个卡片里，每条资源独立显示。
+- **仅按资源 ID 去重**。重复分页返回同一资源时仍会剔除，不会重复显示。
+- **分页文案与实际卡片一致**。已加载数量和底部进度现在与界面卡片数量一致。
 
 ![TVBox Win 暮色影院首页](docs/screenshots/styles/cinema.png)
 

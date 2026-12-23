@@ -304,7 +304,7 @@ app.whenReady().then(async()=>{
       const body = {
         list: Array.from({ length: count }, (_, index) => ({
           vod_id: `psr:pager-${pg}-${index}`,
-          vod_name: `分页资源 ${pg}-${index + 1}`,
+          vod_name: `重复名称 ${pg}-${Math.floor(index / 2) + 1}`,
           vod_remarks: '夸克网盘 · 2026-12-24'
         })),
         page: pg,
@@ -425,7 +425,7 @@ app.whenReady().then(async()=>{
   })()`);
   await until(main, "sourceLabel.textContent==='测试网盘资源' && siteLabel.textContent==='测试网盘资源' && homeGridHost.textContent.includes('仅支持搜索') && !document.querySelector('#panSourceDialog')");
   await run(main, `var q=document.querySelector('#searchInput');q.value='分页';q.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);
-  await until(main, "searchGridHost.querySelectorAll('.vcard').length===10 && searchHead.textContent.includes('已加载 10 / 共 15 条') && searchHead.textContent.includes('第 1/2 页') && srcChips.classList.contains('hidden') && !!document.querySelector('#searchLoadMore')");
+  await until(main, "searchGridHost.querySelectorAll('.vcard').length===10 && searchHead.textContent.includes('已加载 10 / 共 15 条') && searchHead.textContent.includes('第 1/2 页') && srcChips.classList.contains('hidden') && !!document.querySelector('#searchLoadMore') && [...searchGridHost.querySelectorAll('.site-tag')].every(x=>x.textContent==='测试网盘资源')");
   await run(main, "document.querySelector('#searchLoadMore').click()");
   await until(main, "searchGridHost.querySelectorAll('.vcard').length===15 && searchHead.textContent.includes('已加载 15 / 共 15 条') && searchHead.textContent.includes('第 2/2 页') && !document.querySelector('#searchLoadMore') && searchGridHost.querySelector('.search-page-end')?.textContent.includes('全部 15')");
   phases.resourcePaging = false;
