@@ -5,7 +5,7 @@ import * as store from './store.js';
 import { initAppearanceSync } from './appearance.js';
 import { I } from './icons.js';
 import { infoPanel } from './player/info.js';
-import { resolveEpisode, matchEpisode, playbackFailure, loginPrompt, freshSpiderUrl, linkDeadline, workHash, preferredTrack } from './player/playback-state.js';
+import { resolveEpisode, matchEpisode, playbackFailure, detailFailureNotice, loginPrompt, freshSpiderUrl, linkDeadline, workHash, preferredTrack } from './player/playback-state.js';
 import { createPrebuffer } from './player/prebuffer.js';
 import { createRemuxPlayer, remuxFormat } from './player/remux.js';
 import { createExternalAudio } from './player/external-audio.js';
@@ -1609,7 +1609,8 @@ async function bootstrap() { window.__bootDone = true;
         try {
           data = await fetchDetail(attempt);
           if (showDetailLogin(data)) return;
-          if (data && data.error && TRANSIENT.test(String(data.error))) { transientErr = String(data.error); continue; }
+          const retryable = detailFailureNotice(data);
+          if (retryable) { transientErr = retryable; continue; }
           transientErr = null;
           break;
         } catch (e1) {
@@ -1644,6 +1645,8 @@ async function bootstrap() { window.__bootDone = true;
         const data2 = await safeFetchJson(freshSpiderUrl(payload.detailUrl), { id: payload.vodId }, 60000);
         if (showDetailLogin(data2)) return;
         const vod2 = data2 && Array.isArray(data2.list) && data2.list[0];
+        const retry2 = detailFailureNotice(data2);
+        if (retry2) throw new Error(retry2);
         if (data2 && data2.error) throw new Error(String(data2.error));
         if (vod2) {
           applyDetail(vod2);

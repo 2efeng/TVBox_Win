@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 
 const source = 'https://example.test/main.json';
 const site = {key:'film', _ext:true, _engine:'cms'};
-let store, discovery, rankSearchSites, probeSite;
+let store, discovery, rankSearchSites, scopedResourceSite, probeSite;
 const stats = () => store.readJSON('tvboxw_health', {});
 const stat = () => stats()[discovery.stationId(site, source)];
 const label = () => discovery.healthLabel(site, stat());
@@ -19,7 +19,7 @@ test.before(async () => {
   global.BroadcastChannel = EventTarget;
   store = await import('../renderer/js/store.js');
   discovery = await import('../renderer/js/home/discovery.js');
-  ({rankSearchSites} = await import('../renderer/js/home/search.js'));
+  ({rankSearchSites, scopedResourceSite} = await import('../renderer/js/home/search.js'));
   ({probeSite} = await import('../renderer/js/home/site-request.js'));
 });
 test.beforeEach(() => store.writeJSON('tvboxw_health', {}));
@@ -40,6 +40,7 @@ test('体检验证首分类影片，区分空列表、仅搜索、未支持和�
   assert.equal(stat(), undefined);
   await discovery.testSiteHealth({...site, _engine:'pansoo'}, source, probe);
   assert.match(label(), /仅支持搜索/);
+  assert.match(discovery.healthLabel({...site, _engine:'pansearch'}, stat()), /仅支持搜索/);
   assert.deepEqual(actions, []);
   await discovery.testSiteHealth(site, source, probe);
   assert.deepEqual(actions, ['home','category']);
@@ -53,6 +54,27 @@ test('体检验证首分类影片，区分空列表、仅搜索、未支持和�
   await discovery.testSiteHealth(site, source, probe);
   assert.match(label(), /影片可加载/);
   assert.equal(stat().streak, 0);
+});
+
+test('固定搜索源在超过 70 个高优先站点时仍保留名额，手动暂停后尊重设置', () => {
+  const high = Array.from({length: 70}, (_, i) => ({...site, key: 'hot-' + i}));
+  const pinned = {...site, key: 'panresource', _engine: 'pansearch', alwaysSearch: true};
+  const stats = Object.fromEntries(high.map(item => [discovery.stationId(item, source), {priority: 1}]));
+  const first = rankSearchSites([...high, pinned], source, stats);
+  assert.equal(first.pool.length, 70);
+  assert(first.pool.includes(pinned));
+  stats[discovery.stationId(pinned, source)] = {priority: -1};
+  const paused = rankSearchSites([...high, pinned], source, stats);
+  assert(!paused.pool.includes(pinned));
+});
+
+test('选中已配置的网盘资源时搜索范围只保留该站点，普通站点仍走全网聚合', () => {
+  const resource = {...site, key: 'panresource', _engine: 'pansearch'};
+  assert.equal(scopedResourceSite(resource), resource);
+  assert.equal(scopedResourceSite({...resource, _engine: 'cms'}), null);
+  assert.equal(scopedResourceSite({...resource, _ok: false}), null);
+  const rank = rankSearchSites([resource], source, {});
+  assert.deepEqual(rank.pool, [resource]);
 });
 
 test('两次连续失败后暂缓搜索，优先和暂停设置保留，时限届满自动恢复', t => {

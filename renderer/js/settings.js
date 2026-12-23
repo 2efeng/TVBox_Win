@@ -2,6 +2,7 @@
 import { $, $$, el, toast, fmtWhen } from './ui.js';
 import * as store from './store.js';
 import { bindSourceImport, sourceDescription } from './source-import.js';
+import { openPanSourceDialog } from './pan-source.js';
 import { initPreferences } from './settings/preferences.js';
 import { initAppearanceSync } from './appearance.js';
 import { api, busyAction } from './settings/api.js';
@@ -81,6 +82,14 @@ $('#btnAppSrcAdd').addEventListener('click', () => {
   sourcesAdded();
   toast('已添加', 'ok');
 });
+$('#btnAddPanSource').addEventListener('click', () => openPanSourceDialog({
+  onSave: source => {
+    const saved = store.addSources([source]);
+    if (!saved) throw Error('保存失败，请检查存储空间和目录权限');
+    if (!saved.added) throw Error('该网盘资源配置已存在');
+    sourcesAdded();
+  }
+}));
 
 const switches = {
   swAutoNext: 'autoNext',

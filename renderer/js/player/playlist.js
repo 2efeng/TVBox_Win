@@ -156,7 +156,9 @@ function panLoginSet() {
 // 已知网盘站点把账号状态与详情重叠请求。普通站点待确认存在多条网盘线路时再请求。
 export function warmPanLogin(payload) {
   const label = [payload.siteKey, payload.siteName, payload.detailUrl?.split('?')[0], payload.resume?.lineName].join(' ');
-  if (String(payload.vodId || '').startsWith('ps:') || /玩偶|muou|push|盘搜|网盘|云盘|pansearch|pansoo|ypanso|jpan/i.test(label) || LINE_PAN_MAP.some(([re]) => re.test(label))) {
+  if (/^(?:ps|psr):/.test(String(payload.vodId || '')) ||
+      /玩偶|muou|push|盘搜|网盘|云盘|pansearch|panresource|pansoo|ypanso|jpan/i.test(label) ||
+      LINE_PAN_MAP.some(([re]) => re.test(label))) {
     panLoginSet();
   }
 }

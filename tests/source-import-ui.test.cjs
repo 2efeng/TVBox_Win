@@ -49,6 +49,12 @@ test('多仓在预览和提交时按地址去重，写入冲突后保留其它�
   assert.match(sourceDescription(local), /1 个站点/);
   assert.equal(sourceDescription({ url: local.url, localConfig: { sites: null, lives: '异常' } }),
     '本地 JSON · 0 个站点 · 0 组直播');
+  assert.equal(sourceDescription({
+    url: local.url,
+    localConfig: { sites: [{ api: 'pansearch', ext: { baseUrl: 'https://api.example/' } }] }
+  }), '网盘资源配置 · api.example');
   assert.equal(sourceDescription(candidates[0]), original.url);
+  assert.equal(store.sourceTypeBadge('pan-search://').label, '旧版');
+  assert.match(sourceDescription({ url: 'pan-search://' }), /旧版内置入口已移除/);
   assert.deepEqual(store.exportProfile()[key][2].localConfig, local.localConfig);
 });

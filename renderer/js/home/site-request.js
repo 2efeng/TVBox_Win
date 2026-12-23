@@ -22,7 +22,7 @@ export async function firstPage(site, url, {signal, onRetry, timeout, request = 
       throw e;
     }
   };
-  if (!['cms', 'appys', 'pansoo', 'live'].includes(site._engine)) {
+  if (!['cms', 'appys', 'pansoo', 'pansearch', 'live'].includes(site._engine)) {
     // 旧脚本的 init 可能不存在，home 才是实际可用性的依据。
     try { await call('init', {}, slowRule ? 12000 : 6000); }
     catch { signal?.throwIfAborted(); }
@@ -54,7 +54,9 @@ export async function firstPage(site, url, {signal, onRetry, timeout, request = 
 // 备用站和手动体检都走真实请求，不读取界面上的旧推荐或触发播放。
 export async function probeSite(site, url, options = {}) {
   if (site._ok === false) throw Error(site._reason || '当前站点暂不支持');
-  if (site._engine === 'pansoo') throw Object.assign(Error('仅支持搜索'), { code: 'SEARCH_ONLY' });
+  if (site._engine === 'pansoo' || site._engine === 'pansearch') {
+    throw Object.assign(Error('仅支持搜索'), { code: 'SEARCH_ONLY' });
+  }
   const page = await firstPage(site, url, { timeout: 12000, ...options });
   if (page.home._gatewayStale || page.category?._gatewayStale) throw Error('站点只返回了缓存列表');
   if (!page.list.length) throw Object.assign(Error('暂无内容'), { code: 'EMPTY_LIST' });

@@ -19,6 +19,7 @@ import { readHomeCache, writeHomeCache, clearHomeCache, restorePosters } from '.
 import { showLiveHealth } from './home/live-health.js';
 import { launchPlayerWindow, resumeInfo } from './player-context.js';
 import './home/share.js';
+import { openPanSourceDialog } from './pan-source.js';
 import { I } from './icons.js';
 import { logInfo, logWarn } from './logger.js';
 
@@ -310,6 +311,13 @@ async function loadActiveSource(opts = {}) {
   updateSourcePill();
   const url = src.url;
   const force = !!opts.force;
+  if (url === 'pan-search://') {
+    state.config = null;
+    updateSourcePill();
+    renderSiteMenu();
+    showSourceErrorUI(src, '旧版内置网盘搜索已移除。请前往设置中心删除此源，再使用“配置网盘资源”填写自己的接口。');
+    return false;
+  }
 
   // 缓存优先：首次打开或刚切换源时，先用缓存渲染站点列表（含离线兜底）
   const cached = store.getSourceCache(url);
@@ -520,6 +528,14 @@ $('#btnAddCorpus').addEventListener('click', async() => {
   addSource('内置 JS 源库' + (info?.corpusCount ? '（' + info.corpusCount + ' 站）' : ''), 'drpy-corpus://');
 });
 $('#btnAddBuiltin').addEventListener('click', () => addSource('内置 Node 站点（稳定）', 'builtin://node'));
+$('#btnAddPanSearch').addEventListener('click', () => openPanSourceDialog({
+  onSave: source => {
+    const saved = store.addSources([source]);
+    if (!saved) throw Error('保存失败，请检查存储空间和目录权限');
+    if (!saved.added) throw Error('该网盘资源配置已存在');
+    activateAdded(saved.list, saved.list.length - 1);
+  }
+}));
 const closeAppearancePanel = initAppearancePanel(spotlight);
 const cards = initCards({ openPlayerForVod, performSearch: kw => performSearch(kw) });
 const { renderVideoCards } = cards;
@@ -679,7 +695,8 @@ async function loadSiteHome(verified) {
     if (page.list.length) writeHomeCache(site, url, page.home, page.category);
     else clearHomeCache(site, url);
     if (!verified) {
-      const status = page.list.length ? 'ready' : site._engine === 'pansoo' ? 'search' : 'empty';
+      const status = page.list.length ? 'ready'
+        : ['pansoo', 'pansearch'].includes(site._engine) ? 'search' : 'empty';
       recordSiteHealth(site, url, page.list.length ? true : null, performance.now() - started, status);
     }
   } catch (e) {
@@ -1034,7 +1051,7 @@ function retryCurrentPage() {
 }
 
 function renderEmpty() {
-  const searchOnly = !state.tid && state.site._engine === 'pansoo';
+  const searchOnly = !state.tid && ['pansoo', 'pansearch'].includes(state.site._engine);
   const title = state.tid ? '该分类下暂无内容' : searchOnly ? '该站点仅支持搜索' : '该站点首页暂无推荐内容';
   const hint = state.tid ? '可以试试其他分类或筛选条件。'
     : searchOnly ? '点击全网搜索，输入片名查找影片。' : '可以切换站点浏览，或通过全网搜索查找影片。';

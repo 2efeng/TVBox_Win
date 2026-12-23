@@ -125,6 +125,7 @@ export function exportProfile() {
 export function getSources() { return readJSON(K.SOURCES, []); }
 export function sourceTypeBadge(url) {
   if (!url) return { label: '?', cls: 'gray' };
+  if (url === 'pan-search://') return { label: '旧版', cls: 'gray' };
   if (url.startsWith('tvbox-local://')) return { label: '本地', cls: 'acc' };
   if (url === 'drpy-corpus://') return { label: 'JS库', cls: 'acc' };
   if (url === 'builtin://node' || url.endsWith('.js.md5')) return { label: 'Node', cls: 'ok' };
@@ -132,6 +133,7 @@ export function sourceTypeBadge(url) {
 }
 
 function defaultSourceName(url) {
+  if (url === 'pan-search://') return '旧版网盘资源（请重新配置）';
   if (url.startsWith('tvbox-local://')) return '本地 JSON';
   if (url === 'drpy-corpus://') return '内置 JS 源库';
   if (url === 'builtin://node') return '内置 Node 站点';

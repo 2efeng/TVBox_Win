@@ -542,6 +542,32 @@ test('失败的分享只返回可读原因和原链接，不生成虚假选集�
   }
 });
 
+test('网盘资源搜索只有配置接口后才启用，不在程序内预置第三方地址', async () => {
+  const missing = sources._internal.resolveSiteEngine({ api: 'pansearch', type: 3 }, 'https://example.test/config.json');
+  assert.equal(missing.engine, 'unsupported');
+  assert.match(missing.reason, /网盘资源配置无效/);
+
+  const { buildPanSourceConfig, pansearchEngineCall } = require('../lib/sources/pansearch');
+  const built = buildPanSourceConfig({
+    name: '我的网盘资源',
+    baseUrl: 'https://api.example',
+    searchPath: '/search?q={q}&page={page}',
+    linkPath: '/link',
+    linkMethod: 'GET'
+  });
+  const resolved = sources._internal.resolveSiteEngine(built.config.sites[0], 'https://example.test/config.json');
+  assert.equal(resolved.engine, 'pansearch');
+  assert.equal(resolved.ok, true);
+  const state = sources._internal.buildState('tvbox-local://configured', built.config, []);
+  const site = state.byKey.get('panresource');
+  assert.equal(site._engine, 'pansearch');
+  assert.equal(site._ok, true);
+  assert.equal(site.ext.baseUrl, 'https://api.example/');
+  assert.deepEqual(await pansearchEngineCall(site, 'home', {}), {
+    class: [], list: []
+  });
+});
+
 test('drpy 模板支持首页路径、相邻占位符和 filter_url 内嵌页码', async t => {
   const requests = [];
   const server = http.createServer((req, res) => {

@@ -65,7 +65,7 @@ export function chooseSource(records, open) {
 const listingLabels = { ready: '影片可加载', empty: '列表为空', search: '仅支持搜索', failed: '列表加载失败' };
 export function healthLabel(site, h) {
   if (site._ok === false) return '暂不支持';
-  const state = site._engine === 'pansoo' ? 'search' : h?.listing;
+  const state = site._engine === 'pansoo' || site._engine === 'pansearch' ? 'search' : h?.listing;
   const failures = store.recentFailures(h);
   return [
     listingLabels[state] || '列表未测试',

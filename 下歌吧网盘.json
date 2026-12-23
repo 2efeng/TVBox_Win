@@ -1,0 +1,30 @@
+{
+  "sites": [
+    {
+      "key": "panresource",
+      "name": "下歌吧网盘",
+      "type": 3,
+      "api": "pansearch",
+      "searchable": 1,
+      "filterable": 0,
+      "alwaysSearch": true,
+      "ext": {
+        "baseUrl": "https://so.liumingye.cn/",
+        "searchPath": "/api/source/search?q={q}&page={page}&pageSize={pageSize}&pan={pan}&exact={exact}",
+        "detailPath": "/api/source/{id}",
+        "linkPath": "/api/source/geturl",
+        "searchMethod": "GET",
+        "linkMethod": "POST",
+        "linkBody": {
+          "id": "{id}"
+        },
+        "pageSize": 10,
+        "pan": "all",
+        "exact": true,
+        "headers": {}
+      }
+    }
+  ],
+  "lives": [],
+  "parses": []
+}
