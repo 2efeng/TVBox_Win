@@ -81,12 +81,20 @@ async function previewSources({ url, filePaths }) {
   let count = 0, duplicates = 0;
   async function visit(target, label = '', depth = 0) {
     const name = label || fallbackName(target);
-    const id = target.url || target.file;
+    // Relative children are resolved from the real path returned by readFile.
+    // Canonicalize the first entry too, or Windows short paths can bypass cycle
+    // detection and expand the same manifest again under an accumulated label.
+    let localTarget = target;
+    let id = target.url;
+    if (!id) {
+      id = await fs.realpath(target.file);
+      localTarget = { ...target, file: id };
+    }
     if (visited.has(id)) { duplicates++; return []; }
     if (depth > 4) throw Error('多仓嵌套超过 4 层');
     if (visited.size >= MAX_DOCUMENTS) throw Error('一次最多解析 64 份清单或本地文件');
     visited.add(id);
-    const doc = target.url ? await fetchConfigDocument(target.url, signal) : await readFile(target, budget);
+    const doc = target.url ? await fetchConfigDocument(target.url, signal) : await readFile(localTarget, budget);
     if (doc.base) visited.add(remoteConfigUrl(doc.base));
     const children = [];
     for (const entry of subscriptionEntries(doc.config)) {

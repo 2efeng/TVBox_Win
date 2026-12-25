@@ -280,7 +280,7 @@ async function checkSkipSegments(base, profile) {
     assert(profile({ op: 'put', key, revision: profile({ op: 'get', key }).revision, value: settings.value }).ok);
   }
 }
-const timer=setTimeout(()=>app.exit(1),35000);
+const timer=setTimeout(()=>app.exit(1),60000);
 app.whenReady().then(async()=>{
   const preferred=await listen(stub);
   engineStub.listen(transport.socketPath(transport.ENGINE));
@@ -773,6 +773,7 @@ app.whenReady().then(async()=>{
   await until(player,'!('+barVisible+') && btnControls.offsetWidth>0');
   await run(player, "stage.dispatchEvent(new MouseEvent('mousemove'))");
   assert.equal(await run(player,barVisible),false);
+  await until(player, "getComputedStyle(miniProgress).opacity==='1'");
   await run(player, "window.dispatchEvent(new KeyboardEvent('keydown',{key:'c'}))");
   assert(await run(player, "subMenu.offsetWidth>0 && !ctrls.offsetHeight"));
   await run(player, "window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
@@ -781,6 +782,23 @@ app.whenReady().then(async()=>{
   assert.equal(profile({op:'get',key:'tvboxw_settings'}).value.seekStep,15);
   assert.equal(profile({op:'get',key:'tvboxw_settings'}).value.playerControls.mode,'auto');
   console.log('PASS live control visibility / timers / pause / menus / reset');
+  await run(player, 'btnView.click()');
+  assert(await run(player, "!viewMenu.classList.contains('hidden') && viewMenu.querySelectorAll('button').length===9"));
+  await run(player, "[...viewMenu.querySelectorAll('button')].find(b=>b.textContent.includes('16:9')).click()");
+  await until(player, "mediaFrame.dataset.aspect==='16:9' && mediaFrame.dataset.fit==='stretch' && Math.abs(mediaFrame.clientWidth/mediaFrame.clientHeight-16/9)<0.02");
+  await run(player, 'btnView.click()');
+  await run(player, "[...viewMenu.querySelectorAll('button')].find(b=>b.textContent.includes('水平翻转')).click()");
+  assert(await run(player, "mediaFrame.classList.contains('flip-h') && document.querySelector('[aria-controls=viewMenu]').getAttribute('aria-expanded')==='false'"));
+  await run(player, "window.dispatchEvent(new KeyboardEvent('keydown',{key:'v'}))");
+  assert(await run(player, "!viewMenu.classList.contains('hidden')"));
+  await run(player, "[...viewMenu.querySelectorAll('button')].find(b=>b.textContent.includes('铺满裁切')).click()");
+  assert(await run(player, "mediaFrame.dataset.fit==='cover' && mediaFrame.dataset.aspect==='cover'"));
+  assert.deepEqual(profile({op:'get',key:'tvbox_player_view'}).value,{aspect:'cover',flip:'horizontal'});
+  await run(player, 'btnView.click()');
+  await run(player, "[...viewMenu.querySelectorAll('button')].find(b=>b.textContent.includes('重置画面')).click()");
+  assert(await run(player, "mediaFrame.dataset.aspect==='auto' && mediaFrame.dataset.fit==='contain' && !mediaFrame.className.includes('flip-') && !video.classList.contains('rot90')"));
+  assert.deepEqual(profile({op:'get',key:'tvbox_player_view'}).value,{aspect:'auto',flip:'normal'});
+  console.log('PASS picture aspect / cover / flip / V shortcut / reset / persistence and mini progress');
   const prefs=()=>profile({op:'get',key:'tvboxw_settings'});
   const beforeVolume=prefs().revision;
   assert.equal(await run(player,`(() => {

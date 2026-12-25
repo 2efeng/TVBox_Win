@@ -12,6 +12,7 @@ const K = {
   SKIPS: 'tvboxw_skips',
   HEALTH: 'tvboxw_health', TRACKS: 'tvboxw_tracks', FLAGS: 'tvboxw_appflags',
   RATE: 'tvbox_player_rate',
+  VIEW: 'tvbox_player_view',
   APPEARANCE: 'tvboxw_appearance',
   PARSES: 'tvboxw_parse_interfaces',
   SRC_CACHE: 'tvboxw_src_cache'          // url → {sites,lives,stats,warnings,updatedAt}
@@ -110,6 +111,8 @@ function change(key, fallback, update) {
   } catch (e) { warn(e); return false; }
 }
 export function writeJSON(key, value) { return change(key, null, () => value); }
+export function getPlayerView() { return readJSON(K.VIEW, {}); }
+export function savePlayerView(value) { return writeJSON(K.VIEW, value); }
 
 export function exportProfile() {
   const data = {};
