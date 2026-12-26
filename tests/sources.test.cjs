@@ -531,7 +531,7 @@ test('失败的分享只返回可读原因和原链接，不生成虚假选集�
     ['夸克分享中没有可播放的媒体文件', /没有可播放/],
     ['分享被取消 41011', /已失效/],
     ['Cookie 已过期', /登录/],
-    ['ECONNRESET', /超时/],
+    ['ECONNRESET', /连接中断/],
     ['无法解析', /未解析/]
   ]) {
     const result = shareFailure(new Error(message + ' privatevalue'), url);
