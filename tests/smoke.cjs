@@ -18,6 +18,8 @@ internal.register(require('electron').protocol);
 const errors=[];
 const events = [];
 const verificationRequests = [];
+const quarkTransferError = '夸克转存失败（错误码 41017），请检查网盘临时目录后重试。';
+let quarkTransferRequests;
 const yueyueApi = '/spider/wexYueYue/3';
 const yueyuePlaylist = yueyueApi + '/proxy/yueyue/m3u8';
 const phases = { initCount: 0, resolves: 0, searches: 0, translations: 0, recommendedCategoryCalls: 0, resourcePaging: false };
@@ -130,6 +132,13 @@ const stub=http.createServer(async(req,res)=>{
     await delay(120);
     phases.statusDone = Date.now();
     out = { data: { providers: { baidu: { login: true } } } };
+  }
+  if (quarkTransferRequests && (url === '/spider/push/play' || url === '/spider/push/detail')) {
+    const input = JSON.parse(Buffer.concat(body).toString());
+    quarkTransferRequests.push({ url, ...input });
+    return res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      statusCode: 500, error: 'Internal Server Error', message: quarkTransferError
+    }));
   }
   if (url.endsWith('/detail')) {
     const { id } = JSON.parse(Buffer.concat(body).toString());
@@ -246,6 +255,39 @@ async function checkYueyueVerification(base) {
     }
   } finally { win.destroy(); }
   console.log('PASS Yueyue verification at resolve and HLS manifest / no retry or same-site fallback');
+}
+
+async function checkQuarkTransferFailure(base) {
+  const win = windowForTest(true);
+  // 两条线路共享同一个转存文件，换到极速线也无法解决目标目录问题。
+  const lines = ['original', 'speed'].map((mode, i) => {
+    const id = Buffer.from(JSON.stringify({
+      providerId: 'quark', shareId: 'fixture', fileId: 'file35', mode
+    })).toString('base64');
+    return { name: i ? '夸克极速' : '夸克原画', eps: [{ name: '035.mp4', id }] };
+  });
+  const ep = lines[0].eps[0];
+  const args = { openedAt: Date.now(), sourceId: 'builtin', siteKey: 'push', siteName: '分享播放',
+    vodId: 'quark-transfer', vod: { vod_name: '示例合集' }, ep, lines,
+    playUrl: '/api/spider/push/play', detailUrl: '/api/spider/push/detail' };
+  const hash = new URLSearchParams({ p: Buffer.from(JSON.stringify(args)).toString('base64') });
+  const expected = { url: '/spider/push/play', flag: lines[0].name, id: ep.id };
+  quarkTransferRequests = [];
+  try {
+    await win.loadURL(base + '/player.html#' + hash);
+    for (const count of [1, 2]) {
+      if (count === 2) await run(win, 'btnFatalRetry.click()');
+      await until(win, 'fatalBox.offsetWidth>0');
+      const notice = await run(win, 'fatalText.textContent');
+      assert(notice.includes(quarkTransferError), notice);
+      assert.doesNotMatch(notice, /Internal Server Error/);
+      assert.deepEqual(quarkTransferRequests, Array(count).fill(expected));
+    }
+  } finally {
+    quarkTransferRequests = undefined;
+    win.destroy();
+  }
+  console.log('PASS Quark 41017 / preserve message / no refresh, automatic retry or line switch / manual retry');
 }
 
 async function checkSkipSegments(base, profile) {
@@ -990,6 +1032,7 @@ app.whenReady().then(async()=>{
   failed.destroy();
   console.log('PASS unavailable share / original link available / no playback request');
   await checkYueyueVerification(base);
+  await checkQuarkTransferFailure(base);
   const locked = windowForTest(true);
   const lockedPayload = { ...payload, siteKey:'nodejs_woniu4k', siteName:'蜗牛|4K', vodId:'login-required', openedAt:Date.now() };
   const beforeLogin = phases.resolves;

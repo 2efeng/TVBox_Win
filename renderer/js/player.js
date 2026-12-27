@@ -1,6 +1,6 @@
 /** 播放器入口：选集、挂载媒体、线路容灾、控制条和快捷键。 */
 import { $, $$, el, toast, fmtTime } from './ui.js';
-import { safeFetchJson, parseLines, buildProxyUrl, isHlsUrl, decodePanShare, posterSource } from './spider.js';
+import { safeFetchJson, sharePlayError, parseLines, buildProxyUrl, isHlsUrl, decodePanShare, posterSource } from './spider.js';
 import * as store from './store.js';
 import { initAppearanceSync } from './appearance.js';
 import { I } from './icons.js';
@@ -394,7 +394,9 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
 
   if (data?.code === 'YUEYUE_VERIFICATION_REQUIRED') return verificationRequired();
   if (!data || !data.url || typeof data.url !== 'string' || !/^https?:/i.test(data.url)) {
-    const msg = (data && (data.message || data.error || data.msg)) || '未返回可播放地址';
+    const msg = S.siteKey === 'push' || S.siteKey === 'panresource'
+      ? sharePlayError(data, '未返回可播放地址')
+      : (data && (data.message || data.error || data.msg)) || '未返回可播放地址';
     return fail('parse', String(msg), undefined, loginPrompt(data, S, 'play'));
   }
   // 命中时不延长有效期，避免一直复用过期的签名地址。
@@ -633,7 +635,7 @@ function fail(kind, msg, stage, login = null) {
   ExtAudio.stop();
   unmountStream();
   const failingGen = S.gen;
-  const permanent = ['login', 'quota', 'unavailable', 'verification'].includes(reason);
+  const permanent = ['login', 'quota', 'unavailable', 'verification', 'quark_save'].includes(reason);
   if (S.startMs == null && !permanent) store.recordHealth(payload.stationId, false, performance.now() - S.playStarted, true);
   logDiag({
     event: 'play_fail', kind, reason, mediaError,
@@ -648,8 +650,8 @@ function fail(kind, msg, stage, login = null) {
   S.lastPlayCacheKey = null;
   clearTimeout(S.watchdog);
   clearTimeout(S.slowHintTimer);
-  // 站点验证影响同站的所有线路。保留手动重试，验证后重新取链。
-  if (reason === 'verification') {
+  // 站点验证和夸克原画、极速共用的转存失败都无法通过自动换线恢复。
+  if (reason === 'verification' || reason === 'quark_save') {
     S.audioSwitchCtx = null;
     return fatal(msg);
   }
