@@ -13,7 +13,7 @@ export function matchingTrack(tracks, previous) {
 
 // Use the same control/event surface as the browser fallback. Only the active
 // session installs overrides, so Hls.js always gets a real HTMLMediaElement.
-export function openNative(video, state, media, onError) {
+export function openNative(video, state, media, onError, startPosition=0) {
   const api = window.tvboxNative;
   const canvas = document.createElement('canvas');
   canvas.className = 'mpv-output';
@@ -24,6 +24,7 @@ export function openNative(video, state, media, onError) {
   const callbacks = new Map();
   let id, closed=false, callbackId=0, frames=0, loaded=false, paused=true, ended=false;
   let current=0, duration=NaN, buffered=0, waiting=false, dropped=0;
+  let transferStats;
   let volume=video.volume, muted=video.muted, speed=video.playbackRate, pip;
   let width=0, height=0, tracks, pendingSeek;
   let levels=[], defaultLevel=-1, manualLevel=-1, subtitleId;
@@ -123,6 +124,7 @@ export function openNative(video, state, media, onError) {
       return;
     }
     if (event.kind==='frame') return delivered('d3d11');
+    if (event.kind==='verification') return onError('verification');
     if (event.kind==='texture-error') return onError('texture');
     if (event.kind==='error') return onError();
     if (event.kind==='tracks') {
@@ -134,10 +136,12 @@ export function openNative(video, state, media, onError) {
       return;
     }
     if (event.kind!=='state') return;
+    state.hlsGateway = !!event.hlsGateway;
     width=event.w;
     height=event.h;
     duration=event.duration>0 ? event.duration : Infinity;
     buffered=event.buffered;
+    transferStats = { inputBps: event.inputBps, mediaBps: event.mediaBps, idle: event.cacheIdle };
     dropped=event.drop;
     state.hwdec=event.hwdec;
     state.transfer=event.transfer;
@@ -178,7 +182,7 @@ export function openNative(video, state, media, onError) {
   async function start() {
     const {cacheMode,baiduSeek,dragPrefetch,videoDecoder,mpvCacheMiB}=state.options;
     const token=await api.mpvOpen(media,state.hlsMode,!state.disableSharedTexture,
-      {cacheMode,baiduSeek,dragPrefetch,videoDecoder,mpvCacheMiB});
+      {cacheMode,baiduSeek,dragPrefetch,videoDecoder,mpvCacheMiB,startPosition});
     if (closed) { if(token) api.mpvControl(token,'close'); return; }
     if (!token) throw Error('native player unavailable');
     id=token;
@@ -221,6 +225,7 @@ export function openNative(video, state, media, onError) {
   start().catch(playbackError);
   return {
     canvas,send,resize,
+    get transferStats(){return transferStats;},
     get levels(){return levels;},
     get manualLevel(){return manualLevel;},
     get currentLevel(){return manualLevel<0 ? defaultLevel : manualLevel;},

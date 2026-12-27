@@ -18,13 +18,13 @@ export function sharePlayError(data, fallback) {
   return text;
 }
 
-export function safeFetchJson(url, postData, timeoutMs = 60000, signal = null) {
+export function safeFetchJson(url, postData, timeoutMs = 60000, signal = null, priority = 'auto') {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   const abort = () => ctl.abort();
   if (signal?.aborted) abort();
   else signal?.addEventListener('abort', abort, { once: true });
-  const opts = { method: postData ? 'POST' : 'GET', signal: ctl.signal, headers: {} };
+  const opts = { method: postData ? 'POST' : 'GET', signal: ctl.signal, priority, headers: {} };
   if (postData) {
     opts.headers['content-type'] = 'application/json';
     opts.body = JSON.stringify(postData);

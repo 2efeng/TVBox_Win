@@ -112,15 +112,15 @@ async function launch(media, onEvent, workDir, hls=false, display=null, preferen
   if (!trusted(u) || u.pathname!=='/api/stream' || !/^https?:$/.test(new URL(u.searchParams.get('url')).protocol))
     throw Error('Invalid media');
   const raw=new URL(u.searchParams.get('url'));
-  let playlist;
+  let playlist, preparedPlaylist, viaGateway = false;
   if(hls) {
-    // Play public HLS directly. Signed headers and internal playlists use
-    // the gateway rewriter so they cannot be forwarded to unrelated hosts.
-    if(transport.socketPath(raw) || raw.username || raw.password) throw Error('Internal playlist');
+    // 私有请求头只保留在主进程。无论渲染进程如何选择，受限清单都不能直连。
+    if (!require('./gateway/hls-routing').mediaUrl(raw)) throw Error('Invalid playlist');
     const fields=JSON.parse(u.searchParams.get('headers')||'{}');
-    if(Object.keys(fields).some(k=>!['user-agent','referer','origin'].includes(k.toLowerCase())))
-      throw Error('Header-dependent playlist');
-    playlist={url:raw.href,headers:Object.entries(fields).map(([k,v])=>k+': '+v)};
+    viaGateway = !!transport.socketPath(raw) || u.searchParams.get('gateway') === '1' ||
+      Object.keys(fields).some(k=>!['user-agent','referer','origin'].includes(k.toLowerCase())) ||
+      require('./gateway/outbound').needsGateway(raw.hostname);
+    playlist=viaGateway ? {url:'',headers:[]} : {url:raw.href,headers:Object.entries(fields).map(([k,v])=>k+': '+v)};
     if(playlist.headers.some(h=>/[\r\n\0]/.test(h))) throw Error('Invalid playlist header');
   }
   const source=transport.GATEWAY+'/api/stream/continuous'+u.search;
@@ -219,6 +219,7 @@ async function launch(media, onEvent, workDir, hls=false, display=null, preferen
     drag?.cancel('close');
     clearTimeout(seekGuard);
     sender?.close();
+    preparedPlaylist?.close();
     initial?.destroy();
     tail?.input.destroy();
     listener.close();
@@ -240,6 +241,20 @@ async function launch(media, onEvent, workDir, hls=false, display=null, preferen
     TVBOX_ANGLE_VENDOR:String(display?.adapter?.vendorId||0),
     TVBOX_ANGLE_DEVICE:String(display?.adapter?.deviceId||0)};
   try {
+    if (playlist && (viaGateway || u.searchParams.has('warm'))) {
+      const hlsSession = require('./gateway/mpv-hls');
+      preparedPlaylist = viaGateway
+        ? await hlsSession.openGatewayHls(u.searchParams, () => {
+          if (!closed) onEvent({kind:'verification'});
+        })
+        : await hlsSession.openPreparedHls(u.searchParams);
+      if (viaGateway && !preparedPlaylist) throw Error('HLS gateway unavailable');
+      if (preparedPlaylist) {
+        playlist.url = preparedPlaylist.url;
+        const start = preferences?.startPosition;
+        if (u.searchParams.has('warm') && Number.isFinite(start) && start > 0 && start < 1e9) playlist.start = start;
+      }
+    }
     if (pan || sourceInfo.provider) initial=openRange(source,0,sourceInfo);
     child=spawn(exe,[pipe,...(playlist?['hls']:[]),...(gpu?['d3d11']:[])],{cwd:path.dirname(exe),windowsHide:true,env,stdio:['pipe','pipe','pipe']});
   } catch (error) { close(); throw error; }
@@ -259,6 +274,7 @@ async function launch(media, onEvent, workDir, hls=false, display=null, preferen
       const data=JSON.parse(line);
       if (data.kind==='surface-warning') return console.warn('[D3D11] Init failed:',data.reason);
       if (data.kind==='state') {
+        if (viaGateway) data.hlsGateway = true;
         if(refill)refill.state(data);
         position=data.time;
         buffered=data.buffered;

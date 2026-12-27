@@ -1,12 +1,16 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const engine=import('../renderer/js/player/engine.js');
-test('自动模式保留 MPV 优先级，私有播放列表由兼容播放器解析',async()=>{
+test('特殊请求头与内部媒体清单可通过网关交给 MPV，禁止把管理接口送给原生播放器',async()=>{
   const {chooseEngine}=await engine;
   const pick=overrides=>chooseEngine({native:true,preference:'auto',hls:true,media:'https://video.invalid/test.m3u8',...overrides});
   assert.equal(pick({headers:{Referer:'ok'}}),'mpv');
-  assert.equal(pick({headers:{Authorization:'private'}}),'browser');
-  assert.equal(pick({headers:{Cookie:'private'},preference:'mpv'}),'browser');
+  assert.equal(pick({headers:{Authorization:'private'}}),'mpv');
+  assert.equal(pick({headers:{Cookie:'private'},preference:'mpv'}),'mpv');
+  assert.equal(pick({media:'http://tvbox-engine.invalid/spider/demo/3/proxy/hls/playlist.m3u8'}),'mpv');
+  assert.equal(pick({headers:{Cookie:'private'},preference:'browser'}),'browser');
+  assert.equal(pick({headers:{Cookie:'private'},recovery:{browser:true}}),'browser');
+  assert.equal(pick({media:'https://user:pass@example.test/v.m3u8'}),'browser');
   assert.equal(pick({media:'http://tvbox-engine.invalid/playlist'}),'browser');
   assert.equal(pick({hls:false,headers:{Cookie:'private'}}),'mpv');
   assert.equal(pick({preference:'browser'}),'browser');

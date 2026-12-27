@@ -5,13 +5,12 @@ import { openBrowser } from './browser.js';
 export function chooseEngine({preference, native, hls, media, headers, recovery}) {
   if (!native || preference==='browser' || recovery?.browser) return 'browser';
   if (hls) {
-    // Mirror the main process allowlist. Playlists with private headers must
-    // stay in the gateway, including redirects and relative segment URLs.
+    // 主进程将需要请求头或特殊网络路径的清单接入本集的网关会话。
     try {
       const url=new URL(media);
       if (!/^https?:$/.test(url.protocol) || url.username || url.password ||
-          ['tvbox-engine.invalid','tvbox-gateway.invalid'].includes(url.hostname) ||
-          Object.keys(headers||{}).some(k=>!['user-agent','referer','origin'].includes(k.toLowerCase())))
+          (['tvbox-engine.invalid','tvbox-gateway.invalid'].includes(url.hostname) &&
+           !/^\/spider\/[^/]+\/(?:\d+\/)?proxy\//i.test(url.pathname)))
         return 'browser';
     } catch { return 'browser'; }
   }
@@ -48,7 +47,7 @@ export function createEngine(video,state,beforeClose) {
     const onError=reason=>{if(current())error(reason);};
     const onReady=()=>{if(current())ready();};
     if (driver==='mpv') {
-      handle=state.mpv=openNative(video,state,url,onError);
+      handle=state.mpv=openNative(video,state,url,onError,params.startPosition);
       video.addEventListener('canplay',onReady,{once:true,signal});
     } else {
       handle=openBrowser(video,{...params,ready:onReady,error:onError});
@@ -58,6 +57,7 @@ export function createEngine(video,state,beforeClose) {
   return {
     mount, close, stopPlaylist(){active?.stopPlaylist?.();},
     get hls(){return active?.hls||null;},
+    get transferStats(){return active?.transferStats;},
     get diagnostics(){return active?.diagnostics||null;}
   };
 }

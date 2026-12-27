@@ -5,7 +5,8 @@ import * as store from './store.js';
 import { initAppearanceSync } from './appearance.js';
 import { I } from './icons.js';
 import { infoPanel } from './player/info.js';
-import { resolveEpisode, matchEpisode, playbackFailure, detailFailureNotice, loginPrompt, freshSpiderUrl, linkDeadline, workHash, preferredTrack } from './player/playback-state.js';
+import { resolveEpisode, matchEpisode, playbackFailure, detailFailureNotice, loginPrompt, freshSpiderUrl, workHash, preferredTrack } from './player/playback-state.js';
+import { createEpisodeResolver } from './player/episode-resolver.js';
 import { createPrebuffer } from './player/prebuffer.js';
 import { createRemuxPlayer, remuxFormat } from './player/remux.js';
 import { createExternalAudio } from './player/external-audio.js';
@@ -24,6 +25,16 @@ import { readPayload } from './player-context.js';
 import { logInfo } from './logger.js';
 
 const payload = readPayload();
+const episodeResolver = createEpisodeResolver(payload?.playUrl, {
+  measure: () => engine.transferStats,
+  options(data, hls) {
+    const saved = episodeResume(S.lineIndex, S.epIndex + 1);
+    const position = Math.max(saved, canSkip() ? segments.skipIntro : 0);
+    const nativeHls = hls && chooseEngine({ preference: S.options.playerEngine,
+      native: !!window.tvboxNative?.mpvOpen, hls, media: data.url, headers: data.header }) === 'mpv';
+    return { position, nativeHls };
+  }
+});
 const payloadValid = payload && payload.playUrl && (payload.ep || payload.mode === 'detail');
 if (!payloadValid) {
   fatal('播放上下文缺失或已过期，请从主界面重新发起播放。');
@@ -129,6 +140,10 @@ initSkipDialog({
 });
 store.onBroadcast(({ type, data }) => {
   if (type === 'skip-times-changed' && data?.key === skipKey) refreshSegments();
+  if (type === 'pre-resolve-changed' && S.options) {
+    S.options.preResolveNext = store.getSettings().preResolveNext;
+    if (!S.options.preResolveNext) episodeResolver.cancelNext();
+  }
 });
 const instanceId = crypto.randomUUID();
 function rememberTrack(patch) {
@@ -219,17 +234,6 @@ function logDiag(fields, attempt = S) {
   window.tvboxNative?.logDiagnostic?.(entry).catch(() => {});
 }
 
-function playKey(line, ep) {
-  return JSON.stringify([payload.playUrl, line.name, ep.id]);
-}
-
-function rememberPlay(key, data) {
-  S.playCache ||= new Map();
-  const at = Date.now();
-  S.playCache.set(key, { at, deadline: linkDeadline(data.url, at), data });
-  while (S.playCache.size > 8) S.playCache.delete(S.playCache.keys().next().value);
-}
-
 // 舞台正中提示（续播等强场景）：toast 锚在窗口底部（压在控制条上，
 // 被感知为「不居中」），这类提示改在舞台双轴居中展示
 let centerNoteTimer = 0;
@@ -264,6 +268,16 @@ async function serviceReachable() {
 function currentLine() { return S.lines[S.lineIndex]; }
 function currentEp() { const l = currentLine(); return l && l.eps[S.epIndex]; }
 
+function episodeResume(li, ei) {
+  const previous = store.findHistory(work);
+  const saved = [previous, ...(previous?.episodes || [])].find(h => {
+    const target = resolveEpisode(S.lines, h);
+    return target && target.li === li && target.ei === ei;
+  });
+  return saved && saved.currentTime > 5 && (!saved.duration || saved.currentTime < saved.duration - 60)
+    ? saved.currentTime : 0;
+}
+
 function selectEp(li, ei, startSeek, isUserAction = true) {
   if (!S.lines[li] || !S.lines[li].eps[ei]) { toast('线路/集数不存在', 'err'); return; }
   if (isUserAction) {
@@ -277,12 +291,7 @@ function selectEp(li, ei, startSeek, isUserAction = true) {
     S.audioSwitchCooldown.clear(); S.audioSwitchFailCount = 0;
   }
   if (isUserAction && startSeek === 0 && (li !== S.lineIndex || ei !== S.epIndex)) {
-    const previous = store.findHistory(work);
-    const saved = [previous, ...(previous?.episodes || [])].find(h => {
-      const target = resolveEpisode(S.lines, h);
-      return target && target.li === li && target.ei === ei;
-    });
-    if (saved && saved.currentTime > 5 && (!saved.duration || saved.currentTime < saved.duration - 60)) startSeek = saved.currentTime;
+    startSeek = episodeResume(li, ei);
   }
   saveProgress();
   monitor.summary(li === S.lineIndex && ei === S.epIndex ? 'restart' : li !== S.lineIndex ? 'change_line' : 'change_episode');
@@ -292,7 +301,7 @@ function selectEp(li, ei, startSeek, isUserAction = true) {
 }
 
 let playbackListeners;
-async function doSelect(startSeek, { refresh = false, paused = false, fromStart = false, recovery } = {}) {
+async function doSelect(startSeek, { refresh = false, paused = false, fromStart = false, recovery, resumeCurrent = false } = {}) {
   monitor.summary('retry');
   keySeek.cancel();
   const gen = ++S.gen;
@@ -307,11 +316,14 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
   S.subtitleDuration = null;
   S.lastPlayCacheKey = null;
   S.fromCache = false;
+  S.preResolved = false;
+  S.preparedBytes = 0;
   S.curProxyBase = '';
   S.dragMetrics=null;
   S.curHeader = {};
   S.panProxy = false;
   S.hlsMode = false;
+  S.hlsGateway = false;
   S.resolveMs = S.mediaMs = undefined;
   S.histTimer = 0;
   playbackListeners?.abort();
@@ -352,6 +364,7 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
   $('#endedOverlay').classList.add('hidden');
   $('#startOverlay').classList.add('hidden');
   $('#fatalBox').classList.add('hidden');
+  const previousFrame = S.mpv?.canvas;
   unmountStream();
   updateTitle();
   renderSidePanel();
@@ -369,40 +382,29 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
   const line = currentLine(), ep = currentEp();
   if (!line || !ep) return;
 
-  let data;
-  // 同集重播可复用近期解析结果。转存和取直链在夸克限流期实测
-  // 30~50s（占「等 1 分钟」的大头，session.create→首个流请求 47s），
-  // 而直链令牌有效期约 2~3h——30min 内复用直接挂流，10s 内起播。
-  // 失效（令牌过期/会话被回收）由 fail() 清缓存走全量重解析兜底
-  const key = playKey(line, ep);
-  if (S.failedPlayKey === key) { refresh = true; S.failedPlayKey = null; }
-  const cachedPlay = S.playCache?.get(key);
-  if (!refresh && cachedPlay && Date.now() < cachedPlay.deadline) {
-    data = cachedPlay.data;
-    S.fromCache = true;
-    showLoad(true, '复用近期解析结果，直接起播…');
-  } else {
-    try {
-      const endpoint = refresh || cachedPlay ? freshSpiderUrl(payload.playUrl) : payload.playUrl;
-      data = await safeFetchJson(endpoint, { flag: line.name, id: ep.id }, 60000, playbackListeners.signal);
-    } catch (e) {
-      if (gen !== S.gen || playbackListeners.signal.aborted) return;
-      return fail('parse', `解析请求失败：${e.name === 'AbortError' ? '超时' : e.message || e}`);
-    }
-    if (gen !== S.gen || playbackListeners.signal.aborted) return;
+  const { signal } = playbackListeners;
+  let link;
+  try {
+    const resumeNext = resumeCurrent && S.options.preResolveNext ? line.eps[S.epIndex + 1] : null;
+    link = await episodeResolver.resolve(line, ep, { signal, refresh, resumeNext });
+  } catch (e) {
+    if (gen !== S.gen || signal.aborted) return;
+    return fail('parse', `解析请求失败：${e.name === 'AbortError' ? '超时' : e.message || e}`);
   }
-
+  if (gen !== S.gen || signal.aborted) return;
+  const { data } = link;
   if (data?.code === 'YUEYUE_VERIFICATION_REQUIRED') return verificationRequired();
-  if (!data || !data.url || typeof data.url !== 'string' || !/^https?:/i.test(data.url)) {
+  if (!link.key) {
     const msg = S.siteKey === 'push' || S.siteKey === 'panresource'
       ? sharePlayError(data, '未返回可播放地址')
       : (data && (data.message || data.error || data.msg)) || '未返回可播放地址';
     return fail('parse', String(msg), undefined, loginPrompt(data, S, 'play'));
   }
-  // 命中时不延长有效期，避免一直复用过期的签名地址。
-  if (!S.fromCache) rememberPlay(key, data);
-  S.lastPlayCacheKey = key;
-  const link = S.playCache.get(key);
+  S.fromCache = !!link.fromCache;
+  S.preResolved = !!link.prepared;
+  S.preparedBytes = link.preparedBytes || 0;
+  S.warm = link.warm;
+  S.lastPlayCacheKey = link.key;
   S.linkDeadline = link.deadline;
   S.linkCreated = link.at;
   S.resolveMs = Math.round(performance.now() - S.playStarted);
@@ -413,7 +415,7 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
   const drive = decodePanShare(ep.id)?.provider;
   const playback = (S.panProxy ? '&playback=' + instanceId + '.' + gen : '') +
     (drive ? '&drive=' + drive : '');
-  S.curProxyBase = buildProxyUrl(data.url, S.curHeader, playback);
+  S.curProxyBase = buildProxyUrl(data.url, S.curHeader, playback + (S.warm ? '&warm=' + encodeURIComponent(S.warm) : ''));
   if (S.panProxy && gen === S.gen && !S.canplayed) {
     clearTimeout(S.watchdog);
     S.watchdog = setTimeout(() => {
@@ -423,23 +425,46 @@ async function doSelect(startSeek, { refresh = false, paused = false, fromStart 
       if (gen === S.gen && !S.canplayed) showLoad(true, '大文件冷启动中（4K 原画通常 30~60 秒），请稍候…');
     }, 20000);
   }
-  const useHls = isHlsUrl(data.url, data.format);
-  let driver = chooseEngine({ preference: S.options.playerEngine, native: !!window.tvboxNative?.mpvOpen,
+  const useHls = link.hls || isHlsUrl(data.url, data.format);
+  const driver = chooseEngine({ preference: S.options.playerEngine, native: !!window.tvboxNative?.mpvOpen,
     hls: useHls, media: data.url, headers: S.curHeader, recovery });
   if (useHls && driver === 'mpv' && window.tvboxNative.hlsNeedsGateway) {
     const viaGateway = await window.tvboxNative.hlsNeedsGateway(new URL(data.url).hostname).catch(() => false);
     if (gen !== S.gen || playbackListeners.signal.aborted) return;
-    if (viaGateway) driver = 'browser';
+    if (viaGateway) S.curProxyBase += '&gateway=1';
   }
-  mountStream(gen, startSeek, useHls, data.subs, paused, driver, recovery);
+  mountStream(gen, startSeek, useHls, data.subs, paused, driver, recovery, previousFrame);
 }
 
-function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) {
+// 原生内核切集时仍需新建解码器。预读命中后短暂保留已关闭实例的最后一帧，避免闪黑。
+function holdEpisodeFrame(frame, signal) {
+  frame.className = 'episode-frame';
+  mediaFrame.append(frame);
+  showLoad(false);
+  const release = () => {
+    if (!frame) return;
+    clearTimeout(timer);
+    frame.remove();
+    frame = null;
+    signal.removeEventListener('abort', release);
+  };
+  const timer = setTimeout(() => {
+    release();
+    if (!S.canplayed) showLoad(true, '正在加载视频流…');
+  }, 1000);
+  signal.addEventListener('abort', release, { once: true });
+  return release;
+}
+
+function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery, previousFrame) {
   const { signal } = playbackListeners;
   const proxyUrl = S.curProxyBase;
   const mountedAt = performance.now();
   S.hlsMode = !!useHls;   // 暂停预缓冲按此分流：HLS 调 hls.js 缓冲上限 / 直连走网关代拉
-  showLoad(true, '正在加载视频流…');
+  let releaseFrame;
+  if (S.preparedBytes && previousFrame?.dataset.surface && driver === 'mpv') {
+    releaseFrame = holdEpisodeFrame(previousFrame, signal);
+  } else showLoad(true, '正在加载视频流…');
   // 等媒体时长和首选轨道就绪后再匹配字幕，避免在线结果抢占内嵌轨。
   S.extSubApplied = false;
   subtitles.registerTracks(extSubs);
@@ -452,9 +477,11 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) 
     monitor.ready();
     S.startMs = performance.now() - S.requestedAt;
     S.mediaMs = Math.round(performance.now() - mountedAt);
+    if (S.mpv?.canvas.dataset.surface) releaseFrame?.();
     if (video.requestVideoFrameCallback) {
       const cb = video.requestVideoFrameCallback(() => {
         if (gen !== S.gen || signal.aborted) return;
+        releaseFrame?.();
         S.frameMs = performance.now() - S.requestedAt;
         logDiag({ event: 'first_frame', frameMs: Math.round(S.frameMs) });
       });
@@ -465,6 +492,7 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) 
     S.audioSwitchFailCount = 0;   // 起播成功：连续失败计数归零
     logDiag({
       event: 'play_ok', readyMs: Math.round(S.startMs), resolveMs: S.resolveMs, mediaMs: S.mediaMs,
+      preparedBytes: S.preparedBytes || undefined,
       detailMs: gen === 1 ? S.detailMs : undefined,
       loginWaitMs: gen === 1 ? S.loginWaitMs : undefined
     });
@@ -482,7 +510,8 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) 
       if (startSeek > 0) {
         const target = skipOpening ? startSeek : Math.min(startSeek, Math.max(0, video.duration - 5));
         // 浏览器 HLS 已从续播位置取片，避免再定位一次清空刚加载的画面。
-        if (!engine.hls || Math.abs(video.currentTime - target) > 0.25) {
+        const positioned = engine.hls || (S.mpv && useHls && S.preparedBytes);
+        if (!positioned || Math.abs(video.currentTime - target) > 0.25) {
           try { video.currentTime = target; } catch {}
         }
       }
@@ -534,11 +563,12 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) 
   if (recovery?.software) S.options={...S.options,videoDecoder:'software'};
   S.disableSharedTexture=!!recovery?.texture;
   function nativeError(reason) {
+    if (reason === 'verification') return verificationRequired();
     const started=S.canplayed;
     const next=recoverEngine({reason,started,preference,hls:useHls,
       decoder:S.options.videoDecoder,shared:!S.disableSharedTexture,recovery});
     logDiag({event:'mpv_error',stage:started?'play':'open'});
-    if (!next) return fail('decode','原生播放器无法继续播放');
+    if (!next || (!started && S.preResolved && reason !== 'texture')) return fail('decode','原生播放器无法继续播放');
     const position=started ? video.currentTime : startSeek;
     const stayPaused=started ? video.paused : paused;
     const mode=next.browser?'browser':reason==='texture'?'texture':'software';
@@ -582,7 +612,8 @@ function mountStream(gen, startSeek, useHls, extSubs, paused, driver, recovery) 
   const metrics = {gen, attemptLine:S.attemptLine, attemptEp:S.attemptEp, hlsMode:useHls,
     panProxy:S.panProxy, fromCache:S.fromCache, playStarted:S.playStarted};
   engine.mount(driver,{signal,url:proxyUrl,hls:useHls,ready:onCanPlay,
-    startPosition:startSeek, live, diagnose:fields=>logDiag(fields, metrics),
+    startPosition:useHls && S.preparedBytes && S.introPending ? Math.max(startSeek, segments.skipIntro) : startSeek,
+    live, diagnose:fields=>logDiag(fields, metrics),
     canChangeLine:()=>!S.canplayed && !payload.live && S.siteKey!=='__lives__' && findNextUntriedLine()>=0,
     notice(text) {
       if (!S.canplayed) setLoadText(text);
@@ -626,6 +657,7 @@ function fail(kind, msg, stage, login = null) {
   monitor.summary('failure');
   S.canplayed = false;
   S.startSeek = pos;
+  episodeResolver.cancelNext();
   playbackListeners?.abort();
   subtitles.reset();
   keySeek.cancel();
@@ -636,17 +668,14 @@ function fail(kind, msg, stage, login = null) {
   unmountStream();
   const failingGen = S.gen;
   const permanent = ['login', 'quota', 'unavailable', 'verification', 'quark_save'].includes(reason);
-  if (S.startMs == null && !permanent) store.recordHealth(payload.stationId, false, performance.now() - S.playStarted, true);
+  if (S.startMs == null && !permanent && !S.preResolved) store.recordHealth(payload.stationId, false, performance.now() - S.playStarted, true);
   logDiag({
     event: 'play_fail', kind, reason, mediaError,
     stage: stage || (S.startMs != null ? 'playing' : S.resolveMs == null ? 'resolve' : 'buffer')
   });
   // 本次流播放失败：其解析结果视为可疑（令牌过期/会话被回收/wedge），
   // 清出复用缓存让下次重试走全量重解析拿新会话
-  S.failedPlayKey = S.lastPlayCacheKey;
-  if (S.lastPlayCacheKey && S.playCache && S.playCache.has(S.lastPlayCacheKey)) {
-    S.playCache.delete(S.lastPlayCacheKey);
-  }
+  episodeResolver.invalidate(S.lastPlayCacheKey);
   S.lastPlayCacheKey = null;
   clearTimeout(S.watchdog);
   clearTimeout(S.slowHintTimer);
@@ -654,6 +683,12 @@ function fail(kind, msg, stage, login = null) {
   if (reason === 'verification' || reason === 'quark_save') {
     S.audioSwitchCtx = null;
     return fatal(msg);
+  }
+  // 预解析直链可能在切集前已被回收（包括首片 404）。先按正常选集重新取链一次。
+  if (S.preResolved && S.startMs == null && !S.autoRetryUsed && !['login', 'quota'].includes(reason)) {
+    S.autoRetryUsed = true;
+    doSelect(S.startSeek, { refresh: true, recovery: S.engineRecovery });
+    return;
   }
   // 自动换线切过去的转码线失败：回退原线路（静音可播优先于彻底失败）。
   // 起播失败多为冷启动超时等瞬时原因——首次冷却 2 分钟后自动重试，
@@ -856,7 +891,7 @@ async function autoSwitchToDecodableLine(badCodecs) {
       }
       continue;
     }
-    rememberPlay(playKey(tgt, tgt.eps[ei]), verifiedPlay);
+    episodeResolver.rememberVerified(tgt, tgt.eps[ei], verifiedPlay);
     S.audioBadLines.add(currentLine().name);
     S.audioIdx = -1;
     // 用切换当下的进度（验证可长达数分钟，期间原线路仍在静音播放；
@@ -1124,6 +1159,7 @@ function hintDrag(e) {
 progressWrap.addEventListener('pointerrawupdate',hintDrag);
 progressWrap.addEventListener('pointerdown', (e) => {
   if (dragging || e.button!==0 || !isFinite(video.duration) || video.duration <= 0) return;
+  episodeResolver.stopBuffering();
   keySeek.cancel();
   dragging = true;
   dragRect = progressWrap.getBoundingClientRect();   // 拖动期间复用，避免每事件同步重排
@@ -1214,6 +1250,7 @@ video.addEventListener('progress', updateProgressUI);
 // 不与 mountStream 的加载态互踩）
 let seekHintTimer = 0, seekHintShown = false;
 video.addEventListener('seeking', () => {
+  episodeResolver.stopBuffering();
   clearTimeout(seekHintTimer);
   seekHintTimer = setTimeout(() => {
     if (!video.seeking || S.remuxPending) return;
@@ -1284,13 +1321,19 @@ video.addEventListener('timeupdate', () => {
       return;
     }
   }
-  if (segments.skipOutro && canSkip() && video.duration - video.currentTime <= segments.skipOutro) {
+  const skipOutro = segments.skipOutro && canSkip() ? segments.skipOutro : 0;
+  if (skipOutro && video.duration - video.currentTime <= skipOutro) {
     S.skippedEnd = true;
     video.pause();
     onEpisodeEnd();
+    return;
+  }
+  if (S.options.preResolveNext && !payload.live && S.siteKey !== '__lives__' && !isAliPreview() && S.stallAt == null) {
+    episodeResolver.prepareNext(currentLine(), S.epIndex, video, skipOutro);
   }
 });
 window.addEventListener('pagehide', () => {
+  episodeResolver.cancelNext();
   flushVolume();
   saveProgress();
   if (S.progress) store.broadcast('history-updated', {});
@@ -1597,23 +1640,29 @@ function renewLink() {
   logDiag({ event: 'resume_refresh', playSec: position });
   saveProgress();
   S.autoRetryUsed = false;
-  doSelect(position, { refresh: true, recovery:S.engineRecovery });
+  doSelect(position, { refresh: true, recovery:S.engineRecovery, resumeCurrent: true });
 }
 video.addEventListener('pause', () => {
+  if (!video.ended && !S.skippedEnd) episodeResolver.stopBuffering();
   if (S.canplayed && !S.remuxPending && !pendingAudioSwitch && !video.ended) S.pausedAt = Date.now();
 });
 video.addEventListener('play', () => {
   const since = S.pausedAt;
   S.pausedAt = 0;
   if (!since || !S.canplayed || S.remuxPending || pendingAudioSwitch || !Number.isFinite(video.duration)) return;
+  const pauseMs = Date.now() - since;
+  if (S.options.preResolveNext && !payload.live && S.siteKey !== '__lives__' && !isAliPreview()) {
+    episodeResolver.resumeAfterPause(pauseMs);
+  }
   const expired = S.linkDeadline < S.linkCreated + 30 * 60e3 && Date.now() >= S.linkDeadline;
-  if (Date.now() - since < 10 * 60e3 && !expired) return;
+  if (pauseMs < 10 * 60e3 && !expired) return;
   S.renewOnWait = true;
   if (prebuffer.bufferedEnd() - video.currentTime < 2 || Date.now() >= S.linkDeadline) return renewLink();
   clearTimeout(S.renewTimer);
   S.renewTimer = setTimeout(() => { S.renewOnWait = false; }, 60000);
 });
 video.addEventListener('waiting', () => {
+  episodeResolver.stopBuffering();
   if (!S.renewOnWait || video.seeking || video.paused) return;
   const generation = S.gen;
   setTimeout(() => {
@@ -1747,6 +1796,7 @@ async function bootstrap() { window.__bootDone = true;
 }
 
 const toggleStats = infoPanel(video, S, () => ({
+  nextBytes: episodeResolver.nextBytes, preloadStatus: episodeResolver.status,
   line: currentLine()?.name, buffered: prebuffer.bufferedEnd(), local: ExtAudio.on, scheduled: !!ExtAudio.nextStart, sub: S.subName,
   codec: engine.hls?.levels?.[engine.hls.currentLevel]?.videoCodec || S.videoCodec?.replace(/^V_MPEG[4H]\/ISO\//, ''),
   hls: (() => {

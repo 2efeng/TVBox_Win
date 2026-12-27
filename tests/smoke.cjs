@@ -18,6 +18,8 @@ internal.register(require('electron').protocol);
 const errors=[];
 const events = [];
 const verificationRequests = [];
+const nextEpisodeRequests = [];
+let staleNextResolves = 0;
 const quarkTransferError = '夸克转存失败（错误码 41017），请检查网盘临时目录后重试。';
 let quarkTransferRequests;
 const yueyueApi = '/spider/wexYueYue/3';
@@ -181,6 +183,8 @@ const stub=http.createServer(async(req,res)=>{
   }
   if (url.endsWith('/play')) {
     phases.resolves++;
+    const { id } = JSON.parse(Buffer.concat(body).toString());
+    if (id === 'skip2') nextEpisodeRequests.push('resolve');
     await delay(80);
     if (phases.rejectLogin && ++phases.calls === 1) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -190,11 +194,22 @@ const stub=http.createServer(async(req,res)=>{
       url: transport.ENGINE + '/spider/a/proxy/baidu/' + (phases.mkv ? 'show.mkv' : phases.movie ? 'sample.mp4' : 'sound.wav'),
       subs: phases.subtitleCase ? [] : [{ name: '本机字幕', url: '/api/demo.srt' }]
     };
+    if (id === 'skip2') out.url = transport.ENGINE + '/spider/a/proxy/quark/skip2.wav';
+    if (id === 'native1' || id === 'native2') out.url = transport.ENGINE + '/spider/push/proxy/quark/' + id + '.mp4';
+    if (id === 'stale2' && ++staleNextResolves === 1) out.url = transport.ENGINE + '/spider/a/proxy/baidu/stale.wav';
   }
   if (url === '/demo.srt') {
     return res.writeHead(200, { 'Content-Type': 'text/plain' }).end('1\n00:00:00,050 --> 00:00:03,000\n本地中文字幕\n');
   }
-  if (url === '/spider/a/proxy/baidu/show.mkv' || url === '/spider/a/proxy/baidu/sound.wav' || url === '/spider/a/proxy/baidu/sample.mp4') {
+  if (url === '/spider/a/proxy/quark/skip2.wav') nextEpisodeRequests.push(req.headers.range);
+  if (url === '/spider/a/proxy/baidu/stale.wav') return res.writeHead(410).end();
+  if (url === '/spider/push/proxy/quark/native2.mp4') {
+    phases.nativeNext.push(req.headers.range);
+    await delay(350);
+  }
+  if (url.startsWith('/spider/push/proxy/quark/native') ||
+      url === '/spider/a/proxy/baidu/show.mkv' || url === '/spider/a/proxy/baidu/sound.wav' ||
+      url === '/spider/a/proxy/quark/skip2.wav' || url === '/spider/a/proxy/baidu/sample.mp4') {
     const b = phases.movie || waveFixture();
     const m=/bytes=(\d+)-(\d*)/.exec(req.headers.range||'');
     const start=Number(m?.[1]||0),end=Math.min(b.length-1,Number(m?.[2]||b.length-1));
@@ -223,8 +238,8 @@ function windowForTest(offscreen = false) {
   return win;
 }
 const run=(win,code)=>win.webContents.executeJavaScript(code,true);
-async function until(win,code) {
-  for(let i=0;i<80;i++) { if(await run(win,code)) return;await delay(100); }
+async function until(win,code,attempts=80) {
+  for(let i=0;i<attempts;i++) { if(await run(win,code)) return;await delay(100); }
   console.error(await run(win,"document.body.innerText.slice(-400)"));
   throw Error('页面未达到预期状态 '+code);
 }
@@ -290,7 +305,7 @@ async function checkQuarkTransferFailure(base) {
   console.log('PASS Quark 41017 / preserve message / no refresh, automatic retry or line switch / manual retry');
 }
 
-async function checkSkipSegments(base, profile) {
+async function checkSkipSegments(base, profile, settingsWindow) {
   const win = windowForTest();
   const key = 'tvboxw_settings';
   const settings = profile({ op: 'get', key });
@@ -327,9 +342,29 @@ async function checkSkipSegments(base, profile) {
     await save(18, 24);
     await until(win, '!skipDialog.open && !video.seeking && ' + afterIntro);
     assert.deepEqual(storedSkips(), [{ skipIntro: 18, skipOutro: 24 }]);
+    // 距文件末尾 130 秒，实际距跳尾 106 秒。关闭开关不解析，重新开启无需重开播放器。
+    await run(settingsWindow, "document.querySelector('[data-tab=app]').click()");
+    assert(await run(settingsWindow, "swPreResolveNext.classList.contains('on')"));
+    await run(settingsWindow, 'swPreResolveNext.click()');
+    await run(win, 'video.currentTime=50');
+    await until(win, playing + ' && video.currentTime>50.6');
+    assert.deepEqual(nextEpisodeRequests, []);
+    const beforeNext = events.length;
+    await run(settingsWindow, 'swPreResolveNext.click()');
+    await until(win, playing + ' && video.currentTime>52');
+    const warmed = ['resolve', 'bytes=0-2097151', 'bytes=2097152-2880043'];
+    assert.deepEqual(nextEpisodeRequests, warmed);
+    assert(await run(win, "document.querySelector('.ep-chip.playing')?.textContent==='01' && !loadingBox.offsetWidth"));
+    assert.equal(profile({ op: 'get', key: 'tvbox_play_history' }).value.find(row => row.vodId === work.vodId).epId, 'skip1');
     // 不派发模拟 ended 事件。真实定位到离结尾还有 12 秒，等待播放器跳尾并在下一集跳片头。
     await run(win, 'video.currentTime=video.duration-12; video.play()');
     await until(win, "document.querySelector('.ep-chip.playing')?.textContent==='02' && " + playing + ' && ' + afterIntro);
+    assert.deepEqual(nextEpisodeRequests, warmed);
+    const nextPlay = events.slice(beforeNext).find(e => e.event === 'play_ok' && e.epIndex === 1);
+    assert(nextPlay?.cacheHit);
+    assert.equal(nextPlay.preparedBytes, 2880044);
+    console.log('PASS next episode / toggle / no early history / no upstream read on switch',
+      { resolveMs: nextPlay.resolveMs, mediaMs: nextPlay.mediaMs, preparedBytes: nextPlay.preparedBytes });
     const history = profile({ op: 'get', key: 'tvbox_play_history' }).value.find(row => row.vodId === work.vodId);
     const completed = history.episodes.find(row => row.epId === eps[0].id);
     assert(completed.duration > 0 && completed.currentTime === completed.duration);
@@ -341,6 +376,22 @@ async function checkSkipSegments(base, profile) {
     }
     await open({ live: true });
     assert(await run(win, 'video.currentTime<5 && !btnSkipSegments.offsetWidth'));
+    await run(win, 'video.currentTime=120');
+    await until(win, playing + ' && video.currentTime>120.6');
+    assert.equal(nextEpisodeRequests.filter(x => x === 'resolve').length, 1);
+    // 关闭自动连播仍可手动切集。第一次取到的直链挂流时已失效，只重取一次。
+    await run(settingsWindow, 'swAutoNext.click()');
+    const staleStart = events.length;
+    await open({ vodId: 'reclaimed', startSeek: 110 }, [eps[0], { name: '02', id: 'stale2' }]);
+    await until(win, playing + ' && video.currentTime>110.7');
+    assert.equal(staleNextResolves, 1);
+    await run(win, 'btnNext.click()');
+    await until(win, "document.querySelector('.ep-chip.playing')?.textContent==='02' && " + playing);
+    assert.equal(staleNextResolves, 2);
+    const attempts = events.slice(staleStart).filter(e => e.epIndex === 1 && ['play_fail', 'play_ok'].includes(e.event));
+    assert.deepEqual(attempts.map(e => [e.event, e.cacheHit]), [['play_fail', true], ['play_ok', false]]);
+    await run(settingsWindow, 'swAutoNext.click()');
+    console.log('PASS manual next episode / reclaimed URL / fresh resolve on same line');
     await open({ startSeek: 61 });
     assert(await run(win, 'video.currentTime>=60 && video.currentTime<67'));
     assert(await run(win, `(() => {
@@ -372,7 +423,7 @@ async function checkSkipSegments(base, profile) {
     assert(profile({ op: 'put', key, revision: profile({ op: 'get', key }).revision, value: settings.value }).ok);
   }
 }
-const timer=setTimeout(()=>app.exit(1),60000);
+const timer=setTimeout(()=>app.exit(1),process.env.TVBOX_TEST_NEXT ? 90000 : 60000);
 app.whenReady().then(async()=>{
   const preferred=await listen(stub);
   engineStub.listen(transport.socketPath(transport.ENGINE));
@@ -1085,7 +1136,40 @@ app.whenReady().then(async()=>{
   assert(events.some(e => e.session === recovered.session && e.event === 'play_end' && e.kind === 'close'));
   console.log('PASS login failure skips retry / same episode fallback / window close diagnostics');
   phases.rejectLogin = false;
-  await checkSkipSegments(base, profile);
+  await checkSkipSegments(base, profile, settings);
+  if (process.env.TVBOX_TEST_NEXT) {
+    const key = 'tvboxw_settings';
+    const saved = profile({ op: 'get', key });
+    const put = value => assert(profile({ op: 'put', key, revision: profile({ op: 'get', key }).revision, value }).ok);
+    const movie = windowForTest(true);
+    phases.movie = fs.readFileSync(process.env.TVBOX_TEST_NEXT);
+    phases.nativeNext = [];
+    const start = events.length;
+    const eps = [{ name: '052.mp4', id: 'native1' }, { name: '053.mp4', id: 'native2' }];
+    const args = { ...payload, mode: 'play', vodId: 'native-next', openedAt: Date.now(),
+      startSeek: 8, ep: eps[0], lines: [{ name: '夸克原画', eps }] };
+    try {
+      put({ ...saved.value, playerEngine: 'mpv', muted: true, autoNext: true, nextDelay: 0 });
+      await movie.loadURL(base + '/player.html?v=native-next#p=' + encodeURIComponent(Buffer.from(JSON.stringify(args)).toString('base64')));
+      await until(movie, "document.querySelector('.mpv-output') && !video.seeking && video.currentTime>8.2");
+      // 网关写满缓存到播放器收到确认之间仍可取消，等待播放窗口确认预读完成再跳转。
+      await run(movie, 'btnInfo.click()');
+      // 原生缓存上限为 60 秒时，需要先观察至少 5 秒，再限速预读约 4.2 MiB。
+      await until(movie, "playInfo.innerText.includes('下一集已缓存')", 200);
+      assert.equal(local('gateway/stream-cache').pushStreamCache.get('/spider/push/proxy/quark/native2.mp4')?.bytes, phases.movie.length);
+      assert.equal(phases.nativeNext.length, 2);
+      await run(movie, 'btnInfo.click();video.currentTime=video.duration-1.2');
+      await until(movie, "tbTitle.textContent.includes('053.mp4') && video.currentTime>0.25 && video.currentTime<5 && !video.paused && !document.querySelector('.episode-frame')");
+      const next = events.slice(start).find(e => e.epIndex === 1 && e.event === 'play_ok');
+      const frame = events.slice(start).find(e => e.epIndex === 1 && e.event === 'first_frame');
+      assert.equal(next?.preparedBytes, phases.movie.length);
+      assert.equal(phases.nativeNext.length, 2);
+      assert(!events.slice(start).some(e => e.event === 'mpv_error' || e.event === 'play_fail'));
+      assert(frame && await run(movie, "!!document.querySelector('.mpv-output') && !loadingBox.offsetWidth"));
+      console.log('PASS libmpv 89s MP4 / Quark automatic next / no upstream read on switch',
+        { preparedBytes: next.preparedBytes, mediaMs: next.mediaMs, frameMs: frame.frameMs });
+    } finally { movie.destroy(); phases.movie = null; put(saved.value); }
+  }
   if (process.env.TVBOX_TEST_NATIVE) {
     const settings = profile({op:'get',key:'tvboxw_settings'});
     const engine = playerEngine=>profile({op:'put',key:'tvboxw_settings',revision:profile({op:'get',key:'tvboxw_settings'}).revision,value:{...settings.value,playerEngine,muted:true}});
