@@ -1481,13 +1481,15 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 // 单击 / 双击舞台空白处或画面；固定比例后两侧留黑也属于可点击的舞台。
+function isStageClick(e) {
+  // MPV 会同步替换按钮内的 SVG。冒泡到舞台时原图标已脱离按钮，需按点击时的路径判断。
+  return !e.composedPath().some(node => node.matches?.('#ctrls, .ctx-menu, #playInfo, .center-box, #centerNote'));
+}
 stage.addEventListener('click', (e) => {
-  if (e.target.closest('#ctrls, .ctx-menu, #playInfo, .center-box, #centerNote')) return;
-  togglePlay();
+  if (isStageClick(e)) togglePlay();
 });
 stage.addEventListener('dblclick', (e) => {
-  if (e.target.closest('#ctrls, .ctx-menu, #playInfo, .center-box, #centerNote')) return;
-  toggleFullscreen();
+  if (isStageClick(e)) toggleFullscreen();
 });
 
 const { pokeUI, showOsd } = initControlBar({ stage, video, isDragging: () => dragging, cancelDrag: () => endDrag(false) });

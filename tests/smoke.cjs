@@ -901,8 +901,16 @@ app.whenReady().then(async()=>{
   assert.equal(await run(player,barAway),false);
   await run(player, "btnSpeed.click()");
   await until(player,barAway);
-  await run(player, "video.pause()");
+  await run(player, "video.click()");
+  assert(await run(player, "video.paused"), '单击画面应暂停');
   await until(player,'!'+barAway);
+  for (let i = 0; i < 2; i++) {
+    assert(await run(player, `(() => {
+      const muted = video.muted;
+      btnMute.querySelector('svg').dispatchEvent(new MouseEvent('click', {bubbles:true}));
+      return video.muted !== muted && video.paused;
+    })()`), '切换静音不应同时切换播放状态');
+  }
   await settingClick('#keepPaused');
   await until(player,barAway);
   await settingClick('[name=barMode][value=always]');
@@ -1181,9 +1189,16 @@ app.whenReady().then(async()=>{
     try {
       await movie.loadURL(base + '/player.html?v=native#p=' + encodeURIComponent(Buffer.from(JSON.stringify(args)).toString('base64')));
       await until(movie,"document.querySelector('.mpv-output') && document.querySelector('video').currentTime>0.2 && document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames>1");
-      await run(movie,"document.querySelector('video').pause();document.querySelector('video').currentTime=2.5");
+      // 原生内核同步替换按钮图标，必须从图标内部派发，直接 btnPlay.click() 覆盖不到。
+      const clickIcon = selector => run(movie, `(() => {
+        document.querySelector('#btnPlay ${selector}').dispatchEvent(new MouseEvent('click', {bubbles:true}));
+        return video.paused;
+      })()`);
+      assert.equal(await clickIcon('rect'), true, '单击暂停图标应保持暂停');
+      await run(movie,"video.currentTime=2.5");
       await until(movie,"!document.querySelector('video').seeking && document.querySelector('video').currentTime>=2.4");
-      await run(movie,"document.querySelector('#btnInfo').click();document.querySelector('video').play()");
+      await run(movie,"document.querySelector('#btnInfo').click()");
+      assert.equal(await clickIcon('path'), false, '单击播放图标应恢复播放');
       await until(movie,"document.querySelector('#playInfo').innerText.includes('libmpv') && document.querySelector('video').currentTime>2.7");
       assert(events.slice(start).some(e=>e.event==='first_frame'));
       assert(!events.slice(start).some(e=>e.event==='mpv_error'));
