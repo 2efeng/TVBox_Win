@@ -1,6 +1,6 @@
 import { $, $$, el, debounce } from '../ui.js';
 import {
-  STYLES, defaults, switchStyle, defaultAccent, AP_ACCENTS, getAppearanceState,
+  STYLES, defaults, switchStyle, supportsSpotlight, defaultAccent, AP_ACCENTS, getAppearanceState,
   applyAppearance as applyAppearanceShared, saveAndBroadcastAppearance
 } from '../appearance.js';
 
@@ -11,7 +11,7 @@ export function initAppearancePanel(spotlight) {
     applyAppearanceShared(apState);
     // 原生标题栏和固定主区是两个堆叠上下文，横排导航必须放进标题栏才可见、可点击。
     const nav = $('.sidebar');
-    const compact = apState.skin === 'ocean';
+    const compact = STYLES[apState.skin].compact;
     if (compact && nav.parentElement !== $('#titlebar')) $('#titlebar .brand').after(nav);
     if (!compact && nav.parentElement !== $('.app')) $('.app').prepend(nav);
   }
@@ -81,7 +81,7 @@ export function initAppearancePanel(spotlight) {
   /** 刷新只改 active class / 数值文本 / 色轮当前值，不重建节点 */
   function refreshAppearancePanel() {
     $$('#apStyles button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.style === apState.skin)));
-    $('#apToggles [data-k=spotlight]').hidden = apState.view === 'list' || !['cinema', 'journal'].includes(apState.skin);
+    $('#apToggles [data-k=spotlight]').hidden = !supportsSpotlight(apState);
     const preset = $('#apSwatches [data-v=""]');
     if (preset) preset.style.background = defaultAccent(apState);
     for (const [id, key] of sliders) {

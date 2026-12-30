@@ -37,17 +37,17 @@ export function initPlaylist({ S, work, currentLine, currentEp, selectEp, switch
   $('#btnLocate').addEventListener('click', locateCurrentEp);
   let showCurrentDirectory;
 
-  function renderSidePanel() {
+  function renderSidePanel({ pending = false } = {}) {
     showCurrentDirectory = null;
     const body = $('#sideBody');
     body.innerHTML = '';
     const line = currentLine();
     const vod = S.vod || {};
-    $('#sideTitle').textContent = line ? `选集 · 共 ${line.eps.length} 集` : '选集';
+    $('#sideTitle').textContent = !pending && line ? `选集 · 共 ${line.eps.length} 集` : '选集';
 
     // ---- 影片信息：海报 / 片名 / 来源 / 收藏 ----
     const siteLabel = S.siteName || S.siteKey || '';
-    const favActive = store.isFavorite(S.siteKey, S.vodId, work.sourceId);
+    const favActive = !pending && store.isFavorite(S.siteKey, S.vodId, work.sourceId);
     const poster = el('img', { loading: 'lazy', alt: vod.vod_name || '' });
     loadPoster(poster, vod.vod_pic, vod.vod_name);
     const meta = el('div', { class: 'side-meta' },
@@ -56,7 +56,7 @@ export function initPlaylist({ S, work, currentLine, currentEp, selectEp, switch
         el('div', { class: 'sm-name', title: vod.vod_name || '' }, vod.vod_name || '未知影片'),
         el('div', { class: 'sm-src' },
           el('span', { class: 'badge acc', title: '资源来源：' + siteLabel }, '来源 · ' + siteLabel),
-          el('button', {
+          !pending && el('button', {
             class: `sm-fav ${favActive ? 'active' : ''}`,
             title: favActive ? '取消收藏' : '加入收藏',
             onclick: toggleSideFav
@@ -64,6 +64,14 @@ export function initPlaylist({ S, work, currentLine, currentEp, selectEp, switch
         )
       )
     );
+    if (pending) {
+      if (vod.vod_name || vod.vod_pic) body.append(meta);
+      body.append(el('div', { class: 'ep-loading', role: 'status' },
+        el('span', {}, '正在加载剧集…'),
+        el('div', { class: 'ep-list', 'aria-hidden': 'true' },
+          Array.from({ length: 9 }, () => el('i', { class: 'skeleton' })))));
+      return;
+    }
     body.append(meta);
 
     // ---- 简介（点击展开/收起）----

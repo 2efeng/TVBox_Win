@@ -241,17 +241,18 @@ try {
 
 // ---------- WCO 标题栏明暗跟随外观主题（浅色主题下深色标题栏会割裂） ----------
 const TITLEBAR_THEMES = {
+  mistPlayer: { color: '#15171c', symbolColor: '#e7eaf0' },
   cinema: { color: '#141519', symbolColor: '#faf9f8' },
   journal: { color: '#f4f3eb', symbolColor: '#1b352c' },
   ocean: { color: '#0f1826', symbolColor: '#dceaff' },
   black: { color: '#0a0a0a', symbolColor: '#fafafa' },
   light: { color: '#fafafb', symbolColor: '#1d1d1f' }
 };
-appProtocol.handleApp(ipcMain,'app:set-titlebar-theme', (_e, mode) => {
+appProtocol.handleApp(ipcMain,'app:set-titlebar-theme', (e, mode) => {
   const t = Object.hasOwn(TITLEBAR_THEMES, mode) ? TITLEBAR_THEMES[mode] : TITLEBAR_THEMES.cinema;
-  for (const w of BrowserWindow.getAllWindows()) {
-    try { w.setTitleBarOverlay({ ...t, height: overlayTheme.height }); } catch (err) {}
-  }
+  // 外观由各窗口独立应用，播放器的深色系统按钮不能覆盖首页和设置页。
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (win && !win.isDestroyed()) win.setTitleBarOverlay({ ...t, height: overlayTheme.height });
 });
 
 // ---------- 崩溃兜底：渲染进程崩溃自动重载（限 3 次防死循环），未捕获异常落盘不闪退 ----------
@@ -282,7 +283,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 // ---------- 窗口创建 ----------
-const overlayTheme = { ...TITLEBAR_THEMES.cinema, height: 38 };
+const overlayTheme = { ...TITLEBAR_THEMES.light, height: 38 };
 
 // ---------- 窗口状态记忆：尺寸/位置/最大化持久化，多显示器拔插后校验可见性 ----------
 const { screen } = require('electron');
@@ -361,10 +362,11 @@ function showMainWindow(reason) {
 
 // 三个窗口统一使用相同的预加载、标题栏、导航处理和位置记忆。
 function createWindow(kind, title, url, bounds) {
+  const bar = kind === 'player' ? { ...overlayTheme, ...TITLEBAR_THEMES.mistPlayer } : overlayTheme;
   const win = new BrowserWindow(applySavedBounds({
     ...bounds, title,
     show: false,
-    backgroundColor: '#101115',
+    backgroundColor: bar.color,
     autoHideMenuBar: true,
     icon: path.join(__dirname, '..', 'renderer', 'assets', 'icon-512.png'),
     webPreferences: {
@@ -374,7 +376,7 @@ function createWindow(kind, title, url, bounds) {
       spellcheck: false
     },
     titleBarStyle: 'hidden',
-    titleBarOverlay: overlayTheme
+    titleBarOverlay: bar
   }, kind));
   win.__kind = kind;
   handleInstallerClose(win, () => {

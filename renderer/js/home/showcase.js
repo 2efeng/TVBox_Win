@@ -34,8 +34,21 @@ export function createShowcase(host, actions) {
     const findOnly = !!searchTitle(item);
     const main = el('button', { class: 'focus-cover', title: (findOnly ? '搜索 ' : '播放 ') + name, 'data-feature': 'main', onclick: () => actions.play(item, site, source) }, poster);
     const deck = el('div', { class: 'focus-deck' }, main);
-    const cinema = document.body.dataset.skin === 'cinema';
-    if (cinema) {
+    const skin = document.body.dataset.skin;
+    if (skin === 'mist') {
+      // 优先保留整张海报。只有足够宽的横图才铺满推荐位。
+      deck.classList.add('framed');
+      poster.addEventListener('load', () => {
+        if (!host.contains(poster) || poster.dataset.fallbackApplied) return;
+        if (poster.naturalWidth >= 480 && poster.naturalWidth > poster.naturalHeight) {
+          deck.classList.remove('framed');
+          return;
+        }
+        const blur = poster.cloneNode();
+        blur.className = 'focus-backdrop';
+        deck.prepend(blur);
+      }, { once: true });
+    } else if (skin === 'cinema') {
       const backdrop = cover(item.vod_pic);
       backdrop.className = 'focus-backdrop';
       host.append(backdrop);
@@ -57,7 +70,7 @@ export function createShowcase(host, actions) {
           icon(findOnly ? I.search : I.play), findOnly ? '全网搜索' : '立即播放'),
         !findOnly && el('button', { class: 'btn find-more', 'data-feature': 'search', onclick: () => actions.find(name) }, icon(I.search), '搜同名')));
     host.append(info, deck);
-    if (n > 1 && cinema) {
+    if (n > 1 && skin !== 'journal') {
       const pages = el('div', { class: 'focus-pages' });
       for (let i = 0; i < n; i++) pages.append(el('button', {
         class: 'page-tick', title: items[i].vod_name, 'data-feature': 'page' + i,
@@ -67,7 +80,7 @@ export function createShowcase(host, actions) {
         class: 'focus-arrow', title: d < 0 ? '上一部' : '下一部', 'data-feature': 'step' + d, onclick: () => move(index + d)
       }, icon(arrow)));
       host.append(pages);
-    } else if (!cinema && n > 1) {
+    } else if (n > 1) {
       const list = el('div', { class: 'focus-index' });
       items.forEach((x, i) => list.append(el('button', {
         'data-feature': 'title' + i, 'aria-pressed': String(i === index), onclick: () => move(i)

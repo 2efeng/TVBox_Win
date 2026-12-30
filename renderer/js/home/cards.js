@@ -75,7 +75,11 @@ export function initCards({ openPlayerForVod, performSearch }) {
     loadPoster(img, opts.posters || posterSource(item, opts.site), name);
     poster.append(img, el('span', { class: 'poster-missing', 'aria-hidden': 'true', html: I.filmFrame },
       el('span', {}, name)));
-    if (remarks) poster.append(el('span', { class: 'remarks' }, remarks));
+    if (remarks) {
+      // 雾白列表把集数、评分放在行尾，不遮挡缩小后的封面。
+      card.dataset.remarks = remarks;
+      poster.append(el('span', { class: 'remarks' }, remarks));
+    }
     if (opts.siteLabel) poster.append(el('span', { class: 'site-tag' }, opts.siteLabel));
     if (opts.isFav) poster.append(el('span', { class: 'fav-tag' }, '★'));
     card.append(poster);

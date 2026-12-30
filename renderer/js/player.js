@@ -161,6 +161,7 @@ function showLoad(show, text) {
 }
 function fatal(msg, login = null) {
   showLoad(false);
+  $('#sideBody .ep-loading')?.replaceWith(el('div', { class: 'cm-note' }, '未能加载剧集'));
   $('#startOverlay').classList.add('hidden');
   $('#endedOverlay').classList.add('hidden');
   $('#fatalBox').classList.toggle('login-required', !!login);
@@ -251,7 +252,7 @@ function showCenterNote(text, ms = 2800) {
 
 function updateTitle() {
   const ep = S.lines[S.lineIndex] && S.lines[S.lineIndex].eps[S.epIndex];
-  const name = (S.vod && S.vod.vod_name) || '播放器';
+  const name = S.vod.vod_name || payload.vodName || '播放器';
   $('#tbTitle').textContent = ep ? `${name} · ${ep.name}` : name;
   document.title = ep ? `${name} · ${ep.name}` : name;
 }
@@ -1680,6 +1681,8 @@ $('#btnSkipSeek').addEventListener('click', e => {
 
 async function bootstrap() { window.__bootDone = true;
   initAppearanceSync();
+  updateTitle();
+  if (payload.mode === 'detail') renderSidePanel({ pending: true });
   if (payload.initUrl) safeFetchJson(payload.initUrl, {}, 15000).catch(() => {});
   applyRate();
   setVolume(store.getSettings().muted ? 0 : lastVolume, false);
@@ -1689,7 +1692,7 @@ async function bootstrap() { window.__bootDone = true;
   if (payload.mode === 'detail') {
     const detailStarted = performance.now();
     warmPanLogin(payload);
-    setLoadText('正在获取选集…');
+    setLoadText('正在准备播放…');
     let data = null;
     try {
       // CMS 的两个首播请求分别给网关预留 2 秒通信时间。临时网络故障只重试一次。

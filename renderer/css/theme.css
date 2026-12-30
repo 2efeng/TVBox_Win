@@ -1,4 +1,4 @@
-/* TVBox Win 三窗口共用的基础样式。首次绘制采用暮色影院配色。 */
+/* TVBox Win 三窗口共用的基础样式。深色基准采用暮色影院配色。 */
 :root {
   --bg-0: #101115;
   --bg-1: #141519;
@@ -10,8 +10,8 @@
   --text-1: #f7f6f4;
   --text-2: #b9bcc6;
   --text-3: #9499a6;
-  --accent: #ff8158;
-  --on-accent: #131415;
+  --accent: #315fdb;
+  --on-accent: #fff;
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
   --link: #6cb2ff;            /* 语义链接蓝，独立于身份强调色 */
 

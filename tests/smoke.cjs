@@ -504,7 +504,11 @@ app.whenReady().then(async()=>{
   // 升级场景下遗留的开关不能再启动旧服务。
   profile({ op: 'put', key: 'tvboxw_settings', revision: 0, value: { danmuDefaultOn: true, playerEngine:'browser', muted:true } });
   const appearance='tvboxw_appearance';
-  profile({op:'put',key:appearance,revision:0,value:{
+  await main.loadURL(base+'/');
+  await until(main, "document.body.dataset.skin==='mist' && document.body.classList.contains('ap-bg-light') && document.querySelector('.welcome')");
+  // 首页离开时写入外观，待 pagehide 完成后再模拟旧版存档。
+  await main.loadURL(base+'/assets/icon-192.png');
+  profile({op:'put',key:appearance,revision:profile({op:'get',key:appearance}).revision,value:{
     skin:'classic',cardW:234,view:'list',presets:{classic:{gap:12},ocean:{gap:15}}
   }});
   await main.loadURL(base+'/');
@@ -1012,9 +1016,9 @@ app.whenReady().then(async()=>{
   await run(main,"document.querySelector('.focus-arrow:last-child').click()");
   assert.equal(await run(main,"document.querySelector('#spotlight h1').textContent"),'Other');
   await run(main,"document.querySelector('#btnAppearance').click();document.querySelector('#apGap').value=22;document.querySelector('#apGap').dispatchEvent(new Event('input'));document.querySelector('#btnApDone').click()");
-  assert.deepEqual(await run(main,"[...document.querySelectorAll('#apStyles button')].map(b=>b.dataset.style)"),['cinema','journal','ocean']);
+  assert.deepEqual(await run(main,"[...document.querySelectorAll('#apStyles button')].map(b=>b.dataset.style)"),['mist','cinema','journal','ocean']);
   assert.equal(await run(main,"document.querySelector('#apStyles [aria-pressed=true]').dataset.style"),'cinema');
-  for(const skin of ['journal','ocean','cinema']) {
+  for(const skin of ['journal','ocean','mist','cinema']) {
     await choose(skin);
     await until(settings,"document.body.dataset.skin==='"+skin+"'");
     await until(player,"document.body.dataset.skin==='"+skin+"'");
@@ -1025,11 +1029,31 @@ app.whenReady().then(async()=>{
         document.querySelector('#spotlight').offsetHeight>0, getComputedStyle(document.documentElement).getPropertyValue('--card-gap')];
     })()`);
     assert.equal(view[1],true,'navigation unreachable in '+skin);
-    assert.equal(view[2],['cinema','journal'].includes(skin));
+    assert.equal(view[2],['mist','cinema','journal'].includes(skin));
     assert.equal(view[0],true,'toolbar overflow in '+skin);
     if(skin==='cinema') assert.equal(view[3],'22px');
     if(skin==='journal') assert.equal(view[3],'20px');
     if(skin==='ocean') assert.equal(view[3],'15px');
+    if(skin==='mist') {
+      assert.equal(view[3],'16px');
+      await until(main,"document.querySelector('.focus-deck.framed')");
+      assert(await run(player,"getComputedStyle(ptb).backgroundColor==='rgb(21, 23, 28)' && getComputedStyle(sidePanel).backgroundColor===getComputedStyle(ptb).backgroundColor"));
+      assert(await run(settings,"document.body.classList.contains('ap-bg-light')"));
+      await run(main,"btnAppearance.click();document.querySelector('#apBg [data-v=light]').click();btnApDone.click()");
+      await until(player,"document.body.classList.contains('ap-bg-light')");
+      assert(await run(main,`(() => {
+        const arrow=document.querySelector('.focus-arrow:last-child'), r=arrow.getBoundingClientRect();
+        return arrow.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      })()`));
+      await run(main,"document.querySelector('.focus-arrow:last-child').click()");
+      assert.equal(await run(main,"document.querySelector('#spotlight h1').textContent"),'Demo');
+      await run(main,"btnAppearance.click();document.querySelector('#apBg [data-v=black]').click();btnApDone.click()");
+      await until(settings,"document.body.classList.contains('ap-bg-black')");
+      await until(player,"document.body.classList.contains('ap-bg-black')");
+      assert.equal(await run(main,"document.body.classList.contains('ap-bg-light')"), false);
+      await run(main,"btnAppearance.click();btnApReset.click();btnApDone.click()");
+      await until(player,"!document.body.matches('.ap-bg-light,.ap-bg-black')");
+    }
   }
   await run(main,"document.querySelector('#btnAppearance').click();document.querySelector('#apView [data-v=list]').click();document.querySelector('#btnApDone').click()");
   assert.equal(await run(main,"document.querySelector('#spotlight').offsetHeight"),0);
@@ -1037,7 +1061,7 @@ app.whenReady().then(async()=>{
   await main.loadURL(base+'/?restored=1');
   await until(main,"document.body.dataset.skin==='journal' && document.querySelector('.focus-index button')");
   assert.equal(await run(main,"document.body.classList.contains('ap-bg-light')"),true);
-  console.log('PASS cinema migration / three styles / small window nav / cover selection / live sync / isolated preferences / persistence');
+  console.log('PASS mist default / cinema migration / four styles / small window nav / cover selection / live sync / isolated preferences / persistence');
   // 播放器用独立的临时存储模拟旧版记忆、片源错配、手动机翻和连续换集。
   phases.subtitleCase = true;
   const { subtitleKey } = await import('../renderer/js/player/playback-state.js');
