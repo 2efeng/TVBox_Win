@@ -15,6 +15,7 @@ import { initLibrary } from './home/library.js';
 import { initSearch, invalidateBuiltinSites } from './home/search.js';
 import { findVerifiedSite } from './home/verified-site.js';
 import { firstPage, temporaryFailure } from './home/site-request.js';
+import { discoverFilters, nativeGroups } from './home/cms-filters.js';
 import { readHomeCache, writeHomeCache, clearHomeCache, restorePosters } from './home/home-cache.js';
 import { showLiveHealth } from './home/live-health.js';
 import { launchPlayerWindow, resumeInfo } from './player-context.js';
@@ -195,7 +196,9 @@ function updateSourcePill() {
 }
 
 // 切源、选站、手动进分类或刷新时，废弃上一轮首页和分页请求。
-function beginSiteLoad() {
+let filterProbe;
+function beginSiteLoad(append = false) {
+  if (!append) filterProbe?.abort();
   state.siteRequest?.abort();
   state.siteRequest = new AbortController();
   return ++state.siteLoadGen;
@@ -597,7 +600,9 @@ document.addEventListener('mousedown', (e) => {
 function setHomeNavigation(home) {
   const first = !home.list.length && home.class[0];
   state.classes = home.class;
-  state.filters = home.filters || {};
+  state.filters = Array.isArray(home.filters)
+    ? Object.fromEntries(home.class.map(c => [c.type_id, home.filters]))
+    : home.filters || {};
   state.homeHasContent = !!home.list.length;
   state.tid = first ? first.type_id : '';
   state.tidName = first ? first.type_name || first.type_id : '';
@@ -615,6 +620,7 @@ function displayHome({ home, category }, cached = false) {
   setHomeNavigation(home);
   if (category) {
     renderCategoryPage(category, false);
+    if (!cached) checkCmsFilters(category);
     if (cached) state.pagecount = 1;
     $('#infiniteSentinel').classList.toggle('hidden', state.page >= state.pagecount);
     if (!cached) scheduleMoreCheck();
@@ -754,6 +760,8 @@ function renderCategoryBar() {
   }
 }
 
+const collapsedFilters = new WeakSet();
+
 function renderFilterPanel() {
   const panel = $('#filterPanel');
   const groups = state.tid && state.filters[state.tid];
@@ -794,10 +802,12 @@ function renderFilterPanel() {
       };
       more.onclick = event => {
         const open = extra[0].hidden;
+        if (open) collapsedFilters.delete(group);
+        else collapsedFilters.add(group);
         expand(open);
         if (open && !event.detail) extra[0].focus();
       };
-      expand(false);
+      expand(!collapsedFilters.has(group));
       row.append(more);
     }
     panel.append(row);
@@ -806,14 +816,46 @@ function renderFilterPanel() {
   panel.classList.toggle('hidden', !panel.childElementCount);
 }
 
+const inferredGroups = new WeakSet();
+const filterCache = new WeakMap();
+
+function checkCmsFilters(data) {
+  const { site, tid, extend } = state;
+  if (!['cms', 'appys'].includes(site?._engine) || !tid || data._gatewayStale ||
+      !data.list.length || Object.keys(extend).length || nativeGroups(state.filters, tid).length) return;
+  const source = state.config.sourceUrl;
+  const cache = filterCache.get(site) || new Map();
+  filterCache.set(site, cache);
+  const apply = ({ native, groups, failed }) => {
+    if (site !== state.site || tid !== state.tid || nativeGroups(state.filters, tid).length) return;
+    const rows = native || groups;
+    if (!failed) cache.set(tid, { native, groups });
+    if (!rows.length) return;
+    if (!native) inferredGroups.add(rows);
+    state.filters = { ...state.filters, [tid]: rows };
+    renderFilterPanel();
+  };
+  if (cache.has(tid)) return apply(cache.get(tid));
+  filterProbe = new AbortController();
+  const { signal } = filterProbe;
+  discoverFilters(data.list, tid, body => spiderCall(site, 'category', body, source, 6500, signal))
+    .then(result => { if (!signal.aborted) apply(result); });
+}
+
 function renderCategoryPage(data, append) {
   const tid = state.tid;
   // 部分站点只在分类第一页下发筛选。按组更新，保留首页及上次请求提供的其他条件。
-  const incoming = Array.isArray(data.filters) ? data.filters : data.filters?.[tid];
-  if (Array.isArray(incoming) && incoming.length) {
+  const incoming = nativeGroups(data.filters, tid);
+  if (incoming.length) {
     const previous = state.filters[tid];
     const merged = new Map();
-    const keep = !data.replaceFilters && Array.isArray(previous) ? previous : [];
+    const keep = !data.replaceFilters && !inferredGroups.has(previous) && Array.isArray(previous) ? previous : [];
+    if (inferredGroups.has(previous)) {
+      filterCache.get(state.site)?.delete(tid);
+      for (const key of Object.keys(state.extend)) {
+        if (!incoming.some(g => g.key === key)) delete state.extend[key];
+      }
+    }
     for (const group of [...keep, ...incoming]) {
       if (group?.key && Array.isArray(group.value) && group.value.length) merged.set(group.key, group);
     }
@@ -869,7 +911,7 @@ function renderCategoryPage(data, append) {
 
 async function loadCategory(tid, tidName, extend, append = false) {
   if (!append) spotlight.clear();
-  const gen = beginSiteLoad();
+  const gen = beginSiteLoad(append);
   if (!state.site) return;
   const started = performance.now();
   let loadedOk = false;
@@ -895,6 +937,7 @@ async function loadCategory(tid, tidName, extend, append = false) {
     if (gen !== state.siteLoadGen) return;
     if (data._gatewayStale) throw Error('站点暂时不可用，请稍后重试');
     renderCategoryPage(data, append);
+    if (!append) checkCmsFilters(data);
     if (!append) recordSiteHealth(state.site, state.config.sourceUrl, data.list.length ? true : null,
       performance.now() - started, data.list.length ? 'ready' : 'empty');
     loadedOk = true;

@@ -803,8 +803,12 @@ app.whenReady().then(async()=>{
   const yearRow = "filterPanel.querySelector('[data-key=year]')";
   const japan = "filterPanel.querySelector('[data-key=country] .fval:last-child')";
   assert(await run(main, "!filterPanel.classList.contains('hidden') && filterPanel.children.length===2"));
+  assert(await run(main, yearRow + ".querySelector('.fval:last-child').offsetWidth>0"));
+  assert(await run(main, yearRow + ".querySelector('.fmore').getAttribute('aria-expanded')==='true'"));
+  await run(main, yearRow + ".querySelector('.fmore').click()");
   assert(await run(main, yearRow + ".querySelector('.fval:last-child').hidden"));
   await run(main, yearRow + ".querySelector('.fmore').click()");
+  assert(await run(main, yearRow + ".querySelector('.fval:last-child').offsetWidth>0"));
   await run(main, yearRow + ".querySelector('.fval:last-child').click()");
   await until(main, "homeGridHost.querySelector('.vname')?.textContent==='影片12015'");
   assert(await run(main, yearRow + ".querySelector('.fval:last-child').offsetWidth>0"));
