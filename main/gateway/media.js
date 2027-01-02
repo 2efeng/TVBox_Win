@@ -31,7 +31,7 @@ function startPcm(res, target, searchParams) {
     const inner = streamURL(target, searchParams.get('headers'), true);
     const args = [
       '-hide_banner', '-loglevel', 'error',
-      '-copyts', '-i', 'pipe:0',
+      '-copyts', '-protocol_whitelist', 'pipe', '-i', 'pipe:0',
       ...(ss > 0 ? ['-ss', String(ss)] : []),
       '-map', '0:a:' + track, '-ac', '2', '-ar', '48000',
       '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1'

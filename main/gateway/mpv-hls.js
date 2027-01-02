@@ -20,7 +20,9 @@ function rewrite(text, address) {
     const value = line.trim();
     if (!value) return '';
     if (!value.startsWith('#')) return address(value);
-    return line.replace(/\bURI="([^"]+)"/g, (_, uri) => 'URI="' + address(uri) + '"');
+    const rewritten=line.replace(/\bURI="([^"]+)"/g, (_, uri) => 'URI="' + address(uri) + '"');
+    if (/\bURI\s*=\s*["']?https?:\/\//i.test(line)) throw Error('Unregistered HLS reference');
+    return rewritten;
   }).join('\n'));
 }
 

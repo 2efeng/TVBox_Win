@@ -9,6 +9,8 @@ const project=process.env.TVBOX_TEST_ARCHIVE || path.join(__dirname,'..');
 const local=name=>require(path.join(project,'main',name));
 const internal=local('protocol');
 internal.register(protocol);
+const browserNetwork=local('browser-network');
+assert.equal(browserNetwork.configure(app), 'smart');
 app.setPath('userData',root);
 app.disableHardwareAcceleration();
 app.on('window-all-closed',()=>{});
@@ -88,13 +90,30 @@ async function testSourceImport(profile) {
     try { assert(internal.applicationFrame(e)); e.returnValue = profile(req); }
     catch (err) { e.returnValue = {error:err.message}; }
   });
-  for (const name of ['info','cache','set-titlebar-theme','update-state']) {
+  let savedMode='smart';
+  internal.handleApp(ipcMain,'app:info',()=>({networkMode:savedMode,activeNetworkMode:'smart'}));
+  internal.handleApp(ipcMain,'app:set-flag',(_e,{key,value})=>{
+    assert.equal(key,'networkMode');
+    savedMode=value;
+    return true;
+  });
+  for (const name of ['cache','set-titlebar-theme','update-state']) {
     internal.handleApp(ipcMain, 'app:' + name, () => ({}));
   }
   local('source-import').initSourceImport({ipcMain, choose:async () => ({canceled:false,filePaths:[sample,manifest]})});
   const settings = new BrowserWindow({show:false,webPreferences:{sandbox:true,preload:path.join(project,'main','preload.js')}});
   const run = code => settings.webContents.executeJavaScript(code, true);
   await settings.loadURL(internal.ORIGIN + '/settings#tab=app');
+  await run(`(async()=>{
+    const input=document.querySelector('#selNetworkMode');
+    for (let i=0; i<100 && input.disabled; i++) await new Promise(resolve=>setTimeout(resolve,20));
+    if (input.value!=='smart' || input.disabled) throw Error('网络设置初始化失败');
+    input.value='direct';
+    await input.onchange();
+  })()`);
+  assert.equal(savedMode,'direct');
+  assert.match(await run("document.querySelector('#networkModeStatus').textContent"),/退出/);
+  assert.equal(require(path.join(project,'lib/network-paths')).network.mode,'smart');
   const checkboxes = "document.querySelectorAll('dialog[open] .source-import-list input[type=checkbox]')";
   async function preview(count) {
     await run("document.querySelector('#btnImportLocalSources').click()");
@@ -175,9 +194,16 @@ async function run(){
   old.destroy();
   ses.protocol.unhandle('http');
   await local('legacy-storage').migrate({session:ses,BrowserWindow,root});
+  browserNetwork.install(ses);
   bridge.start();
   const win=new BrowserWindow({show:false,webPreferences:{sandbox:true}});
   await win.loadURL('tvbox://app/assets/icon-192.png');
+  assert.equal(await win.webContents.executeJavaScript(`new Promise(done=>{
+    const img=new Image();
+    img.onload=()=>done(img.naturalWidth);
+    img.onerror=()=>done(0);
+    img.src='http://tvbox-gateway.invalid/assets/icon-192.png';
+  })`),192);
   assert.equal(await win.webContents.executeJavaScript("localStorage.getItem('tvboxw_src_cache')"),'fixture');
   for(let i=0;i<120;i++){
     const ok=await win.webContents.executeJavaScript("fetch('/health').then(r=>r.json()).then(x=>x.ok).catch(()=>false)");

@@ -104,10 +104,36 @@ const switches = {
   swPausePrebuffer: 'pausePrebuffer'
 };
 const readFlags = () => store.readJSON('tvboxw_appflags', {});
+function initNetworkMode(info) {
+  const input = $('#selNetworkMode');
+  if (!input || !info.networkMode) return;
+  let saved = info.networkMode;
+  function show() {
+    input.value = saved;
+    $('#networkModeHint').textContent = {
+      direct: '仅使用物理网卡及其 DNS。网站可见本地宽带的公网 IP。直连失败时停止请求，不切换到 TUN 或代理。',
+      smart: '优先使用物理网卡及其 DNS。物理网卡均无法连接目标时，自动尝试虚拟网卡和系统网络（可能经过 TUN）。直连时网站可见宽带公网 IP。',
+      system: '使用系统默认网络，流量可能经过 TUN。'
+    }[saved];
+    $('#networkModeStatus').textContent = info.activeNetworkMode===saved ? '' :
+      '已保存。请从托盘退出 TVBox Win 后重新打开，新模式才会生效。';
+    input.disabled = false;
+  }
+  input.onchange = async () => {
+    input.disabled = true;
+    try {
+      if (!await window.tvboxNative.setFlag('networkMode',input.value)) throw Error();
+      saved = input.value;
+    } catch { toast('网络模式保存失败','err'); }
+    show();
+  };
+  show();
+}
 function initAppSwitches() {
   (async () => {
     if (window.tvboxNative) {
       const info = await window.tvboxNative.getAppInfo();
+      initNetworkMode(info);
       $('#swAutostart').classList.toggle('on', !!info.loginItemEnabled);
     }
   })();

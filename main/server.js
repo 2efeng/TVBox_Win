@@ -60,6 +60,14 @@ function forwardToBackend(req, res, targetPath) {
       'access-control-allow-methods': 'GET, POST, OPTIONS, PUT, DELETE',
       'access-control-allow-headers': '*'
     };
+    if (destPath==='/health') {
+      const {network} = require('../lib/network-paths');
+      if (network.mode==='direct') {
+        network.refresh();
+        resHeaders['x-tvbox-direct'] = !network.routes.length ? 'offline' :
+          network.routes.some(r=>r.servers.length) ? 'ready' : 'no-dns';
+      }
+    }
     res.writeHead(proxyRes.statusCode, resHeaders);
     proxyRes.pipe(res);
   });

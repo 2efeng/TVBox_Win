@@ -127,6 +127,10 @@ function migrateLegacyData(newRoot) {
   } catch (e) { logLine('[Migrate] failed: ' + e.message, 'warn'); }
 }
 
+// 网络策略在 Chromium 初始化前确定，设置更改于下一次启动生效。
+const browserNetwork = require('./browser-network');
+const activeNetworkMode = browserNetwork.configure(app, readFlags().networkMode);
+
 // ---------- 文件日志（打包后无控制台，日志落盘便于诊断） ----------
 function logLine(msg, level = 'info', root = null) {
   if (!logReady && !root) {
@@ -562,6 +566,8 @@ appProtocol.handleApp(ipcMain,'app:info', () => ({
   isPackaged: app.isPackaged,
   baseUrl: BASE_URL(),
   dataDir: dataRoot(),
+  networkMode: require('../lib/network-paths').networkMode(readFlags().networkMode),
+  activeNetworkMode,
   loginItemEnabled: app.getLoginItemSettings().openAtLogin
 }));
 
@@ -622,7 +628,10 @@ appProtocol.handleApp(ipcMain,'app:set-login-item', (_e, enable) => {
   } catch (err) { return false; }
 });
 
-appProtocol.handleApp(ipcMain,'app:set-flag', (_e, { key, value }) => writeFlags({ [key]: value }));
+appProtocol.handleApp(ipcMain,'app:set-flag', (_e, { key, value }) => {
+  if (key==='networkMode' && !['smart','system','direct'].includes(value)) return false;
+  return writeFlags({ [key]: value });
+});
 appProtocol.handleApp(ipcMain,'app:open-settings', (_e, anchor) => { createSettingsWindow(anchor); });
 appProtocol.handleApp(ipcMain,'app:quit', () => { quitting = true; app.quit(); });
 
@@ -708,6 +717,7 @@ app.whenReady().then(async () => {
     await require('./legacy-storage').migrate({session:session.defaultSession,BrowserWindow,root,
       port:Number.isInteger(legacyPort) && legacyPort>0 && legacyPort<=65535 ? legacyPort : 8990});
   } catch (e) { logLine('[Migrate] 旧版页面存储迁移失败 ' + e.message, 'warn'); }
+  browserNetwork.install(session.defaultSession);
   backendBridge.start();
 
   mainWindow = createMainWindow();

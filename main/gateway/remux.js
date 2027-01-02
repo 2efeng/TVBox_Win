@@ -21,7 +21,7 @@ async function remuxMkv(res, target, params, component) {
   const input = streamURL(target, params.get('headers'), true);
   const args = [
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-copyts',
-    '-f', 'matroska', '-probesize', '4194304', '-analyzeduration', '2000000', '-i', 'pipe:0',
+    '-f', 'matroska', '-probesize', '4194304', '-analyzeduration', '2000000', '-protocol_whitelist', 'pipe', '-i', 'pipe:0',
     '-map', '0:v:0', '-map', '0:a:' + track, '-map_metadata', '-1', '-map_chapters', '-1',
     '-c:v', 'copy', ...(params.get('codec') === 'hevc' ? ['-tag:v', 'hvc1'] : []),
     '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '160k',

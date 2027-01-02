@@ -149,6 +149,18 @@
         <div class="setting-row">源与接口缓存<span class="grow"></span><span class="muted" id="cacheSize"></span><button class="btn sm" id="btnCacheSize">刷新</button><button class="btn sm" id="clearCache">清除缓存</button></div>
       </div>
       <div class="card">
+        <div class="card-head"><h2>网络</h2></div>
+        <label class="setting-row">网络模式<span class="grow"></span>
+          <select class="input" id="selNetworkMode" disabled>
+            <option value="smart">物理网卡优先（默认）</option>
+            <option value="direct">仅物理网卡直连</option>
+            <option value="system">跟随系统</option>
+          </select>
+        </label>
+        <div class="muted tip" id="networkModeHint"></div>
+        <div class="muted tip" id="networkModeStatus" role="status"></div>
+      </div>
+      <div class="card">
         <div class="card-head"><h2>窗口与启动</h2></div>
         <div class="setting-row"><span>开机自动启动</span><div class="grow"></div><div class="switch" id="swAutostart"></div></div>
         <div class="setting-row"><span>关闭窗口时最小化到托盘<em class="muted" style="font-style:normal;font-size:12px">（默认开启，右键托盘图标可退出）</em></span><div class="grow"></div><div class="switch" id="swCloseTray"></div></div>

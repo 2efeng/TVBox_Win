@@ -11,7 +11,17 @@ const { setTimeout: delay } = require('node:timers/promises');
 const engine = require('../lib/ext-source-engine');
 const liveHealth = require('../lib/sources/live-health');
 const parseService = require('../lib/sources/parse');
-const { getLives, livesEngineCall } = require('../lib/sources/lives');
+const { getLives, livesEngineCall, collectLiveGroups } = require('../lib/sources/lives');
+test('无独立地址的直播订阅读取内嵌分组与频道，合并重复线路并保留请求头',async()=>{
+  const item={name:'示例频道',urls:['https://example.test/one.m3u8']};
+  const {groups,liveWarnings}=await collectLiveGroups([{name:'测试',ua:'Test',groups:[
+    {name:'新闻',channel:[item]}],channels:[item,{name:'第二频道',url:'https://example.test/two'}]}]);
+  assert.equal(liveWarnings.length,0);
+  assert.equal(groups.flatMap(g=>g.channels).length,2);
+  const [line]=groups.find(g=>g.name==='新闻').channels[0].lines;
+  assert.equal(line.headers['User-Agent'],'Test');
+  assert.equal(line.url,item.urls[0]);
+});
 const { killStateWorkers } = require('../lib/sources/drpy');
 const { decodeText, normalizeHeaderRules, matchHeaderRules } = require('../lib/sources/http');
 const { profile } = require('../main/profile');

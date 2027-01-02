@@ -199,7 +199,8 @@ function handleStreamProxy(req, res, targetUrl, customHeadersStr, redirectDepth 
         if (trimmed.startsWith('#')) {
           if (trimmed.startsWith('#EXT-X-STREAM-INF:')) variant = true;
           const nested = /^#EXT-X-(MEDIA|I-FRAME-STREAM-INF|RENDITION-REPORT):/.test(trimmed);
-          return line.replace(/URI=["']([^"']+)["']/g, (_, uri) => 'URI="' + proxied(uri,nested) + '"');
+          return line.replace(/\bURI\s*=\s*(?:"([^"]*)"|'([^']*)'|([^,\s]+))/gi,
+            (_, double, single, bare) => 'URI="' + proxied(double ?? single ?? bare,nested) + '"');
         }
         const next = proxied(trimmed,variant);
         variant = false;

@@ -7,6 +7,7 @@ const { decodeBody } = require('../../lib/response-body');
 
 // libmpv 自行请求公开清单。虚拟地址环境和近期必须换路的站点直接交给网关。
 function needsGateway(hostname) {
+  if (network.mode==='direct' || network.mode==='smart') return true;
   if (typeof hostname !== 'string' || !external(hostname)) return false;
   const [first] = network.plan(hostname);
   return network.fake || first.kind !== 'system';
@@ -44,7 +45,10 @@ async function requestStream(target, options, { group, kind, tag, preload }, pat
   const host = target.hostname;
   const internal = transport.socketPath(target);
   if (!internal && external(host)) await paths.checkProxy();
-  const plan = paths.plan(internal ? '' : host, group);
+  // Smart connections select a NIC before the request is written. This also
+  // covers preloads and range reads without retrying HTTP failures on TUN.
+  const adaptive = paths.mode==='smart' && !internal;
+  const plan = adaptive ? [{kind:'smart'}] : paths.plan(internal ? '' : host, group);
   // 推测请求不与当前播放争用重试，也不改变站点的前台选路记录。
   const routes = preload ? plan.slice(0, 1) : plan;
   for (const [i,route] of routes.entries()) {
@@ -53,11 +57,11 @@ async function requestStream(target, options, { group, kind, tag, preload }, pat
     const timeout = last ? options.timeout : Math.min(4500,options.timeout,Math.floor(40000/routes.length));
     let response;
     try {
-      const connection = { ...options, ...paths.options(route,target.protocol==='https:'), timeout };
+      const connection = { ...options, ...(!adaptive && paths.options(route,target.protocol==='https:')), timeout };
       response = await open(target, connection, timeout);
       const status = response.statusCode;
       streamDebug(tag+' path='+route.kind+' attempt='+(i+1)+'/'+routes.length+' status='+status);
-      if (!preload && retryStatus(status) && !internal) {
+      if (!adaptive && !preload && retryStatus(status) && !internal) {
         paths.reject(host,route,group);
         if (!last) { response.destroy(); continue; }
       }
@@ -74,10 +78,10 @@ async function requestStream(target, options, { group, kind, tag, preload }, pat
         if (!response.readableLength) throw Error('Empty stream');
         response.setTimeout(options.timeout);
         response.once('error', () => {
-          if (!preload && !internal && !options.signal.aborted) paths.reject(host,route,group,true);
+          if (!adaptive && !preload && !internal && !options.signal.aborted) paths.reject(host,route,group,true);
         });
       }
-      if (!preload && !internal) paths.accept(host,route,group);
+      if (!adaptive && !preload && !internal) paths.accept(host,route,group);
       // 只在原地址、同一网络路径单次请求，不复用换路逻辑或跟随额外重定向。
       const readRange = kind === 'asset' && !internal && !options.headers?.range
         ? (start, end, etag, signal) => open(target, {
@@ -88,7 +92,7 @@ async function requestStream(target, options, { group, kind, tag, preload }, pat
     } catch (error) {
       response?.destroy();
       if (options.signal.aborted) throw error;
-      if (!preload && !internal) paths.reject(host,route,group);
+      if (!adaptive && !preload && !internal) paths.reject(host,route,group);
       streamDebug(tag+' path='+route.kind+' failed='+(error.code || error.name));
       if (last) throw error;
     }

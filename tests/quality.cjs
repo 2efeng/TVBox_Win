@@ -17,6 +17,18 @@ process.env.TVBOX_PRELOAD_AUTOSTART='0';
 const local = name => require(path.join(project,'main',name));
 const protocolHandler = local('protocol');
 protocolHandler.register(protocol);
+const routed=process.env.TVBOX_TEST_ADAPTIVE==='1';
+const peers=new Set();
+let manifests=0,segments=0;
+if (routed) {
+  local('browser-network').configure(app);
+  const {network}=require(path.join(project,'lib/network-paths'));
+  network.physical=()=>[{address:'127.0.0.2',family:4,servers:[]}];
+  network.resolve=async host=>{
+    assert.equal(host,'cdn.example');
+    return [{address:'127.0.0.1'}];
+  };
+}
 const gateway = local('server');
 const mpv = local('mpv');
 const transport = require(path.join(project,'lib/transport'));
@@ -37,6 +49,11 @@ const verificationPath = '/spider/wexYueYue/3/proxy/yueyue/m3u8?test.m3u8';
 const privateFields = { 'X-Fixture-Mode': 'episode', Cookie: 'fixture=only', Referer: 'https://fixture.test/' };
 const cdn = http.createServer((req,res)=>{
   const name=path.basename(req.url);
+  if (routed && req.socket.remoteAddress) {
+    peers.add(req.socket.remoteAddress);
+    if (name.endsWith('.m3u8')) manifests++;
+    if (name.endsWith('.ts')) segments++;
+  }
   if (/^(?:paced|early)(?:\.m3u8|_\d{2,3}\.ts)$/.test(name)) {
     const data=fs.readFileSync(path.join(dir,name));
     if (name.endsWith('.m3u8')) return res.writeHead(200,{'content-type':'application/vnd.apple.mpegurl'}).end(data);
@@ -91,7 +108,8 @@ const backend = http.createServer(async(req,res)=>{
   if (req.url.endsWith('/play')) requested.push(item.id);
   res.writeHead(200,{'content-type':'application/json'});
   if (item.id === 'verify') return res.end(JSON.stringify({url:transport.ENGINE+verificationPath}));
-  const source = item.id?.startsWith('pipe/') ? transport.ENGINE + internal : 'http://127.0.0.1:'+cdn.address().port;
+  const source = item.id?.startsWith('pipe/') ? transport.ENGINE + internal :
+    'http://'+(routed?'cdn.example':'127.0.0.1')+':'+cdn.address().port;
   res.end(JSON.stringify({url:source+'/'+item.id, ...(item.id?.startsWith('private/') && {header:privateFields})}));
 });
 async function test(){
@@ -101,10 +119,11 @@ async function test(){
   await once(backend,'listening');
   await gateway.startServer({dataRoot:root});
   protocolHandler.install(session.defaultSession);
+  if (routed) local('browser-network').install(session.defaultSession);
   mpv.init(ipcMain,root);
   const profile=local('profile').profile(root);
   ipcMain.on('app:profile',(e,r)=>{e.returnValue=profile(r);});
-  ipcMain.handle('app:hls-needs-gateway',()=>forceGateway);
+  ipcMain.handle('app:hls-needs-gateway',(_e,host)=>routed ? local('gateway/outbound').needsGateway(host) : forceGateway);
   ipcMain.handle('app:log-diagnostic',(_, data)=>{ playEvents.push(data); return true; });
   ipcMain.handle('app:set-titlebar-theme',()=>{});
   for (const playerEngine of ['mpv','browser']) {
@@ -215,7 +234,7 @@ async function test(){
         }
         await run('btnInfo.click()');
         await until("playInfo.innerText.includes('下一集已缓存')");
-        assert.equal(await run("playInfo.innerText.includes('本机网关')"),!!prefix,prefix);
+        assert.equal(await run("playInfo.innerText.includes('本机网关')"),!!prefix || (routed && preference!=='browser'),prefix);
         const prepared = ['index0.m3u8', ...[0,1,2].map(i=>'s0_0'+(i+skipIntro/2)+'.ts')];
         if (preference === 'auto') prepared.push('s0_00.ts', 's0_01.ts');
         assert.deepEqual(nextReads, prepared);
@@ -358,6 +377,11 @@ async function test(){
         console.log('PASS mpv gateway / preserve site verification without retry');
       }
     }finally{win.destroy();}
+  }
+  if (routed) {
+    assert.deepEqual([...peers],['127.0.0.2']);
+    assert(manifests && segments);
+    console.log('PASS bound HLS connections',{manifests,segments});
   }
 }
 function finish(code){

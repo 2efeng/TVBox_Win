@@ -53,6 +53,7 @@ function spawnBackend() {
   const env = {
     ...process.env,
     ELECTRON_RUN_AS_NODE: '1',
+    TVBOX_NETWORK_MODE: require('../lib/network-paths').network.mode,
     TVBOX_ENGINE_PIPE: transport.socketPath(transport.ENGINE),
     HOST: '127.0.0.1',
     NODE_PATH: dataDir

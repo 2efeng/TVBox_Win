@@ -85,6 +85,15 @@ function init(opts = {}) {
   }
   try {
     autoUpdater = require('electron-updater').autoUpdater;
+    // The default Electron executor uses a separate Chromium session.
+    // Keep updater's validation, cancellation and redirect handling but
+    // use the same bound Node HTTP transport as subscriptions and downloads.
+    if (['direct','smart'].includes(require('../lib/network-paths').network.mode)) {
+      autoUpdater.httpExecutor.createRequest = (options, callback) => {
+        const client = options.protocol==='http:' ? require('node:http') : require('node:https');
+        return client.request(options, callback);
+      };
+    }
   } catch (e) {
     setState({ status: 'unsupported', message: 'electron-updater 缺失' });
     return;

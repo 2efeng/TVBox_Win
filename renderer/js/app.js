@@ -73,6 +73,13 @@ async function pollService() {
     const r = await fetch('/health', { signal: AbortSignal.timeout(2500) });
     const ok = r.ok;
     setSvcStatus(ok ? 'online' : 'waiting');
+    if (ok) {
+      const direct=r.headers.get('x-tvbox-direct');
+      if (direct==='offline' || direct==='no-dns') {
+        $('#svcStatus .dot').className='dot waiting';
+        $('#svcStatusText').textContent=direct==='offline' ? '未找到物理网卡' : '物理网卡无可用 DNS';
+      }
+    }
   } catch (e) { setSvcStatus('offline'); }
 }
 function setSvcStatus(s) {
