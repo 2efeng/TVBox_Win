@@ -7,6 +7,29 @@ import { posterSource, posterUrl } from './spider.js';
 export function $(sel, root = document) { return root.querySelector(sel); }
 export function $$(sel, root = document) { return Array.from(root.querySelectorAll(sel)); }
 
+export function confirmAction(title, message, action) {
+  return new Promise(resolve => {
+    const dialog = el('dialog', {
+      class: 'modal action-confirm',
+      'aria-label': title,
+      'aria-describedby': 'actionConfirmMessage',
+      onkeydown: event => event.stopPropagation(),
+      onclose: () => {
+        dialog.remove();
+        resolve(dialog.returnValue === 'accept');
+      }
+    },
+      el('div', { class: 'modal-head' }, title),
+      el('div', { class: 'modal-body', id: 'actionConfirmMessage' }, message),
+      el('div', { class: 'modal-foot' },
+        el('button', { class: 'btn', autofocus: true, onclick: () => dialog.close() }, '取消'),
+        el('button', { class: 'btn danger', onclick: () => dialog.close('accept') }, action))
+    );
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 export function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {

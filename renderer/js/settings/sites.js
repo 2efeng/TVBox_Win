@@ -1,4 +1,4 @@
-import { $, el, toast } from '../ui.js';
+import { confirmAction, $, el, toast } from '../ui.js';
 import { broadcast } from '../store.js';
 import { api, busyAction } from './api.js';
 
@@ -109,7 +109,7 @@ saveSites.addEventListener('click', busyAction(async () => {
   }
 }));
 resetSites.addEventListener('click', busyAction(async () => {
-  if (!confirm('重置为后端默认站源列表？')) return;
+  if (!await confirmAction('重置站源列表', '重置为后端默认站源列表？', '重置')) return;
   const wasDisabled = saveSites.disabled;
   sitesRevision++;
   writingSites = true;

@@ -1,5 +1,5 @@
 // 设置中心入口：页签、应用开关、订阅与服务状态。各业务页签独立绑定控件。
-import { $, $$, el, toast, fmtWhen } from './ui.js';
+import { confirmAction, $, $$, el, toast, fmtWhen } from './ui.js';
 import * as store from './store.js';
 import { bindSourceImport, sourceDescription } from './source-import.js';
 import { openPanSourceDialog } from './pan-source.js';
@@ -65,8 +65,8 @@ function renderAppSrcList() {
         store.broadcast('src-refresh', { idx: i });
         toast('已通知主界面强制更新该源', 'ok');
       } }, '更新'),
-      el('button', { class: 'btn sm danger', onclick: () => {
-        if (!confirm(`删除源「${s.name || s.url}」？`)) return;
+      el('button', { class: 'btn sm danger', onclick: async () => {
+        if (!await confirmAction('删除源', `删除源「${s.name || s.url}」？`, '删除')) return;
         if (!store.removeSource(s.url)) return;
         renderAppSrcList();
       } }, '删除')

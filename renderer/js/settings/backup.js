@@ -1,4 +1,4 @@
-import { $, el, toast } from '../ui.js';
+import { confirmAction, $, el, toast } from '../ui.js';
 import { api, busyAction } from './api.js';
 import { importBackup } from './import-backup.js';
 import { engineSnapshot } from './backup-format.js';
@@ -68,7 +68,7 @@ $('#btnWdSave').addEventListener('click', busyAction(async () => {
   } catch (e) { toast(`保存失败：${e.message}`, 'err'); }
 }));
 $('#btnWdDelete').addEventListener('click', busyAction(async () => {
-  if (!confirm('删除本地 WebDAV 配置？')) return;
+  if (!await confirmAction('删除 WebDAV 配置', '删除本地 WebDAV 配置？', '删除')) return;
   try {
     await api('/backup/webdav', 'DELETE');
     webdavGeneration++;
@@ -93,7 +93,7 @@ $('#btnWdBackup').addEventListener('click', busyAction(async () => {
 $('#btnWdRestore').addEventListener('click', busyAction(async () => {
   try {
     if (webdavChanges()) return toast('请先保存 WebDAV 配置再恢复', 'warn');
-    if (!confirm('恢复将用云端配置覆盖本地，确定继续？')) return;
+    if (!await confirmAction('恢复云端配置', '恢复将用云端配置覆盖本地，确定继续？', '恢复')) return;
     await api('/backup/webdav/restore', 'POST', {});
     toast('已从云端恢复', 'ok');
     await refreshWebdav();

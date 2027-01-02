@@ -1,4 +1,4 @@
-import { $, el, toast, openModal, closeModal } from '../ui.js';
+import { confirmAction, $, el, toast, openModal, closeModal } from '../ui.js';
 import { api, busyAction } from './api.js';
 import { PROVIDERS } from './providers.js';
 
@@ -93,7 +93,7 @@ function openProvider(p) {
         } catch (e) { toast(`保存失败：${e.message}`, 'err'); }
       }) }, '保存'),
       el('button', { class: 'btn sm danger', onclick: busyAction(async () => {
-        if (p.id === 'thunder' && !confirm('确定清除迅雷登录？')) return;
+        if (p.id === 'thunder' && !await confirmAction('清除迅雷登录', '确定清除迅雷登录？', '清除')) return;
         try {
           if (p.id === 'ali') stopQr();
           await api(f.clearPath || path, 'DELETE');
@@ -146,7 +146,7 @@ function openProvider(p) {
         } catch (e) { toast(`失败：${e.message}`, 'err'); }
       }) }, '保存并登录'),
       el('button', { class: 'btn danger', onclick: busyAction(async () => {
-        if (!confirm(`确定要${p.account.clear}吗？`)) return;
+        if (!await confirmAction('清除账号', `确定要${p.account.clear}吗？`, '清除')) return;
         try {
           await api(p.account.path, 'DELETE');
           for (const input of Object.values(fieldInputs)) input.value = '';
@@ -166,7 +166,7 @@ function openProvider(p) {
   // 清除全部
   if (p.clearAll) {
     foot.append(el('button', { class: 'btn danger', onclick: busyAction(async () => {
-      if (!confirm(`确定${p.clearAll.label}？`)) return;
+      if (!await confirmAction('清除登录信息', `确定${p.clearAll.label}？`, '清除')) return;
       try { await api(p.clearAll.path, 'DELETE'); toast('已清除', 'ok'); closeModal($('#provOverlay')); refreshPans(); }
       catch (e) { toast(`失败：${e.message}`, 'err'); }
     }) }, p.clearAll.label));
@@ -359,7 +359,7 @@ function buildSmsFlow(p, fieldInputs) {
       try { await api('/new139/device/reset', 'POST', {}); toast('设备信息已重建', 'ok'); } catch (e) { toast(`失败：${e.message}`, 'err'); }
     }) }, '重建设备'));
     row.append(el('button', { class: 'btn danger', onclick: busyAction(async () => {
-      if (!confirm('确定清除移动云盘会话？')) return;
+      if (!await confirmAction('清除移动云盘会话', '确定清除移动云盘会话？', '清除')) return;
       try {
         await api('/new139/session', 'DELETE');
         fieldInputs.session.value = '';

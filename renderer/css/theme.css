@@ -496,6 +496,19 @@ body:not(.ap-list) .vcard:is(:hover,:focus-visible) .poster-action {opacity:1;}
   display: flex; justify-content: flex-end; gap: 10px;
 }
 
+.action-confirm {
+  margin: auto;
+  padding: 0;
+  width: min(400px, calc(100vw - 48px));
+  color: var(--text-1);
+}
+.action-confirm:not([open]) { display: none; }
+.action-confirm::backdrop { background: rgb(0 0 0 / 48%); }
+.action-confirm .modal-head { border: 0; padding-bottom: 0; font-size: 17px; }
+.action-confirm .modal-body { padding-top: 10px; color: var(--text-2); line-height: 1.65; overflow-wrap: anywhere; }
+.action-confirm .modal-foot { border: 0; padding-top: 4px; padding-bottom: 20px; }
+.action-confirm .btn { min-width: 80px; border-radius: 22px; }
+
 /* 首页与设置中心共用的订阅导入预览 */
 .source-import {
   padding: 0;

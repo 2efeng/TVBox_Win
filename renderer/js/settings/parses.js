@@ -1,4 +1,4 @@
-import { $, el, toast } from '../ui.js';
+import { confirmAction, $, el, toast } from '../ui.js';
 import * as store from '../store.js';
 import { safeFetchJson } from '../spider.js';
 
@@ -142,7 +142,7 @@ async function testItem(item, button) {
 }
 
 async function removeItem(item) {
-  if (!confirm(`删除自定义解析接口「${item.name || item.url}」？`)) return;
+  if (!await confirmAction('删除解析接口', `删除自定义解析接口「${item.name || item.url}」？`, '删除')) return;
   try {
     const data = await safeFetchJson(endpoint('remove'), { url: item.url }, 15000);
     applyData(data);
@@ -186,7 +186,7 @@ export function initParseSettings() {
   $('#btnParseRefresh').addEventListener('click', refreshParses);
   $('#btnParseAdd').addEventListener('click', addItem);
   $('#btnParseReset').addEventListener('click', async () => {
-    if (!confirm('重置所有解析接口的成功率与延迟战绩？')) return;
+    if (!await confirmAction('重置解析统计', '重置所有解析接口的成功率与延迟战绩？', '重置')) return;
     try {
       await safeFetchJson(endpoint('reset-stats'), {}, 15000);
       await refreshParses();

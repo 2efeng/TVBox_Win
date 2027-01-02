@@ -24,6 +24,8 @@ class Element {
   getAttribute(key) { return this[key]; }
   removeAttribute(key) { delete this[key]; }
   addEventListener(name, callback) { this.events[name] = callback; }
+  showModal() { this.returnValue = 'accept'; this.events.close(); }
+  remove() { document.body.children = document.body.children.filter(child => child !== this); }
   click() { return this.events.click({ currentTarget: this }); }
   all(tag) { return this.children.flatMap(c => [c, ...c.all()]).filter(c => !tag || c.tag === tag); }
   button(text) {
@@ -43,8 +45,7 @@ function fixture(t, respond) {
     body: get('body'), querySelector: selector => selector ? get(selector) : null,
     createElement: tag => new Element(tag), createTextNode: text => new Element('text', text)
   };
-  global.confirm = () => true;
-  t.after(() => { delete global.document; delete global.confirm; });
+  t.after(() => { delete global.document; });
   // toast 的延时销毁不需要实际等待。
   const timeout = global.setTimeout;
   t.mock.method(global, 'setTimeout', (...args) => timeout(...args).unref());

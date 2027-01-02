@@ -1,4 +1,4 @@
-import { $, el, toast } from '../ui.js';
+import { confirmAction, $, el, toast } from '../ui.js';
 import * as store from '../store.js';
 import { initControlPreferences } from './controls.js';
 import { busyAction } from './api.js';
@@ -83,7 +83,7 @@ export function initPreferences(api) {
   $('#componentRetry').onclick = () => audioStatus(true);
   $('#clearDownloads').onclick = () => downloadRows('clear');
   $('#clearCache').onclick = async() => {
-    if (!confirm('清除源列表缓存和接口缓存？不会清除账号、历史或收藏。')) return;
+    if (!await confirmAction('清除缓存', '清除源列表缓存和接口缓存？不会清除账号、历史或收藏。', '清除')) return;
     try { await window.tvboxNative?.cache('clear'); store.clearSourceCache(); await usage(); toast('缓存已清除', 'ok'); }
     catch (e) { toast(e.message, 'err'); }
   };

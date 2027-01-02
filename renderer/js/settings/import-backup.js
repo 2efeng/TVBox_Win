@@ -1,5 +1,5 @@
 import { broadcast } from '../store.js';
-import { toast } from '../ui.js';
+import { confirmAction, toast } from '../ui.js';
 import { parseBackup, emptyEngine } from './backup-format.js';
 
 export async function importBackup(kind, input) {
@@ -12,7 +12,7 @@ export async function importBackup(kind, input) {
     const target = kind === 'config' ? '整份配置库（含账号）' :
       '备份涉及的用户数据' + (pack.engine ? '和整份配置库（含账号）' : '');
     const warning = emptyEngine(pack.engine) ? '这是空库备份，将清空当前配置库和账号。' : '';
-    if (!confirm(warning + '导入将覆盖' + target + '。覆盖前会在数据目录的 userdata/backups 中保存明文备份，请妥善保管。确定继续？')) return false;
+    if (!await confirmAction('导入备份', warning + '导入将覆盖' + target + '。覆盖前会在数据目录的 userdata/backups 中保存明文备份，请妥善保管。确定继续？', '导入')) return false;
     if (!window.tvboxNative?.importBackup) throw Error('请在 TVBox Win 设置中心导入');
     const result = await window.tvboxNative.importBackup(kind, text);
     if (result.error) throw Error(result.error);

@@ -701,7 +701,7 @@ app.whenReady().then(async()=>{
   settings.webContents.send('app:update-state', { status: 'unsupported' });
   await run(settings, "document.querySelector('[data-tab=app]').click()");
   console.log('PASS compact About / version / GitHub links / copy / updater controls');
-  await run(settings, "window.confirm=()=>true; __gotoTab('sites')");
+  await run(settings, " __gotoTab('sites')");
   await until(settings, "siteList.children.length===2 && !btnSitesSave.disabled");
   // 启停、排序跨页签保留。保存发出后立即再改一项，先前的成功回包不应清掉新草稿。
   assert(await run(settings,`(() => {
@@ -718,7 +718,13 @@ app.whenReady().then(async()=>{
   await checkHomePreview('b-0-1', '全部');
   assert.equal(phases.recommendedCategoryCalls,0,'已有首页推荐的站点不应请求分类');
   assert.equal(siteWrites,1);
+  const acceptAction = win => run(win, `new Promise(resolve => {
+    const dialog = document.querySelector('.action-confirm[open]');
+    dialog.addEventListener('close', () => resolve(true), { once: true });
+    dialog.querySelector('.danger').click();
+  })`);
   await run(settings, "btnSitesReset.click()");
+  await acceptAction(settings);
   await until(settings, "!btnSitesReset.disabled && !sitesCount.textContent.includes('未保存')");
   await until(main, "siteMenu.children.length===2");
   await run(main, 'siteMenu.children[0].click()');
@@ -747,7 +753,8 @@ app.whenReady().then(async()=>{
   await run(main, "finishHome(); new Promise(resolve=>setTimeout(resolve,0))");
   assert(await run(main, "!homeGridHost.querySelector('.vname') && !!homeGridHost.querySelector('[data-kind=src-loading]')"));
   await run(main, "finishSource()");
-  await run(settings,"window.confirm=()=>true;document.querySelectorAll('#srcListHost .danger')[1].click()");
+  await run(settings,"document.querySelectorAll('#srcListHost .danger')[1].click()");
+  await acceptAction(settings);
   await until(main,"!document.querySelector('#sourceMenu').textContent.includes('临时站点')");
   assert.equal(profile({op:'get',key:'tvbox_user_sources'}).value.length,1);
   console.log('PASS playback context / source synchronization');
@@ -909,7 +916,10 @@ app.whenReady().then(async()=>{
   await run(main, 'sourceMenu.children[2].click()');
   await until(main, "sourceLabel.textContent==='第二仓' && homeNotice.textContent.includes('暂无 Windows 版支持的站点')");
   assert(await run(main, "!siteBtn.disabled && !homeGridHost.childElementCount"));
-  await run(settings, "document.querySelectorAll('#srcListHost .danger')[2].click();document.querySelectorAll('#srcListHost .danger')[1].click()");
+  for (const index of [2, 1]) {
+    await run(settings, `document.querySelectorAll('#srcListHost .danger')[${index}].click()`);
+    await acceptAction(settings);
+  }
   await until(main, "document.querySelector('#sourceLabel').textContent==='Node'");
   console.log('PASS multi-source URL preview / cancel / activate first source / cross-window sync');
   const player=windowForTest();
@@ -1444,11 +1454,14 @@ app.whenReady().then(async()=>{
   await click('.h-toggle');
   await click('.h-episode:last-child .icon-btn');
   assert.equal(stored().value[0].episodes.length, 0);
-  await run(main, 'window.confirm = () => false; void 0');
+  await click('#btnClearHistory');
+  await click('.action-confirm[open] [autofocus]');
   await click('.h-actions .icon-btn');
+  assert(await run(main, "document.activeElement.matches('.action-confirm [autofocus]')"));
+  await click('.action-confirm[open] [autofocus]');
   assert.equal(stored().value.length, 3);
-  await run(main, 'window.confirm = () => true; void 0');
   await click('.h-actions .icon-btn');
+  await acceptAction(main);
   assert.deepEqual(stored().value, [sample[2]]);
   assert.equal(await count('#recentShelf .shelf-record'), 1);
   assert.equal(await run(main, "document.querySelector('#historyBadge').textContent"), '1');

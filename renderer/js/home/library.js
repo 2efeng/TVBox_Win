@@ -1,4 +1,4 @@
-import { $, $$, el, fmtTime, fmtWhen, loadPoster, toast } from '../ui.js';
+import { confirmAction, $, $$, el, fmtTime, fmtWhen, loadPoster, toast } from '../ui.js';
 import { logInfo } from '../logger.js';
 import { sourceOf, showHealth } from './discovery.js';
 import { episodeLabel } from '../episode-label.js';
@@ -38,11 +38,11 @@ export function initLibrary({ state, cards, currentSites, switchView, selectSour
     $('#favEdit').textContent = $('#favTools').classList.contains('hidden') ? '批量管理' : '完成';
     renderFavorites();
   };
-  function editSelected(remove) {
+  async function editSelected(remove) {
     const selected = [...$('#favHost').querySelectorAll('input:checked')].map(c => c.item);
     if (!selected.length) return toast('请先勾选影片', 'warn');
     const group = $('#favGroup').value.trim();
-    if (remove && !confirm('取消收藏选中的 ' + selected.length + ' 部影片？')) return;
+    if (remove && !await confirmAction('批量取消收藏', '取消收藏选中的 ' + selected.length + ' 部影片？', '取消收藏')) return;
     if (store.updateFavorites(list => list.flatMap(f => {
       if (!selected.some(item => store.sameWork(item, f))) return [f];
       return remove ? [] : [{ ...f, group }];
@@ -254,9 +254,14 @@ export function initLibrary({ state, cards, currentSites, switchView, selectSour
           el('button', { class: 'btn sm primary', onclick: () => resumeFromHistory(h) }, el('span', {html:I.play}), '继续播放'),
           el('button', {
             class: 'icon-btn', html: I.close, title: multiple ? '删除整部播放历史' : '删除播放记录',
-            onclick: () => {
-              if (multiple && !confirm(`删除《${h.vodName || h.vodId}》的全部 ${records.length} 条播放记录？`)) return;
-              if (multiple ? store.removeHistoryGroup(key) : store.removeHistoryItem(h)) refreshHistory();
+            onclick: async () => {
+              if (!multiple) {
+                if (store.removeHistoryItem(h)) refreshHistory();
+                return;
+              }
+              if (await confirmAction('删除播放记录', `将删除《${h.vodName || h.vodId}》的全部 ${records.length} 条播放记录。`, '删除')) {
+                if (store.removeHistoryGroup(key)) refreshHistory();
+              }
             }
           })
         )
@@ -267,9 +272,9 @@ export function initLibrary({ state, cards, currentSites, switchView, selectSour
     }
   }
 
-  $('#btnClearHistory').addEventListener('click', () => {
+  $('#btnClearHistory').addEventListener('click', async () => {
     if (!store.getHistory().length) return;
-    if (confirm('确定清空全部播放历史？')) {
+    if (await confirmAction('清空播放历史', '将删除所有影片的播放记录，此操作无法撤销。', '清空')) {
       if (!store.clearHistory()) return;
       refreshHistory();
       toast('已清空播放历史', 'ok');

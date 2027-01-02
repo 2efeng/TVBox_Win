@@ -3,7 +3,7 @@
  * 视图：首页推荐 / 全网搜索 / 收藏 / 历史
  * 数据流：源配置 → 站点 → init/home/category/detail → 播放器窗口
  */
-import { $, $$, el, toast, fmtWhen, openModal, closeModal, bindOverlayClose, skeletonGrid } from './ui.js';
+import { confirmAction, $, $$, el, toast, fmtWhen, openModal, closeModal, bindOverlayClose, skeletonGrid } from './ui.js';
 import { safeFetchJson, getSpiderApiUrl, spiderCall, searchTitle, posterSource } from './spider.js';
 import { bindSourceImport } from './source-import.js';
 import * as store from './store.js';
@@ -194,9 +194,9 @@ function renderSourceMenu() {
       }),
       el('span', {
         class: 'muted', title: '删除该源', style: { cursor: 'pointer', padding: '0 4px' },
-        onclick: (e) => {
+        onclick: async (e) => {
           e.stopPropagation();
-          if (!confirm(`删除源「${s.name || s.url}」？`)) return;
+          if (!await confirmAction('删除源', `删除源「${s.name || s.url}」？`, '删除')) return;
           const list = store.removeSource(s.url);
           if (!list) return;
           state.sources = list;

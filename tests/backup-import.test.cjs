@@ -193,21 +193,21 @@ test('渲染层误选、取消和失败不广播，提交成功后按导入内�
   const Channel = global.BroadcastChannel;
   global.BroadcastChannel = class { postMessage(msg) { messages.push(msg.type); } };
   global.window = { addEventListener() {}, tvboxNative: { importBackup: async () => { calls++; return { error, backup: '已备份' }; } } };
-  global.confirm = () => false;
+  let response = '';
   global.document = {
-    createElement: () => ({ setAttribute() {}, append() {}, addEventListener() {}, appendChild() {} }),
-    createTextNode: s => s, body: { dataset: {}, appendChild() {} }, querySelector: () => null
+    createElement: () => ({ setAttribute() {}, append() {}, addEventListener(name, fn) { this[name] = fn; },
+      showModal() { this.returnValue = response; this.close(); }, remove() {}, appendChild() {} }),
+    createTextNode: s => s, body: { dataset: {}, append() {}, appendChild() {} }, querySelector: () => null
   };
   t.mock.method(global, 'setTimeout', () => {});
   t.after(() => {
     global.BroadcastChannel = Channel;
     delete global.window;
-    delete global.confirm;
     delete global.document;
   });
   const { importBackup } = await import('../renderer/js/settings/import-backup.js');
   assert.equal(await importBackup('config', input(next)), false);
-  global.confirm = () => true;
+  response = 'accept';
   assert.equal(await importBackup('config', input({ sites: [] })), false);
   assert.equal(calls, 0);
   assert.equal(await importBackup('config', input(next)), false);
