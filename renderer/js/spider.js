@@ -4,6 +4,8 @@
  * 以及线路/选集解析（vod_play_from / vod_play_url $$$ # $ 规范）。
  */
 
+import { episodeNumber, panFile } from './episode-label.js';
+
 // Fastify 的 error 通常是 HTTP 状态名，具体网盘提示在 message 中。
 // 不把上游地址、带值的凭据或异常堆栈带入提示框与复制诊断。
 export function sharePlayError(data, fallback) {
@@ -114,9 +116,25 @@ export function parseLines(vod) {
         eps.push({ name: `第${eps.length + 1}集`, id: segTrim });
       }
     }
-    if (eps.length) lines.push({ name, eps });
+    if (eps.length) lines.push({ name, eps: playbackOrder(eps) });
   }
   return lines;
+}
+
+// 百度引擎按文件名混排各目录。先建立连播顺序，再用原 ID / 集名匹配续播记录。
+function playbackOrder(eps) {
+  if (eps.length < 2 || !eps.some(ep => ep.name.endsWith('】'))) return eps;
+  if (decodePanShare(eps[0].id)?.provider !== 'baidu') return eps;
+  const rows = eps.map(ep => ({ ep, ...panFile(ep.name) }));
+  if (rows.every(row => row.path === rows[0].path)) return eps;
+  const { compare } = new Intl.Collator('zh-CN', { numeric: true });
+  for (const row of rows) row.number = episodeNumber(row.label)?.episode ?? Infinity;
+  rows.sort((a, b) => {
+    // S1 与 S01 的自然排序值相同，但两个真实目录仍要各自连续。
+    if (a.path !== b.path) return compare(a.path, b.path) || a.path.localeCompare(b.path);
+    return a.number - b.number || compare(a.label, b.label);
+  });
+  return rows.map(row => row.ep);
 }
 
 /**

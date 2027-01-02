@@ -2,7 +2,7 @@ import { $, el, toast, loadPoster } from '../ui.js';
 import { safeFetchJson, decodePanShare } from '../spider.js';
 import * as store from '../store.js';
 import { I } from '../icons.js';
-import { episodeLabel } from '../episode-label.js';
+import { episodeLabel, panFile } from '../episode-label.js';
 
 export function refreshSideFavorite(S, work) {
   const btn = $('#sideBody .sm-fav');
@@ -13,15 +13,12 @@ export function refreshSideFavorite(S, work) {
   btn.title = saved ? '取消收藏' : '加入收藏';
 }
 
-// 夸克的选集名为 [大小]文件名【目录】，目录本身也可能含【标签】。
 // 只为侧栏生成视图，播放、续播和换线始终使用线路中的原下标。
-function quarkDirectories(eps) {
+function panDirectories(eps) {
   const byPath = new Map();
   eps.forEach(({ name }, index) => {
-    const match = name.match(/^(.+?\.[a-z0-9]+)【(.+)】$/i);
-    const path = match?.[2] || '';
+    const { path, label } = panFile(name);
     if (!byPath.has(path)) byPath.set(path, { path, parts: path.split('/'), rows: [] });
-    const label = (match?.[1] || name).replace(/^\[[\d.]+[kmgt]?b\]\s*/i, '');
     byPath.get(path).rows.push({ index, label });
   });
   if (byPath.size < 2) return null;
@@ -230,7 +227,7 @@ export function initPlaylist({ S, work, currentLine, currentEp, selectEp, switch
       filter.value = '';
       redraw();
     }
-    const groups = share?.provider === 'quark' && quarkDirectories(line.eps);
+    const groups = (share?.provider === 'quark' || share?.provider === 'baidu') && panDirectories(line.eps);
     if (groups) {
       const picker = el('select', {
         id: 'epDirectory', class: 'input', 'aria-label': '选择剧集目录',

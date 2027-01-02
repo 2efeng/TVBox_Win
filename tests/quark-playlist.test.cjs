@@ -121,8 +121,57 @@ test('相同清晰度和季号保留区分版本的子目录，根目录文件�
   assert.equal(chips()[0].title, '预告.mp4');
 });
 
-for (const provider of ['quark', 'uc']) {
-  test((provider === 'quark' ? '单目录夸克' : '其它网盘') + '仍显示全部原始集名', async t => {
+test('百度两条原画线路按真实目录和集号连播，旧进度、换线和定位指向同一文件', async t => {
+  const { parseLines } = await import('../renderer/js/spider.js');
+  const { resolveEpisode, matchEpisode } = await import('../renderer/js/player/playback-state.js');
+  const counts = [10, 10, 10, 10, 10, 10, 7, 6];
+  const names = counts.flatMap((count, i) => {
+    const season = 'S0' + (i + 1);
+    return Array.from({ length: count }, (_, j) =>
+      '[3.1GB]' + (j ? 'A' : 'Z') + '.' + season + 'E' + (j + 1) + '.1080p.mkv【示例/' + season + '】');
+  });
+  const line = mode => names.map((name, fileId) => name + '$' + Buffer.from(JSON.stringify({
+    providerId: 'baidu', shareId: 'test', fileId, mode
+  })).toString('base64'));
+  const original = line('original');
+  const lines = parseLines({
+    vod_play_from: '百度原画$$$百度原画(无限)',
+    vod_play_url: [...original.slice(10), ...original.slice(0, 10)].join('#') + '$$$' + line('unlimited').reverse().join('#')
+  });
+  for (const l of lines) assert.deepEqual(l.eps.map(ep => ep.name), names);
+  const old = { lineName: '百度原画', epIndex: 0, epId: original[10].split('$')[1], currentTime: 17 };
+  assert.deepEqual(resolveEpisode(lines, old), { li: 0, ei: 10, seek: 17 });
+  assert.equal(matchEpisode(lines[0], 10, lines[1]), 10);
+
+  const { picker, chips, clicks, locate } = await sidePanel(t, lines[1].eps.map(ep => ep.name), 10, 'baidu');
+  assert.deepEqual(optionLabels(picker), counts.map((count, i) => 'S0' + (i + 1) + ' · ' + count + ' 集'));
+  assert.equal(picker.selectedIndex, 1);
+  picker.selectedIndex = 7;
+  picker.dispatchEvent(new Event('change'));
+  assert.equal(chips().length, 6);
+  assert.deepEqual(clicks, []);
+  chips()[5].click();
+  assert.deepEqual(clicks, [[1, 72, 0]]);
+  locate.click();
+  assert.equal(picker.selectedIndex, 1);
+  assert.ok(chips()[0].located && chips()[0].dataset.current);
+});
+
+test('百度按文件夹区分同名文件和根目录，单目录与其他网盘保留返回顺序', async () => {
+  const { parseLines } = await import('../renderer/js/spider.js');
+  const parse = (providerId, names) => {
+    const id = Buffer.from(JSON.stringify({ providerId, shareId: 'test' })).toString('base64');
+    return parseLines({ vod_play_url: names.map(n => n + '$' + id).join('#') })[0].eps.map(ep => ep.name);
+  };
+  const files = ['01.mp4【【合集】/S10】', '01.mp4【【合集】/S2】', '预告.mp4'];
+  assert.deepEqual(parse('baidu', files), files.slice().reverse());
+  assert.deepEqual(parse('quark', files), files);
+  const single = ['S02E01.mp4【合集】', 'S01E01.mp4【合集】'];
+  assert.deepEqual(parse('baidu', single), single);
+});
+
+for (const provider of ['quark', 'baidu', 'uc']) {
+  test(provider + ' 单目录或未启用目录时仍显示全部原始集名', async t => {
     const names = ['[2MB]1.mp4【第一季】', provider === 'uc' ? '[3MB]2.mp4【第二季】' : '[3MB]2.mp4【第一季】'];
     const { picker, chips } = await sidePanel(t, names, 0, provider);
     assert.equal(picker, undefined);
