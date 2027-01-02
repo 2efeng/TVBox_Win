@@ -245,7 +245,7 @@ const TITLEBAR_THEMES = {
   cinema: { color: '#141519', symbolColor: '#faf9f8' },
   journal: { color: '#f4f3eb', symbolColor: '#1b352c' },
   ocean: { color: '#0f1826', symbolColor: '#dceaff' },
-  black: { color: '#0a0a0a', symbolColor: '#fafafa' },
+  black: { color: '#101418', symbolColor: '#fafafa' },
   light: { color: '#fafafb', symbolColor: '#1d1d1f' }
 };
 appProtocol.handleApp(ipcMain,'app:set-titlebar-theme', (e, mode) => {

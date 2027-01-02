@@ -4,6 +4,7 @@ import { safeFetchJson, sharePlayError, parseLines, buildProxyUrl, isHlsUrl, dec
 import * as store from './store.js';
 import { initAppearanceSync } from './appearance.js';
 import { I } from './icons.js';
+import { episodeLabel } from './episode-label.js';
 import { infoPanel } from './player/info.js';
 import { resolveEpisode, matchEpisode, playbackFailure, detailFailureNotice, loginPrompt, freshSpiderUrl, workHash, preferredTrack } from './player/playback-state.js';
 import { createEpisodeResolver } from './player/episode-resolver.js';
@@ -11,7 +12,7 @@ import { createPrebuffer } from './player/prebuffer.js';
 import { createRemuxPlayer, remuxFormat } from './player/remux.js';
 import { createExternalAudio } from './player/external-audio.js';
 import { createSubtitles } from './player/subtitles.js';
-import { initPlaylist, preferLinesByLogin, warmPanLogin } from './player/playlist.js';
+import { initPlaylist, refreshSideFavorite, preferLinesByLogin, warmPanLogin } from './player/playlist.js';
 import { adjacentLine, initialCmsLine } from './player/cms-lines.js';
 import { createTrackProbe } from './player/track-probe.js';
 import { initControlBar } from './player/control-bar.js';
@@ -139,6 +140,7 @@ initSkipDialog({
   }
 });
 store.onBroadcast(({ type, data }) => {
+  if (type === 'fav-updated') refreshSideFavorite(S, work);
   if (type === 'skip-times-changed' && data?.key === skipKey) refreshSegments();
   if (type === 'pre-resolve-changed' && S.options) {
     S.options.preResolveNext = store.getSettings().preResolveNext;
@@ -253,8 +255,12 @@ function showCenterNote(text, ms = 2800) {
 function updateTitle() {
   const ep = S.lines[S.lineIndex] && S.lines[S.lineIndex].eps[S.epIndex];
   const name = S.vod.vod_name || payload.vodName || '播放器';
-  $('#tbTitle').textContent = ep ? `${name} · ${ep.name}` : name;
-  document.title = ep ? `${name} · ${ep.name}` : name;
+  const label = episodeLabel(ep?.name);
+  const title = ep ? name + ' · ' + label.title : name;
+  $('#tbTitle').textContent = title;
+  $('#tbTitle').title = ep ? name + ' · ' + ep.name : name;
+  $('#fileMeta').textContent = label.meta;
+  document.title = title;
 }
 
 // ===================== 服务探活 =====================
@@ -1517,7 +1523,7 @@ window.addEventListener('keydown', (e) => {
   if ($('#skipDialog').open) return;
   const tag = document.activeElement && document.activeElement.tagName;
   if (/input|textarea/i.test(tag || '')) return;
-  if (e.key === ' ' && document.activeElement?.closest('.ctx-menu')) return;
+  if (e.key === ' ' && document.activeElement?.closest('.ctx-menu, .side button:focus-visible')) return;
   // 带 Ctrl/Alt/Meta 的组合键不抢：Ctrl+C 复制、Ctrl+S 保存等系统习惯
   // 操作不再误触单键快捷键（此前 Ctrl+C 会调出字幕菜单，实测反馈）
   if (e.ctrlKey || e.altKey || e.metaKey) return;

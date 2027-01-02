@@ -15,7 +15,9 @@
   <button class="icon-btn tb-back" id="btnClose" title="关闭播放器">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
   </button>
+  <img class="player-mark" src="/assets/tvbox.svg" width="20" height="20" alt="">
   <div class="tb-title ellipsis" id="tbTitle">TVBox 播放器</div>
+  <span class="file-meta ellipsis" id="fileMeta"></span>
   <div class="tb-actions">
     <button class="tb-btn" id="btnPin" title="置顶" aria-pressed="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 3 6 6-3 1-4 5v4l-9-9h4l5-4zM9.5 14.5 3 21"/></svg>
@@ -101,12 +103,12 @@
         <div class="pg-tip hidden" id="pgTip">00:00</div>
       </div>
       <div class="ctrl-row">
-        <button class="cbtn" id="btnPlay" title="播放/暂停（空格）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none"/></svg></button>
         <button class="cbtn" id="btnPrev" title="上一集（P）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6.2v11.6L8.8 12z" fill="currentColor" stroke="none"/><path d="M6 5.5v13"/></svg></button>
+        <button class="cbtn" id="btnPlay" title="播放/暂停（空格）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none"/></svg></button>
         <button class="cbtn" id="btnNext" title="下一集（N）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6.2v11.6L15.2 12z" fill="currentColor" stroke="none"/><path d="M18 5.5v13"/></svg></button>
         <div class="vol-wrap" id="volWrap">
           <button class="cbtn" id="btnMute" title="静音（M）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9.5v5h3.5L13 19V5L7.5 9.5z" fill="currentColor" stroke="none"/><path d="M16 9a4.5 4.5 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></button>
-          <input type="range" class="vol-slider" id="volSlider" min="0" max="100" value="100">
+          <input type="range" class="vol-slider" id="volSlider" aria-label="音量" min="0" max="100" value="100">
         </div>
         <span class="time-label" id="timeLabel">00:00 / 00:00</span>
         <span class="grow"></span>
@@ -136,9 +138,11 @@
 
   <!-- ======== 侧栏 ======== -->
   <aside class="side" id="sidePanel">
-    <div class="side-head">
+    <div class="side-head" id="episodeHeading">
       <div class="side-title" id="sideTitle">选集</div>
-      <button class="btn sm" id="btnLocate">定位当前</button>
+      <button class="btn sm" id="btnLocate" title="回到当前播放的剧集">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/></svg>定位当前
+      </button>
     </div>
     <div class="side-body" id="sideBody"></div>
   </aside>
