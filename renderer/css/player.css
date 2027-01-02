@@ -271,13 +271,23 @@ body { background: var(--bg-1); }
 #btnWebFs {margin-left:10px;}
 .ctrls #btnFs svg {width:22px;height:22px;}
 .ctrls #timeLabel {color:#e1e6ed;font-size:14px;letter-spacing:.3px;}
-.ctrls #volWrap {position:relative;}
-.ctrls .vol-slider {
-  position:absolute;width:96px;top:-65px;left:-29px;z-index:1;
-  transform:rotate(-90deg);margin:0;background:#161b22;border-radius:20px;padding:10px;
-  pointer-events:none;transition:opacity var(--dur-2);
+.vol-wrap {display:flex;align-items:center;min-width:0;}
+.vol-slider {
+  appearance:none;background:transparent;cursor:pointer;
+  width:0;min-width:0;height:30px;margin:0;opacity:0;pointer-events:none;
+  transition:width var(--dur-2) var(--ease-out),opacity var(--dur-2);
 }
-.ctrls .vol-wrap:is(:hover,:focus-within) .vol-slider {width:96px;opacity:1;pointer-events:auto;}
+.vol-wrap:is(:hover,:focus-within) .vol-slider {
+  width:clamp(68px,10cqw,104px);opacity:1;pointer-events:auto;
+}
+.vol-slider::-webkit-slider-runnable-track {
+  height:4px;border-radius:2px;
+  background:linear-gradient(to right,var(--accent) var(--volume),#ffffff40 var(--volume));
+}
+.vol-slider::-webkit-slider-thumb {
+  appearance:none;width:12px;height:12px;margin-top:-4px;
+  background:#fff;border-radius:50%;box-shadow:0 1px 4px #0006;
+}
 @container controls (max-width:960px) {
   #btnAudio::after,#btnSub::after {display:none;}
   .ctrl-row {gap:2px;}
@@ -295,6 +305,8 @@ body { background: var(--bg-1); }
 }
 @container controls (max-width:635px) {
   .ctrl-row {flex-wrap:wrap;justify-content:center;row-gap:5px;}
+  /* 两排居中时预留滑块，避免悬停后静音按钮移出指针。 */
+  .vol-slider {width:68px;opacity:1;pointer-events:auto;}
   .ctrl-row .grow {flex:1 0 100%;height:0;}
   .ctrl-row:not(:has(.grow ~ :not(.hidden,.control-off))) .grow {display:none;}
   .ctrl-row .cbtn {padding:7px 9px;}
@@ -336,16 +348,6 @@ body { background: var(--bg-1); }
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-
-.vol-wrap { display: flex; align-items: center; }
-.vol-slider {
-  width: 0;
-  opacity: 0;
-  transition: width 0.2s, opacity 0.2s;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-.vol-wrap:hover .vol-slider { width: 74px; opacity: 1; margin-right: 6px; }
 
 /* 悬浮菜单：亚克力浮层（浮在视频画面上） */
 .ctx-menu {

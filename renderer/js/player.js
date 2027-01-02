@@ -1392,6 +1392,7 @@ function setVolume(v, save = true) {
   video.volume = v;
   video.muted = v === 0;
   volSlider.value = Math.round(v * 100);
+  volSlider.style.setProperty('--volume', volSlider.value + '%');
   $('#btnMute').innerHTML = v === 0 ? I.volumeMute : v < 0.5 ? I.volumeLow : I.volume;
 }
 volSlider.addEventListener('input', () => setVolume(volSlider.value / 100));

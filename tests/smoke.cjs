@@ -999,11 +999,21 @@ app.whenReady().then(async()=>{
   assert(await run(player, "mediaFrame.dataset.aspect==='auto' && mediaFrame.dataset.fit==='contain' && !mediaFrame.className.includes('flip-') && !video.classList.contains('rot90')"));
   assert.deepEqual(profile({op:'get',key:'tvbox_player_view'}).value,{aspect:'auto',flip:'normal'});
   console.log('PASS picture aspect / cover / flip / V shortcut / reset / persistence and mini progress');
+  await run(player, 'volSlider.focus()');
+  await until(player, "getComputedStyle(volSlider).opacity==='1'");
+  assert(await run(player, `(() => {
+    const slider = volSlider.getBoundingClientRect();
+    const mute = btnMute.getBoundingClientRect();
+    return slider.width > slider.height && slider.left >= mute.right &&
+      slider.right <= timeLabel.getBoundingClientRect().left &&
+      slider.top >= progressWrap.getBoundingClientRect().bottom;
+  })()`), '音量滑块应在静音按钮与时间之间横向展开');
+  await run(player, 'volSlider.blur()');
   const prefs=()=>profile({op:'get',key:'tvboxw_settings'});
   const beforeVolume=prefs().revision;
   assert.equal(await run(player,`(() => {
     for(const v of [30,44,62,0]) {volSlider.value=v; volSlider.dispatchEvent(new Event('input'));}
-    return video.muted && video.volume===0;
+    return video.muted && video.volume===0 && volSlider.style.getPropertyValue('--volume')==='0%';
   })()`),true);
   assert.equal(prefs().revision,beforeVolume);
   await until(player,"window.tvboxNative.profile({op:'get',key:'tvboxw_settings'}).value.volume===0.62");
